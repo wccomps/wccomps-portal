@@ -142,7 +142,8 @@ def _scorecard_warnings(event: Event | None, capture: CloseOutCapture | None) ->
         ]
     warnings = []
     if failed := emailed.failed:
-        one, many = "scorecard email failed in the last send", "scorecard emails failed in the last send"
+        one = "scorecard email failed in the last recorded bulk send"
+        many = "scorecard emails failed in the last recorded bulk send"
         warnings.append(CloseOutWarning(_sentence(failed, one, many), None if saved else link))
     if not saved:
         fingerprint = (
@@ -151,5 +152,5 @@ def _scorecard_warnings(event: Event | None, capture: CloseOutCapture | None) ->
             else _fingerprint({school: (score.team_number, card) for school, (score, card) in capture.cards.items()})
         )
         if emailed.scorecards_hash != fingerprint:
-            warnings.append(CloseOutWarning("Scores changed after the last scorecard email.", link))
+            warnings.append(CloseOutWarning("Scores changed after the last recorded bulk scorecard send.", link))
     return warnings

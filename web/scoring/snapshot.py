@@ -121,15 +121,18 @@ def validate_frozen_ranks(scores: Iterable[FinalScore]) -> None:
     frozen = list(scores)
     if len({score.cohort for score in frozen}) > 1:
         raise ValueError("Saved result cohorts conflict. Nothing was closed out.")
-    ranked = sorted((score.rank, score.total) for score in frozen if score.rank is not None)
-    for (rank, total), (next_rank, next_total) in pairwise(ranked):
-        if rank == next_rank or total < next_total:
-            raise ValueError("Saved result ranks conflict. Nothing was closed out.")
-    totals = dict(ranked)
+    totals: dict[int, Decimal] = {}
+    for score in frozen:
+        if score.rank is not None:
+            if score.rank in totals:
+                raise ValueError("Saved result ranks conflict. Nothing was closed out.")
+            totals[score.rank] = score.total
     for score in frozen:
         for rank, total in score.neighbors:
             if totals.setdefault(rank, total) != total:
                 raise ValueError(f"Saved scorecards disagree on the total for Rank {rank}. Nothing was closed out.")
+    if any(total < next_total for total, next_total in pairwise(total for _, total in sorted(totals.items()))):
+        raise ValueError("Saved result ranks conflict. Nothing was closed out.")
 
 
 def _rows(value: object) -> list[dict[str, object]]:
@@ -163,10 +166,6 @@ def _validate_v1_details(
     weights = [_snapshot_number(scaling[f"{name}_weight"]) for name in _V1_SCALED]
     if any(not 0 <= weight <= 100 for weight in weights) or sum(weights) != 100:
         raise ValueError
-    for name in _V1_SCALED:
-        _snapshot_number(scaling[f"{name}_raw"])
-        if _snapshot_number(scaling[f"{name}_modifier"]) < 0:
-            raise ValueError
     if not isinstance(stats["insights"], list) or not all(isinstance(item, str) for item in stats["insights"]):
         raise ValueError
     categories = stats["category_ranks"]
@@ -178,7 +177,10 @@ def _validate_v1_details(
         _positive_rank(row["rank"])
         if rank is not None and cast(int, row["rank"]) > count:
             raise ValueError
-        _fields(row, numbers="avg min max value delta", flags="below_avg")
+        _fields(row, numbers="avg delta", flags="below_avg")
+        low, value, high = (_snapshot_number(row[key]) for key in ("min", "value", "max"))
+        if rank is not None and not low <= value <= high:
+            raise ValueError
     for field, name in _V1_CATEGORIES.items():
         if name in categories and _snapshot_number(categories[name]["value"]) != components[field]:
             raise ValueError
@@ -238,18 +240,22 @@ def _validate_v1_totals(
     scaling = cast(dict[str, object], context["scaling"])
     # V1 stores the calculator's raw operands. The inject and service detail
     # tables are not equivalent to those operands.
-    service, inject, orange = (
-        _snapshot_number(scaling[f"{name}_raw"]) * _snapshot_number(scaling[f"{name}_modifier"]) for name in _V1_SCALED
-    )
+    scaled_components: list[Decimal] = []
+    for name in _V1_SCALED:
+        raw = _snapshot_number(scaling[f"{name}_raw"])
+        modifier = _snapshot_number(scaling[f"{name}_modifier"])
+        if modifier < 0:
+            raise ValueError
+        if name == "orange" and _snapshot_number(context["orange_total"]) != raw:
+            raise ValueError
+        scaled_components.append(raw * modifier)
+    service, inject, orange = scaled_components
     service += weighted_credit
     cents = Decimal("0.01")
     for name, scaled in zip(_V1_SCALED, (service, inject, orange), strict=True):
         if scaled.quantize(cents, rounding=ROUND_HALF_UP) != components[f"{name}_points"]:
             raise ValueError
-    if (
-        _snapshot_number(context["orange_total"]) != _snapshot_number(scaling["orange_raw"])
-        or -_snapshot_number(context["red_total"]) != components["red_deductions"]
-    ):
+    if -_snapshot_number(context["red_total"]) != components["red_deductions"]:
         raise ValueError
     # Round the official total after summing the unrounded scaled values.
     unrounded = (

@@ -163,8 +163,9 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
         expect(page.get_by_text("School 41 (Team 41): No official card")).to_be_visible()
         if saved:
             expect(page.get_by_text("School 1 (Team 1): Rank", exact=False)).to_be_visible()
-            expect(page.get_by_text("1 scorecard email failed in the last send.")).to_be_visible()
-            expect(page.get_by_role("link", name="1 scorecard email failed in the last send.")).to_have_count(0)
+            mail_notice = "1 scorecard email failed in the last recorded bulk send."
+            expect(page.get_by_text(mail_notice)).to_be_visible()
+            expect(page.get_by_role("link", name=mail_notice)).to_have_count(0)
             notice = page.get_by_role("link", name="1 approved inject grade has feedback awaiting approval.")
             expect(notice).to_have_attribute("href", reverse("scoring:review_inject_feedback"))
             expect(page.get_by_text("Synthetic unpublished feedback", exact=False)).to_have_count(0)
@@ -172,6 +173,9 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
             InjectScore.objects.filter(pk=draft.pk).update(feedback_approved=True)
             page.get_by_role("button", name="Close Out Event").click()
             expect(page.get_by_text("The Close Out preview changed.", exact=False)).to_be_visible()
+            expect(page.get_by_text("Close Out keeps the card set shown below.", exact=False)).to_have_count(0)
+            expect(notice).to_have_count(0)
+            expect(page.get_by_role("button", name="Close Out Event")).to_be_disabled()
             event.refresh_from_db()
             assert event.is_active and not event.is_finalized
             assert EventArchive.objects.get(event=event).close_out_data is None
@@ -262,9 +266,11 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
         "missing-preview",
         "bad-card",
         "wrong-component",
+        "wrong-category-bounds",
         "wrong-scaling",
         "wrong-total",
         "shared-neighbor",
+        "reversed-neighbors",
         "partial-receipt",
         "archive-only",
         "saved-only",
@@ -299,25 +305,43 @@ def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailout
     saved_failures = {
         "bad-card": "cannot be read",
         "wrong-component": "cannot be read",
+        "wrong-category-bounds": "cannot be read",
         "wrong-scaling": "cannot be read",
         "wrong-total": "cannot be read",
         "shared-neighbor": "disagree on the total for Rank 2",
+        "reversed-neighbors": "Saved result ranks conflict",
         "partial-receipt": "Finalize recorded 3 school results, but 2 remain",
     }
     if failure in saved_failures and failure != "bad-card":
         if failure in ("shared-neighbor", "partial-receipt"):
             Team.objects.filter(team_number=1).update(is_active=True)
+        elif failure == "reversed-neighbors":
+            Team.objects.filter(team_number__in=[1, 41]).update(is_active=True)
         _save_cards(event)
         archive = _legacy_zip(event)
         card = event.results.get(rank=1)
         if failure == "wrong-component":
             card.scorecard["stats"]["category_ranks"]["services"]["value"] = {"$d": "900"}
+        elif failure == "wrong-category-bounds":
+            category = card.scorecard["stats"]["category_ranks"]["services"]
+            category["max"] = {"$d": str(Decimal(category["value"]["$d"]) - 1)}
         elif failure == "wrong-scaling":
             card.scorecard["scaling"]["orange_raw"] = {"$d": "10"}
             card.scorecard["scaling"]["orange_modifier"] = {"$d": "1"}
         elif failure == "wrong-total":
             card.scorecard["score"]["sla_penalties"] = {"$d": "-4"}
             card.scorecard["stats"]["category_ranks"]["sla"]["value"] = {"$d": "-4"}
+        elif failure == "reversed-neighbors":
+            # Keep ranks 1 and 4. Their individually plausible neighbors
+            # contradict each other across the gap, without sharing a rank.
+            rank_three = event.results.get(rank=3).total_score
+            rank_four = event.results.get(rank=4).total_score
+            altered = (rank_three + rank_four) / 2
+            [neighbor] = card.scorecard["stats"]["neighbors"]
+            assert neighbor["rank"] == 2
+            neighbor["total_score"]["$d"] = str(altered)
+            neighbor["gap"]["$d"] = str(altered - card.total_score)
+            event.results.filter(rank__in=[2, 3]).delete()
         elif failure in ("shared-neighbor", "partial-receipt"):
             event.results.filter(rank=2).delete()
             if failure == "shared-neighbor":
@@ -407,6 +431,9 @@ def test_valid_saved_subset_keeps_rank_gap_unranked_card_and_writer_rounding(sto
         "130.68"
     )
     assert {card.rank for card in cards} == {1, 3, None}
+    excluded = next(card for card in cards if card.rank is None)
+    category = excluded.scorecard["stats"]["category_ranks"]["services"]
+    assert Decimal(category["value"]["$d"]) > Decimal(category["max"]["$d"])
     client = Client()
     client.force_login(gold_team_user)
     url = reverse("admin_competition_action")

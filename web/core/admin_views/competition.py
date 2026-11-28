@@ -269,9 +269,7 @@ def _stream_close_out(target: Event | NewEvent, authentik_username: str, preview
 
 
 def _action_close_out_check(request: HttpRequest, authentik_username: str) -> JsonResponse:
-    """What would make Close Out refuse, and the unfinished work it would freeze, fetched once the page shows the
-    section: the scorecard check builds every school's scorecard, too slow for the page load, and a failure here
-    must not break the page that holds Start and Stop."""
+    """Load the selected cards and notices separately so a slow or failed preview cannot block Start or Stop."""
     try:
         stage = event_stage()
         problem = close_out_problem(stage)

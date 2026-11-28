@@ -658,7 +658,7 @@ def _locked_target(target: Event | NewEvent, stage: EventStage) -> Event:
 
 @dataclass(frozen=True)
 class CloseOutOutcome:
-    """The event Close Out froze and closed, how many school results it wrote and what the wipe deleted and reset."""
+    """The closed event, number of archived cards, and wiped live data."""
 
     event: Event
     results: int
@@ -1095,8 +1095,8 @@ def cancel_event_problem(stage: EventStage) -> str:
         return f"No event is open, so there is nothing to cancel. {stage.next_step}"
     if stage.archive_problem:
         return stage.archive_problem
-    if stage.saved_results or EventArchive.objects.filter(event=stage.event).exists():
-        return "This event has saved results or an archive and cannot be cancelled."
+    if stage.saved_results:
+        return "This event has saved results and cannot be cancelled."
     if stage.stage != Stage.READY:
         return f"{stage.event} has scores, so it can't be cancelled. {stage.next_step}"
     return ""

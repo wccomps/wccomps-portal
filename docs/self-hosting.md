@@ -325,8 +325,8 @@ Quotient's `event.conf` as `QUOTIENT_USERNAME` and `QUOTIENT_PASSWORD`.
 For a stopped event, open **Competition → Before you close out**. Review the listed saved cards (or the current
 official cards when none were saved), including any assigned schools with no card. Leave valid saved cards as
 they are; don't activate an inactive slot or resend scorecards to make it closable. Resolve missing original
-assignments or unreadable cards with the event roster/results owner. Review a fresh preview if the cards, roster
-or advisory notices change before confirmation.
+assignments or unreadable cards with the event roster/results owner. If Close Out refuses because the cards, roster
+or advisory notices changed, use **Refresh Close Out Preview** and review again before confirming.
 An open event with only an older archive and no saved cards needs reconciliation; don't Cancel it.
 
 The new **Close Out Archive** contains the previewed result set and the close-time roster.

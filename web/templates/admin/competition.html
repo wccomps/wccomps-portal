@@ -343,6 +343,7 @@ document.addEventListener('alpine:init', () => {
             if (typed) {
                 const preview = this.closeOutPreview;
                 this.closeOutPreview = '';
+                this.closeOutWarnings = [];
                 this.doStreamAction('close_out_event', {
                     confirm: typed,
                     preview,

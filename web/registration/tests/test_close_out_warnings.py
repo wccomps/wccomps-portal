@@ -118,7 +118,9 @@ def test_scores_changed_after_the_last_scorecard_email(event):
     _emailed(event)
     ServiceScore.objects.filter(team__team_number=2).update(service_points=Decimal(400))
 
-    assert close_out_warnings(event) == [CloseOutWarning("Scores changed after the last scorecard email.", EMAIL)]
+    assert close_out_warnings(event) == [
+        CloseOutWarning("Scores changed after the last recorded bulk scorecard send.", EMAIL)
+    ]
 
 
 def test_the_latest_scorecard_email_decides(event):
@@ -133,7 +135,9 @@ def test_the_latest_scorecard_email_decides(event):
 def test_failed_scorecard_emails_are_counted(event):
     _emailed(event, failed=1)
 
-    assert close_out_warnings(event) == [CloseOutWarning("1 scorecard email failed in the last send.", EMAIL)]
+    assert close_out_warnings(event) == [
+        CloseOutWarning("1 scorecard email failed in the last recorded bulk send.", EMAIL)
+    ]
 
 
 def test_the_fingerprint_is_stable_with_averaged_decimals_and_int_keys(event):
