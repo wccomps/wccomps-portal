@@ -708,7 +708,7 @@ def _close_out(target: Event | NewEvent, actor: str, preview: str) -> CloseOutOu
     with _locked_transition(lambda stage: _stale_target(target, stage) or close_out_problem(stage)) as (config, stage):
         capture = close_out_capture(stage.event)
         if not constant_time_compare(preview, capture.preview(stage.event)):
-            raise CloseOutError("The Close Out preview changed. Reload and review it before confirming.")
+            raise CloseOutError("The Close Out preview changed. Refresh and review it before confirming.")
         event = _locked_target(target, stage)
         if stage.event is None:
             assignment_ids = dict(event.team_assignments.values_list("team_id", "pk"))

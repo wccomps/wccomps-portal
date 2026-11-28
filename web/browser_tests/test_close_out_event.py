@@ -52,7 +52,7 @@ def test_close_out_needs_the_typed_word_then_streams_to_done(live_server, pw_bro
             page.get_by_role("link", name="1 inject grade is not approved.").wait_for()
             assert page.get_by_role(
                 "link",
-                name="No scorecard email is recorded for this event. If you already emailed them, you can close out.",
+                name="No bulk scorecard send is recorded for this event.",
             ).is_visible()
 
             if typed != "yolo":

@@ -288,10 +288,24 @@ def test_the_check_lists_unfinished_work_with_links_and_no_problem(client):
     assert preview["warnings"] == [
         {"text": "3 inject grades are not approved.", "url": reverse("scoring:inject_grades_review")},
         {
-            "text": "No scorecard email is recorded for this event. If you already emailed them, you can close out.",
+            "text": "No bulk scorecard send is recorded for this event.",
             "url": reverse("scoring:email_scorecards"),
         },
     ]
+
+
+def test_missing_bulk_record_does_not_override_the_roster_refusal(client):
+    _open_event()
+    _team_with_school()
+    team = Team.objects.create(team_number=2, team_name="Unmapped slot", is_active=False)
+    ServiceScore.objects.create(team=team, service_points=10)
+
+    preview = _check(client).json()
+    assert "reconcile the inactive scored slots" in preview["problem"]
+    assert not preview["preview"]
+    assert {warning["text"] for warning in preview["warnings"]} == {
+        "No bulk scorecard send is recorded for this event."
+    }
 
 
 def test_the_check_lists_inactive_assignment_without_offering_activation(client):

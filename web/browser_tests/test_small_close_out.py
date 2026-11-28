@@ -172,7 +172,8 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
             draft = InjectScore.objects.get(inject_id="draft")
             InjectScore.objects.filter(pk=draft.pk).update(feedback_approved=True)
             page.get_by_role("button", name="Close Out Event").click()
-            expect(page.get_by_text("The Close Out preview changed.", exact=False)).to_be_visible()
+            refusal = page.get_by_text("The Close Out preview changed.", exact=False)
+            expect(refusal).to_be_visible()
             expect(page.get_by_text("Close Out keeps the card set shown below.", exact=False)).to_have_count(0)
             expect(notice).to_have_count(0)
             expect(page.get_by_role("button", name="Close Out Event")).to_be_disabled()
@@ -181,8 +182,18 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
             assert EventArchive.objects.get(event=event).close_out_data is None
             assert InjectScore.objects.filter(pk=draft.pk, feedback_approved=True).exists()
             InjectScore.objects.filter(pk=draft.pk).update(feedback_approved=False)
+            other = Event.objects.create(season=event.season, name="Another event", date=date(2030, 1, 2))
+            Event.objects.filter(pk=event.pk).update(is_active=False)
+            Event.objects.filter(pk=other.pk).update(is_active=True)
+            page.get_by_role("button", name="Refresh Close Out Preview").click()
+            expect(page.get_by_text("Couldn't preview Close Out.", exact=False)).to_be_visible()
+            expect(refusal).to_be_visible()
+            expect(page.get_by_role("button", name="Close Out Event")).to_be_disabled()
+            Event.objects.filter(pk=other.pk).update(is_active=False)
+            Event.objects.filter(pk=event.pk).update(is_active=True)
             page.get_by_role("button", name="Refresh Close Out Preview").click()
             expect(notice).to_be_visible()
+            expect(refusal).to_have_count(0)
         else:
             expect(page.get_by_text("School 1 (Team 1): No official card")).to_be_visible()
         page.get_by_role("button", name="Close Out Event").click()
@@ -190,6 +201,8 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
         page.goto(live_server.url + reverse("registration_event_detail", args=[event.pk]))
         with page.expect_download() as download:
             page.get_by_role("link", name="Download Close Out Archive (ZIP)").click()
+        [(close_out_zip,)] = EventArchive.objects.filter(event=event).values_list("close_out_data")
+        assert bytes(close_out_zip) == download.value.path().read_bytes()
         with ZipFile(download.value.path()) as archive:
             rows = json.loads(archive.read("final_scores.json"))["final_scores"]
             roster = json.loads(archive.read("event_roster.json"))
@@ -267,6 +280,8 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
         "bad-card",
         "wrong-component",
         "wrong-category-bounds",
+        "conflicting-cohort-min",
+        "conflicting-cohort-max",
         "wrong-scaling",
         "wrong-total",
         "shared-neighbor",
@@ -306,6 +321,8 @@ def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailout
         "bad-card": "cannot be read",
         "wrong-component": "cannot be read",
         "wrong-category-bounds": "cannot be read",
+        "conflicting-cohort-min": "Saved scorecards disagree on the recorded bounds for Services",
+        "conflicting-cohort-max": "Saved scorecards disagree on the recorded bounds for Services",
         "wrong-scaling": "cannot be read",
         "wrong-total": "cannot be read",
         "shared-neighbor": "disagree on the total for Rank 2",
@@ -325,6 +342,15 @@ def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailout
         elif failure == "wrong-category-bounds":
             category = card.scorecard["stats"]["category_ranks"]["services"]
             category["max"] = {"$d": str(Decimal(category["value"]["$d"]) - 1)}
+        elif failure in ("conflicting-cohort-min", "conflicting-cohort-max"):
+            lower = failure.endswith("-max")
+            if lower:
+                card = event.results.get(rank=2)
+            category = card.scorecard["stats"]["category_ranks"]["services"]
+            bound = "max" if lower else "min"
+            changed = Decimal(category[bound]["$d"]) + (-1 if lower else 1)
+            category[bound] = {"$d": str(changed)}
+            assert Decimal(category["min"]["$d"]) <= Decimal(category["value"]["$d"]) <= Decimal(category["max"]["$d"])
         elif failure == "wrong-scaling":
             card.scorecard["scaling"]["orange_raw"] = {"$d": "10"}
             card.scorecard["scaling"]["orange_modifier"] = {"$d": "1"}
@@ -411,8 +437,9 @@ def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailout
         assert not EventArchive.objects.exists()
 
 
-def test_valid_saved_subset_keeps_rank_gap_unranked_card_and_writer_rounding(stopped, gold_team_user):
-    event, _, _ = stopped
+@pytest.mark.parametrize("tied", [False, True], ids=["rank-gap", "tied-partial-cohort"])
+def test_valid_saved_subset_keeps_ranks_unranked_card_and_writer_rounding(stopped, gold_team_user, tied):
+    event, _, batch = stopped
     Team.objects.filter(team_number__in=[1, 41]).update(is_active=True)
     team = Team.objects.get(team_number=1)
     ScoringTemplate.objects.create(service_max=300, inject_max=401)
@@ -420,17 +447,26 @@ def test_valid_saved_subset_keeps_rank_gap_unranked_card_and_writer_rounding(sto
     OrangeTeamScore.objects.create(
         team=team, description="Synthetic fractional check", points_awarded=1, is_approved=True
     )
+    if tied:
+        peer = Team.objects.get(team_number=49)
+        ServiceScore.objects.filter(team=peer).update(service_points=100)
+        OrangeTeamScore.objects.create(team=peer, description="Synthetic tie", points_awarded=1, is_approved=True)
+        batch.portal_baseline_sha256 = portal_digest(batch.service_name)
+        batch.save(update_fields=["portal_baseline_sha256"])
     ScoringExclusion.objects.create(team=Team.objects.get(team_number=41))
-    cards = [card for card in _save_cards(event) if card.rank != 2]
-    event.results.filter(rank=2).delete()
+    missing_rank = 1 if tied else 2
+    cards = [card for card in _save_cards(event) if card.rank != missing_rank]
+    event.results.filter(rank=missing_rank).delete()
     expected = {card.pk: (card.rank, card.total_score, card.scorecard) for card in cards}
     rounded = next(card for card in cards if card.team_number == 1)
-    assert rounded.rank == 3 and rounded.total_score == Decimal("130.67")
+    assert rounded.total_score == Decimal("130.67")
     parts = rounded.scorecard["score"]
     assert sum(Decimal(parts[key]["$d"]) for key in ("service_points", "orange_points", "sla_penalties")) == Decimal(
         "130.68"
     )
-    assert {card.rank for card in cards} == {1, 3, None}
+    assert {card.rank for card in cards} == ({2, 3, None} if tied else {1, 3, None})
+    if tied:
+        assert {card.total_score for card in cards if card.rank is not None} == {rounded.total_score}
     excluded = next(card for card in cards if card.rank is None)
     category = excluded.scorecard["stats"]["category_ranks"]["services"]
     assert Decimal(category["value"]["$d"]) > Decimal(category["max"]["$d"])

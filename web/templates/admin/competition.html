@@ -284,6 +284,7 @@ document.addEventListener('alpine:init', () => {
         closeOutPreview: '',
         closeOutSelected: [],
         closeOutHeading: '',
+        closeOutRefusal: '',
 
         init() {
             if (this.closeOutOffered) this.checkCloseOut();
@@ -325,6 +326,10 @@ document.addEventListener('alpine:init', () => {
                     this.closeOutPreview = result.preview;
                     this.closeOutSelected = result.selected;
                     this.closeOutHeading = result.heading;
+                    if (this.closeOutPreview && this.message === this.closeOutRefusal) {
+                        this.message = '';
+                    }
+                    if (this.closeOutPreview) this.closeOutRefusal = '';
                 } else {
                     this.closeOutCheckFailed = true;
                 }
@@ -334,7 +339,7 @@ document.addEventListener('alpine:init', () => {
             this.closeOutChecking = false;
         },
 
-        closeOutEvent() {
+        async closeOutEvent() {
             if (this.closeOutBlocked) return;
             const typed = typedConfirm('CLOSE OUT THE EVENT?\n\n' +
                 'This archives the reviewed results and roster, then clears the live data and closes the event.\n' +
@@ -344,7 +349,7 @@ document.addEventListener('alpine:init', () => {
                 const preview = this.closeOutPreview;
                 this.closeOutPreview = '';
                 this.closeOutWarnings = [];
-                this.doStreamAction('close_out_event', {
+                const done = await this.doStreamAction('close_out_event', {
                     confirm: typed,
                     preview,
                     open_event: this.openEvent,
@@ -353,6 +358,7 @@ document.addEventListener('alpine:init', () => {
                     new_type: this.closeOutType,
                     current_season: this.closeOutSeenSeason,
                 });
+                this.closeOutRefusal = done && !done.success ? done.message : '';
             }
         },
 

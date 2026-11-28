@@ -135,11 +135,7 @@ def _scorecard_warnings(event: Event | None, capture: CloseOutCapture | None) ->
     if emailed is None:
         if saved:
             return []
-        return [
-            CloseOutWarning(
-                "No scorecard email is recorded for this event. If you already emailed them, you can close out.", link
-            )
-        ]
+        return [CloseOutWarning("No bulk scorecard send is recorded for this event.", link)]
     warnings = []
     if failed := emailed.failed:
         one = "scorecard email failed in the last recorded bulk send"
@@ -152,5 +148,5 @@ def _scorecard_warnings(event: Event | None, capture: CloseOutCapture | None) ->
             else _fingerprint({school: (score.team_number, card) for school, (score, card) in capture.cards.items()})
         )
         if emailed.scorecards_hash != fingerprint:
-            warnings.append(CloseOutWarning("Scores changed after the last recorded bulk scorecard send.", link))
+            warnings.append(CloseOutWarning("The current scorecards differ from the last recorded bulk send.", link))
     return warnings

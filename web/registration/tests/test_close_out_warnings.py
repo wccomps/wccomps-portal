@@ -27,9 +27,7 @@ from ticketing.models import Ticket
 pytestmark = pytest.mark.django_db
 
 EMAIL = "scoring:email_scorecards"
-NOT_EMAILED = CloseOutWarning(
-    "No scorecard email is recorded for this event. If you already emailed them, you can close out.", EMAIL
-)
+NOT_EMAILED = CloseOutWarning("No bulk scorecard send is recorded for this event.", EMAIL)
 
 
 @pytest.fixture
@@ -114,12 +112,21 @@ def test_scorecards_emailed_for_another_event_do_not_count(event):
     assert close_out_warnings(event) == [NOT_EMAILED]
 
 
-def test_scores_changed_after_the_last_scorecard_email(event):
+def test_card_difference_after_bulk_email_can_be_feedback_alone(event):
+    grade = InjectScore.objects.create(
+        team=Team.objects.get(team_number=2),
+        inject_id="1",
+        inject_name="Synthetic",
+        points_awarded=10,
+        is_approved=True,
+        feedback="Synthetic feedback",
+        feedback_approved=True,
+    )
     _emailed(event)
-    ServiceScore.objects.filter(team__team_number=2).update(service_points=Decimal(400))
+    InjectScore.objects.filter(pk=grade.pk).update(feedback="Updated synthetic feedback")
 
     assert close_out_warnings(event) == [
-        CloseOutWarning("Scores changed after the last recorded bulk scorecard send.", EMAIL)
+        CloseOutWarning("The current scorecards differ from the last recorded bulk send.", EMAIL)
     ]
 
 

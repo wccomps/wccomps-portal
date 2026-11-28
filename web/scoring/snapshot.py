@@ -6,7 +6,7 @@ Decimals a live scorecard gives them.
 """
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, DecimalException
 from itertools import pairwise
 from typing import cast
@@ -102,6 +102,7 @@ class FinalScore:
     sla_credit: int
     cohort: int | None = None
     neighbors: tuple[tuple[int, Decimal], ...] = ()
+    category_bounds: dict[str, tuple[Decimal, Decimal]] = field(default_factory=dict)
 
     @classmethod
     def from_standing(cls, standing: Standing) -> FinalScore:
@@ -117,16 +118,23 @@ class FinalScore:
 
 
 def validate_frozen_ranks(scores: Iterable[FinalScore]) -> None:
-    """V1 ranked cards descend by total; a saved school subset may have gaps or tied totals."""
+    """Check recorded cohort facts without requiring a complete set of cards."""
     frozen = list(scores)
     if len({score.cohort for score in frozen}) > 1:
         raise ValueError("Saved result cohorts conflict. Nothing was closed out.")
     totals: dict[int, Decimal] = {}
+    bounds: dict[str, tuple[Decimal, Decimal]] = {}
     for score in frozen:
         if score.rank is not None:
             if score.rank in totals:
                 raise ValueError("Saved result ranks conflict. Nothing was closed out.")
             totals[score.rank] = score.total
+            for category, limits in score.category_bounds.items():
+                if bounds.setdefault(category, limits) != limits:
+                    raise ValueError(
+                        f"Saved scorecards disagree on the recorded bounds for {category.title()}. "
+                        "Nothing was closed out."
+                    )
     for score in frozen:
         for rank, total in score.neighbors:
             if totals.setdefault(rank, total) != total:
@@ -155,7 +163,7 @@ def _validate_v1_details(
     components: dict[str, Decimal],
     rank: int | None,
     score_total: Decimal,
-) -> tuple[int, tuple[tuple[int, Decimal], ...]]:
+) -> tuple[int, tuple[tuple[int, Decimal], ...], dict[str, tuple[Decimal, Decimal]]]:
     stats, scaling = context["stats"], context["scaling"]
     if not isinstance(stats, dict) or not isinstance(scaling, dict):
         raise ValueError
@@ -173,7 +181,10 @@ def _validate_v1_details(
         raise ValueError
     if rank is not None and any(components[field] and name not in categories for field, name in _V1_CATEGORIES.items()):
         raise ValueError
-    for row in _rows(list(categories.values())):
+    bounds: dict[str, tuple[Decimal, Decimal]] = {}
+    for name, row in categories.items():
+        if not isinstance(row, dict):
+            raise ValueError
         _positive_rank(row["rank"])
         if rank is not None and cast(int, row["rank"]) > count:
             raise ValueError
@@ -181,9 +192,13 @@ def _validate_v1_details(
         low, value, high = (_snapshot_number(row[key]) for key in ("min", "value", "max"))
         if rank is not None and not low <= value <= high:
             raise ValueError
-    for field, name in _V1_CATEGORIES.items():
-        if name in categories and _snapshot_number(categories[name]["value"]) != components[field]:
-            raise ValueError
+        if rank is not None and name in _V1_CATEGORIES.values():
+            bounds[name] = (low, high)
+    for component, name in _V1_CATEGORIES.items():
+        if name in categories:
+            row = categories[name]
+            if _snapshot_number(row["value"]) != components[component]:
+                raise ValueError
     for row in _rows(stats["service_stats"]):
         _positive_rank(row["rank"])
         _fields(row, numbers="points avg delta sla_violations", text="name", flags="below_avg")
@@ -193,7 +208,7 @@ def _validate_v1_details(
         if row.get("max_points") is not None:
             _snapshot_number(row["max_points"])
     if rank is not None and not 1 <= rank <= count:
-        return count, ()  # The caller reports the invalid overall rank.
+        return count, (), bounds  # The caller reports the invalid overall rank.
     adjacent = set() if rank is None else {n for n in (rank - 1, rank + 1) if 1 <= n <= count}
     neighbors = []
     for row in _rows(stats["neighbors"]):
@@ -231,7 +246,7 @@ def _validate_v1_details(
     ):
         if _snapshot_number(context[total]) != sum(_snapshot_number(row[points]) for row in _rows(rows)):
             raise ValueError
-    return count, tuple(neighbors)
+    return count, tuple(neighbors), bounds
 
 
 def _validate_v1_totals(
@@ -310,7 +325,7 @@ def frozen_final_score(
         ):
             raise ValueError
         components = {field: _snapshot_number(score[field]) for field in _V1_CATEGORIES}
-        count, neighbors = _validate_v1_details(context, components, rank, total)
+        count, neighbors, bounds = _validate_v1_details(context, components, rank, total)
         corrections = score.get("service_corrections", [])
         if not isinstance(corrections, list):
             raise ValueError
@@ -333,4 +348,4 @@ def frozen_final_score(
         raise ValueError("A saved scorecard cannot be read. Nothing was closed out.") from None
     if rank is not None and not 1 <= rank <= count:
         raise ValueError("Saved result rank is outside its recorded cohort. Nothing was closed out.")
-    return FinalScore(number, name, rank, total, components, raw_credit, sla_credit, count, neighbors)
+    return FinalScore(number, name, rank, total, components, raw_credit, sla_credit, count, neighbors, bounds)
