@@ -277,7 +277,6 @@ document.addEventListener('alpine:init', () => {
         openEvent: '{{ panel.stage.event.pk|default_if_none:"" }}',
         closeOutOffered: {{ can_close_out|yesno:"true,false" }},
         closeOutChecking: false,
-        closeOutChecked: false,
         closeOutCheckFailed: false,
         closeOutProblem: '',
         closeOutFixes: [],
@@ -295,9 +294,10 @@ document.addEventListener('alpine:init', () => {
         get hasCloseOutWarnings() { return this.closeOutWarnings.length > 0; },
         get closeOutNotBlocked() { return !this.closeOutProblem; },
         get closeOutNothingLeft() {
-            return this.closeOutChecked && !this.closeOutProblem && this.closeOutWarnings.length === 0;
+            return this.closeOutPreview && this.closeOutWarnings.length === 0;
         },
         get closeOutBlocked() { return this.loading || !this.closeOutPreview; },
+        get closeOutCanRefresh() { return !this.loading && !this.closeOutChecking && !this.closeOutPreview; },
 
         get stopQuestion() {
             return 'Stop the competition?\n\n'
@@ -315,13 +315,13 @@ document.addEventListener('alpine:init', () => {
 
         async checkCloseOut() {
             this.closeOutChecking = true;
+            this.closeOutCheckFailed = false;
             try {
                 const result = await wcPost(actionUrl, { action: 'close_out_check' });
                 if (result.success && result.event === this.openEvent) {
                     this.closeOutProblem = result.problem;
                     this.closeOutFixes = result.fixes;
                     this.closeOutWarnings = result.warnings;
-                    this.closeOutChecked = true;
                     this.closeOutPreview = result.preview;
                     this.closeOutSelected = result.selected;
                     this.closeOutHeading = result.heading;
@@ -343,7 +343,6 @@ document.addEventListener('alpine:init', () => {
             if (typed) {
                 const preview = this.closeOutPreview;
                 this.closeOutPreview = '';
-                this.closeOutChecked = false;
                 this.doStreamAction('close_out_event', {
                     confirm: typed,
                     preview,

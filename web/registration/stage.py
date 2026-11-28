@@ -104,7 +104,7 @@ ACTIONS: dict[Action, ActionText] = {
         "When the competition ends, stop it with Stop Competition on the Competition page.", "Stop the competition"
     ),
     Action.FINISH: ActionText(
-        "Finish grading, then email every school its scorecard with Email Scorecards.", "Email scorecards"
+        "Finish grading and review scorecard email for ranked teams with recipients.", "Email scorecards"
     ),
     Action.CLOSE_OUT: ActionText(
         "Close out the event with Close Out Event on the Competition page; with no event open, it asks for the "

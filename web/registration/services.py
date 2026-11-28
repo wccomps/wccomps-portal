@@ -12,7 +12,7 @@ from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.utils.crypto import constant_time_compare, salted_hmac
 from packets.models import Packet, packets_sent
 from scoring.calculator import Standing, compute_standings
-from scoring.export import export_all_zip_bytes
+from scoring.export import CloseOutExport, export_all_zip_bytes
 from scoring.models import QuotientMetadataCache, ServiceDetail, ServiceScore
 from scoring.scorecard import build_peer_context, build_scorecard_context
 from scoring.service_corrections import correction_problem
@@ -38,6 +38,7 @@ from core.services.linking import COMPETITION_CLEANUP, unlink_teams
 from team.models import DiscordLink, SchoolInfo, Team, default_team_name
 from ticketing.models import Ticket
 
+from .close_out_checks import CloseOutWarning, close_out_warnings
 from .locks import school_list_held, school_list_lock
 from .models import (
     Event,
@@ -595,7 +596,7 @@ def _running_refusal(stage: EventStage) -> str:
 
 
 def close_out_problem(stage: EventStage, *, check_schools: bool = True) -> str:
-    """Check the event and mapping before selecting any cards."""
+    """Why the event cannot close, optionally including the school mapping check."""
     if stage.archive_problem:
         return stage.archive_problem
     if stage.running:
@@ -751,7 +752,7 @@ def _school_by_team(event: Event | None) -> dict[int, int]:
 
 @dataclass(frozen=True)
 class SchoolSnapshot:
-    """A school's live standing and its scorecard as Close Out would freeze it."""
+    """A school's current standing and scorecard."""
 
     standing: Standing
     scorecard: dict[str, object]
@@ -788,14 +789,13 @@ def _unfreezable(event: Event | None) -> tuple[str, list[TeamFix]]:
     school_by_team = _school_by_team(event)
     listed = Team.objects.filter(pk__in=school_by_team).order_by("team_number")
     if event is None and (inactive := [team.team_number for team in listed if not team.is_active]):
-        removable = not packets_sent(event)
         one = len(inactive) == 1
         problem = (
             f"{_team_list(inactive)} {'is' if one else 'are'} inactive but {'holds' if one else 'hold'} a school on "
             f"the list: activate {'it' if one else 'them'} with Activate Team on {'its' if one else 'their'} Teams "
-            "page first" + (f", or remove {'its school' if one else 'their schools'}." if removable else ".")
+            f"page first, or remove {'its school' if one else 'their schools'}."
         )
-        return problem, [TeamFix(n, True, False, removable) for n in inactive[:SHOWN]]
+        return problem, [TeamFix(n, True, False, True) for n in inactive[:SHOWN]]
     unlisted = list(scored_teams().exclude(pk__in=school_by_team).order_by("team_number"))
     if not unlisted:
         return "", []
@@ -807,9 +807,10 @@ def _unfreezable(event: Event | None) -> tuple[str, list[TeamFix]]:
         numbers = _team_list([team.team_number for team in unlisted])
         problem = f"{numbers} {'has' if one else 'have'} scores but no school."
     enter = "enter its school on its School Info page" if one else "enter each team's school on its School Info page"
-    if event is not None and any(not team.is_active for team in unlisted):
+    inactive_scored = any(not team.is_active for team in unlisted)
+    if inactive_scored and event is not None:
         return problem + " Have the event roster owner reconcile the inactive scored slots.", []
-    if any(not team.is_active for team in unlisted):
+    if inactive_scored:
         activate = "it" if one else "each inactive one"
         problem += f" Activate {activate} with Activate Team on its Teams page, then {enter} first."
     else:
@@ -834,14 +835,17 @@ class CloseOutCapture:
     roster: list[CloseOutRosterRow]
     cards: dict[int, tuple[FinalScore, dict[str, object]]]
 
-    def preview(self, event: Event | None) -> str:
+    def preview(self, event: Event | None, warnings: list[CloseOutWarning] | None = None) -> str:
+        if warnings is None:
+            warnings = close_out_warnings(event, self)
         payload = [
             event.pk if event else None,
             self.saved,
             self.roster,
             [(school, self.cards[school][1]) for school in sorted(self.cards)],
+            [(warning.text, warning.url_name) for warning in warnings],
         ]
-        normalized = json.dumps(json.loads(json.dumps(payload)), sort_keys=True)
+        normalized = json.dumps(payload, sort_keys=True)
         return salted_hmac("close-out-preview", normalized, algorithm="sha256").hexdigest()
 
 
@@ -860,6 +864,20 @@ def close_out_capture(event: Event | None) -> CloseOutCapture:
     )
     by_school = {row[1]: row for row in rows}
     saved = list(event.results.all()) if event is not None else []
+    if event is not None:
+        # Finalize recorded the number of EventResult rows in their writer transaction.
+        details = (
+            AuditLog.objects.filter(action="event_finalized", target_entity="event", target_id=event.pk)
+            .order_by("-created_at", "-pk")
+            .values_list("details", flat=True)
+            .first()
+        )
+        expected = details.get("results") if isinstance(details, dict) else None
+        if type(expected) is int and expected >= 0 and expected != len(saved):
+            raise CloseOutError(
+                f"Finalize recorded {expected} school results, but {len(saved)} remain. "
+                "Have the event results owner reconcile the saved cards. Nothing was closed out."
+            )
     cards = {}
     if saved:
         try:
@@ -917,7 +935,7 @@ def _freeze_results(event: Event, capture: CloseOutCapture) -> int:
             )
             for school, (score, card) in capture.cards.items()
         )
-    archive = export_all_zip_bytes(scores=[score for score, _ in capture.cards.values()], roster=capture.roster)
+    archive = export_all_zip_bytes(CloseOutExport([score for score, _ in capture.cards.values()], capture.roster))
     if not EventArchive.objects.filter(event=event, close_out_data__isnull=True).update(close_out_data=archive):
         EventArchive.objects.create(event=event, close_out_data=archive)
     team_ids = event.team_assignments.values("team_id")

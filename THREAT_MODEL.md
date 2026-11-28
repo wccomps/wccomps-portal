@@ -51,12 +51,13 @@ during an event.
    `QueueProcessor._record`, `TaskProgress.still_running`, `TaskProgress.while_running`; `web/core/admin.py`
    `QueuedTaskAdmin.retry_failed_tasks`). For broadcasts queued before starts recorded them,
    `web/core/migrations/0024_scrub_start_broadcasts.py` scrubs the finished ones and hands unfinished ones to the next reset.
-11. **Event records kept after Close Out**: the close-out archive (`EventArchive.data`, `web/registration/models.py`),
-   written in the Close Out transaction before the wipe and never deleted: every export dataset, with every team's
-   ticket comments (their Discord threads and Zulip topics as the portal recorded them), ticket history and
-   attachment names, sizes and SHA-256 (not the files) (`web/registration/services.py` `_freeze_results`;
-   `web/scoring/export.py` `DATASETS`). Only Gold Team downloads it (`web/registration/views.py` `event_archive`), as
-   it does the same datasets live (`web/scoring/views/export.py`). Off the portal, the scoring host's archive script
+11. **Event records kept after Close Out**: the Gold ZIP (`EventArchive.close_out_data`, `web/registration/models.py`)
+   is written before the wipe. It includes the close-time roster, approved inject feedback on approved grades,
+   ticket comments/history and attachment metadata, not the attached files (`web/scoring/export.py`).
+   `EventArchive.data` is the retained older ZIP, if any, and is not overwritten. Only Gold Team downloads
+   either ZIP (`web/registration/views.py` `event_archive`). Pre-wipe raw service scores and per-service details
+   are separately retained as restricted database evidence (`EventScoringEvidence`); neither the Gold ZIP nor
+   the event pages read those records. Off the portal, the scoring host's archive script
    writes a tarball of the teams' inject uploads and the divisor log of runner source addresses
    (`web/quotient/archive_scoring_host.py`).
 12. **Quotient admin login** (`web/portal/settings.py` `QUOTIENT_USERNAME`, `QUOTIENT_PASSWORD`): reads every team's

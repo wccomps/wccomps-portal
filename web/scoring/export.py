@@ -368,17 +368,19 @@ def export_dataset(name: str, export_format: str) -> HttpResponse:
     return response
 
 
-def export_all_zip_bytes(
-    *,
-    scores: Sequence[FinalScore] | None = None,
-    roster: Sequence[object] | None = None,
-) -> bytes:
+@dataclass(frozen=True)
+class CloseOutExport:
+    scores: Sequence[FinalScore]
+    roster: Sequence[object]
+
+
+def export_all_zip_bytes(close_out: CloseOutExport | None = None) -> bytes:
     """Export live datasets, with selected final scores and roster when closing an event."""
     datasets = DATASETS
-    if scores is not None:
+    if close_out is not None:
         final = replace(
             FINAL_SCORES,
-            fetch=lambda: _stamp_final_scores(scores),
+            fetch=lambda: _stamp_final_scores(close_out.scores),
             columns=[
                 *_FINAL_SCORE_COLUMNS,
                 Column[tuple[FinalScore, str]]("Exported At", "exported_at", lambda row: row[1]),
@@ -402,8 +404,8 @@ def export_all_zip_bytes(
             csv_str, json_str = dataset.render_pair()
             zip_file.writestr(f"{dataset.filename}.csv", csv_str)
             zip_file.writestr(f"{dataset.filename}.json", json_str)
-        if roster is not None:
-            zip_file.writestr("event_roster.json", json.dumps(roster))
+        if close_out is not None:
+            zip_file.writestr("event_roster.json", json.dumps(close_out.roster))
     return zip_buffer.getvalue()
 
 

@@ -7,7 +7,7 @@ Decimals a live scorecard gives them.
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, DecimalException
 from itertools import pairwise
 from typing import cast
 
@@ -125,10 +125,10 @@ def validate_frozen_ranks(scores: Iterable[FinalScore]) -> None:
     for (rank, total), (next_rank, next_total) in pairwise(ranked):
         if rank == next_rank or total < next_total:
             raise ValueError("Saved result ranks conflict. Nothing was closed out.")
-    retained = dict(ranked)
+    totals = dict(ranked)
     for score in frozen:
         for rank, total in score.neighbors:
-            if rank in retained and retained[rank] != total:
+            if totals.setdefault(rank, total) != total:
                 raise ValueError(f"Saved scorecards disagree on the total for Rank {rank}. Nothing was closed out.")
 
 
@@ -179,6 +179,9 @@ def _validate_v1_details(
         if rank is not None and cast(int, row["rank"]) > count:
             raise ValueError
         _fields(row, numbers="avg min max value delta", flags="below_avg")
+    for field, name in _V1_CATEGORIES.items():
+        if name in categories and _snapshot_number(categories[name]["value"]) != components[field]:
+            raise ValueError
     for row in _rows(stats["service_stats"]):
         _positive_rank(row["rank"])
         _fields(row, numbers="points avg delta sla_violations", text="name", flags="below_avg")
@@ -229,6 +232,39 @@ def _validate_v1_details(
     return count, tuple(neighbors)
 
 
+def _validate_v1_totals(
+    context: dict[str, object], components: dict[str, Decimal], total: Decimal, weighted_credit: Decimal
+) -> None:
+    scaling = cast(dict[str, object], context["scaling"])
+    # V1 stores the calculator's raw operands. The inject and service detail
+    # tables are not equivalent to those operands.
+    service, inject, orange = (
+        _snapshot_number(scaling[f"{name}_raw"]) * _snapshot_number(scaling[f"{name}_modifier"]) for name in _V1_SCALED
+    )
+    service += weighted_credit
+    cents = Decimal("0.01")
+    for name, scaled in zip(_V1_SCALED, (service, inject, orange), strict=True):
+        if scaled.quantize(cents, rounding=ROUND_HALF_UP) != components[f"{name}_points"]:
+            raise ValueError
+    if (
+        _snapshot_number(context["orange_total"]) != _snapshot_number(scaling["orange_raw"])
+        or -_snapshot_number(context["red_total"]) != components["red_deductions"]
+    ):
+        raise ValueError
+    # Round the official total after summing the unrounded scaled values.
+    unrounded = (
+        service
+        + inject
+        + orange
+        + components["sla_penalties"]
+        + components["point_adjustments"]
+        + components["red_deductions"]
+        + components["incident_recovery_points"]
+    )
+    if unrounded.quantize(cents, rounding=ROUND_HALF_UP) != total:
+        raise ValueError
+
+
 def _positive_rank(value: object) -> None:
     if type(value) is not int or value < 1:
         raise ValueError
@@ -273,6 +309,7 @@ def frozen_final_score(
         if not isinstance(corrections, list):
             raise ValueError
         raw_credit = sla_credit = 0
+        weighted_credit = Decimal("0")
         for line in corrections:
             if not isinstance(line, dict) or any(
                 not isinstance(line[key], str) or not line[key] for key in ("service_name", "ruling")
@@ -284,7 +321,9 @@ def frozen_final_score(
                 raise ValueError
             raw_credit += raw
             sla_credit += sla
-    except KeyError, TypeError, ValueError, InvalidOperation, RecursionError:
+            weighted_credit += raw * modifier
+        _validate_v1_totals(context, components, total, weighted_credit)
+    except KeyError, TypeError, ValueError, DecimalException, RecursionError:
         raise ValueError("A saved scorecard cannot be read. Nothing was closed out.") from None
     if rank is not None and not 1 <= rank <= count:
         raise ValueError("Saved result rank is outside its recorded cohort. Nothing was closed out.")

@@ -274,10 +274,6 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
     must not break the page that holds Start and Stop."""
     try:
         stage = event_stage()
-        warnings = [
-            {"text": w.text, "url": reverse(w.url_name)}
-            for w in close_out_warnings(stage.event, include_mail=not stage.saved_results)
-        ]
         problem = close_out_problem(stage)
         fixes = [link for fix in close_out_fixes(stage) for link in _fix_links(fix)] if problem else []
         capture = None
@@ -286,6 +282,8 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
                 capture = close_out_capture(stage.event)
             except CloseOutError as exc:
                 problem = str(exc)
+        notices = close_out_warnings(stage.event, capture)
+        warnings = [{"text": w.text, "url": reverse(w.url_name) if w.url_name else None} for w in notices]
         selected = (
             []
             if capture is None
@@ -299,7 +297,7 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
                 for row in capture.roster
             ]
         )
-        preview = capture.preview(stage.event) if capture is not None else ""
+        preview = capture.preview(stage.event, notices) if capture is not None else ""
     except Exception:
         logger.exception("Close-out check failed")
         return JsonResponse({"error": CLOSE_OUT_CHECK_FAILED}, status=500)

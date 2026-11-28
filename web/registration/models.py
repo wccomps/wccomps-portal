@@ -360,6 +360,14 @@ class EventArchive(models.Model):
     close_out_data = models.BinaryField(null=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(data__isnull=False) | models.Q(close_out_data__isnull=False),
+                name="event_archive_has_payload",
+            )
+        ]
+
 
 class EventScoringEvidence(models.Model):
     """Restricted pre-wipe service rows; not part of the Gold export."""

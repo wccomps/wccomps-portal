@@ -9,6 +9,13 @@ class Migration(migrations.Migration):
     operations = [
         migrations.AlterField(model_name="eventarchive", name="data", field=models.BinaryField(null=True)),
         migrations.AddField(model_name="eventarchive", name="close_out_data", field=models.BinaryField(null=True)),
+        migrations.AddConstraint(
+            model_name="eventarchive",
+            constraint=models.CheckConstraint(
+                condition=models.Q(data__isnull=False) | models.Q(close_out_data__isnull=False),
+                name="event_archive_has_payload",
+            ),
+        ),
         migrations.CreateModel(
             name="EventScoringEvidence",
             fields=[

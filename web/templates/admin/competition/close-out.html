@@ -64,7 +64,7 @@
                     <p class="help">Also unfinished:</p>
                 </template>
                 <template x-if="closeOutNotBlocked">
-                    <p class="help">These don't block Close Out: it freezes the results as they stand.</p>
+                    <p class="help">These notices are advisory. Close Out keeps the card set shown below.</p>
                 </template>
                 <ul class="mt-10 ml-20">
                     <template x-for="(warning, index) in closeOutWarnings" :key="index">
@@ -96,6 +96,9 @@
             list, and queues Discord cleanup where configured.
         </p>
         <c-button_row>
+            <template x-if="closeOutCanRefresh">
+                <c-button @click="checkCloseOut">Refresh Close Out Preview</c-button>
+            </template>
             <c-button variant="danger" @click="closeOutEvent" ::disabled="closeOutBlocked">
                 Close Out Event
             </c-button>

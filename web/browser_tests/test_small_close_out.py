@@ -9,6 +9,7 @@ import pytest
 from django.contrib.auth.models import User
 from django.test import Client
 from django.urls import reverse
+from orange_team.models import OrangeCheck
 from packets.models import Packet, PacketDistribution
 from playwright.sync_api import expect
 from registration.models import (
@@ -21,9 +22,12 @@ from registration.models import (
     Season,
 )
 from registration.services import current_snapshots
+from registration.stage import ScorecardsEmailed
 from scoring.models import (
     InjectScore,
     OrangeTeamScore,
+    ScoringExclusion,
+    ScoringTemplate,
     ServiceCorrection,
     ServiceCorrectionBatch,
     ServiceDetail,
@@ -129,6 +133,7 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
         Team.objects.filter(team_number=1).update(is_active=True)
         originals = _save_cards(event)
         legacy = _legacy_zip(event)
+        ScorecardsEmailed(event.pk, 2, 1, "synthetic-mail-record").record("gold")
         Team.objects.filter(team_number=1).update(is_active=False)
     else:
         originals = []
@@ -158,6 +163,22 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
         expect(page.get_by_text("School 41 (Team 41): No official card")).to_be_visible()
         if saved:
             expect(page.get_by_text("School 1 (Team 1): Rank", exact=False)).to_be_visible()
+            expect(page.get_by_text("1 scorecard email failed in the last send.")).to_be_visible()
+            expect(page.get_by_role("link", name="1 scorecard email failed in the last send.")).to_have_count(0)
+            notice = page.get_by_role("link", name="1 approved inject grade has feedback awaiting approval.")
+            expect(notice).to_have_attribute("href", reverse("scoring:review_inject_feedback"))
+            expect(page.get_by_text("Synthetic unpublished feedback", exact=False)).to_have_count(0)
+            draft = InjectScore.objects.get(inject_id="draft")
+            InjectScore.objects.filter(pk=draft.pk).update(feedback_approved=True)
+            page.get_by_role("button", name="Close Out Event").click()
+            expect(page.get_by_text("The Close Out preview changed.", exact=False)).to_be_visible()
+            event.refresh_from_db()
+            assert event.is_active and not event.is_finalized
+            assert EventArchive.objects.get(event=event).close_out_data is None
+            assert InjectScore.objects.filter(pk=draft.pk, feedback_approved=True).exists()
+            InjectScore.objects.filter(pk=draft.pk).update(feedback_approved=False)
+            page.get_by_role("button", name="Refresh Close Out Preview").click()
+            expect(notice).to_be_visible()
         else:
             expect(page.get_by_text("School 1 (Team 1): No official card")).to_be_visible()
         page.get_by_role("button", name="Close Out Event").click()
@@ -234,7 +255,21 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
     assert viewer.get(archive_url).status_code == viewer.get(archive_url + "?version=retained").status_code == 403
 
 
-@pytest.mark.parametrize("failure", ["stale", "missing-preview", "bad-card", "archive-only", "saved-only"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "stale",
+        "missing-preview",
+        "bad-card",
+        "wrong-component",
+        "wrong-scaling",
+        "wrong-total",
+        "shared-neighbor",
+        "partial-receipt",
+        "archive-only",
+        "saved-only",
+    ],
+)
 def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailoutbox):
     event, _, _ = stopped
     client = Client()
@@ -261,6 +296,44 @@ def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailout
         _save_cards(event)
         ServiceScore.objects.all().delete()
         ServiceDetail.objects.all().delete()
+    saved_failures = {
+        "bad-card": "cannot be read",
+        "wrong-component": "cannot be read",
+        "wrong-scaling": "cannot be read",
+        "wrong-total": "cannot be read",
+        "shared-neighbor": "disagree on the total for Rank 2",
+        "partial-receipt": "Finalize recorded 3 school results, but 2 remain",
+    }
+    if failure in saved_failures and failure != "bad-card":
+        if failure in ("shared-neighbor", "partial-receipt"):
+            Team.objects.filter(team_number=1).update(is_active=True)
+        _save_cards(event)
+        archive = _legacy_zip(event)
+        card = event.results.get(rank=1)
+        if failure == "wrong-component":
+            card.scorecard["stats"]["category_ranks"]["services"]["value"] = {"$d": "900"}
+        elif failure == "wrong-scaling":
+            card.scorecard["scaling"]["orange_raw"] = {"$d": "10"}
+            card.scorecard["scaling"]["orange_modifier"] = {"$d": "1"}
+        elif failure == "wrong-total":
+            card.scorecard["score"]["sla_penalties"] = {"$d": "-4"}
+            card.scorecard["stats"]["category_ranks"]["sla"]["value"] = {"$d": "-4"}
+        elif failure in ("shared-neighbor", "partial-receipt"):
+            event.results.filter(rank=2).delete()
+            if failure == "shared-neighbor":
+                [neighbor] = card.scorecard["stats"]["neighbors"]
+                altered = Decimal(neighbor["total_score"]["$d"]) - Decimal("0.01")
+                neighbor["total_score"]["$d"] = str(altered)
+                neighbor["gap"]["$d"] = str(altered - card.total_score)
+            else:
+                AuditLog.objects.create(
+                    action="event_finalized",
+                    admin_user="gold",
+                    target_entity="event",
+                    target_id=event.pk,
+                    details={"results": 3},
+                )
+        card.save(update_fields=["scorecard"])
     before = [
         list(model.objects.order_by("pk").values())
         for model in (
@@ -283,12 +356,13 @@ def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailout
         data = {"action": "close_out_event", "open_event": event.pk, "confirm": "yolo"}
         if failure != "missing-preview":
             data["preview"] = preview
-        if failure == "bad-card":
-            assert not client.post(action_url, {"action": "close_out_check"}).json()["preview"]
+        if failure in saved_failures:
+            check = client.post(action_url, {"action": "close_out_check"}).json()
+            assert not check["preview"] and saved_failures[failure] in check["problem"]
         reply = client.post(action_url, data)
         done = json.loads(b"".join(reply.streaming_content).splitlines()[-1])
         assert not done["success"]
-        assert ("cannot be read" if failure == "bad-card" else "preview changed") in done["message"]
+        assert saved_failures.get(failure, "preview changed") in done["message"]
     assert before == [
         list(model.objects.order_by("pk").values())
         for model in (
@@ -311,3 +385,35 @@ def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailout
         assert bytes(archive.data) == original and archive.close_out_data is None
     else:
         assert not EventArchive.objects.exists()
+
+
+def test_valid_saved_subset_keeps_rank_gap_unranked_card_and_writer_rounding(stopped, gold_team_user):
+    event, _, _ = stopped
+    Team.objects.filter(team_number__in=[1, 41]).update(is_active=True)
+    team = Team.objects.get(team_number=1)
+    ScoringTemplate.objects.create(service_max=300, inject_max=401)
+    OrangeCheck.objects.create(title="Synthetic category maximum", max_points=100)
+    OrangeTeamScore.objects.create(
+        team=team, description="Synthetic fractional check", points_awarded=1, is_approved=True
+    )
+    ScoringExclusion.objects.create(team=Team.objects.get(team_number=41))
+    cards = [card for card in _save_cards(event) if card.rank != 2]
+    event.results.filter(rank=2).delete()
+    expected = {card.pk: (card.rank, card.total_score, card.scorecard) for card in cards}
+    rounded = next(card for card in cards if card.team_number == 1)
+    assert rounded.rank == 3 and rounded.total_score == Decimal("130.67")
+    parts = rounded.scorecard["score"]
+    assert sum(Decimal(parts[key]["$d"]) for key in ("service_points", "orange_points", "sla_penalties")) == Decimal(
+        "130.68"
+    )
+    assert {card.rank for card in cards} == {1, 3, None}
+    client = Client()
+    client.force_login(gold_team_user)
+    url = reverse("admin_competition_action")
+    check = client.post(url, {"action": "close_out_check"}).json()
+    assert (preview := check["preview"]), check["problem"]
+    reply = client.post(
+        url, {"action": "close_out_event", "open_event": event.pk, "confirm": "yolo", "preview": preview}
+    )
+    assert json.loads(b"".join(reply.streaming_content).splitlines()[-1])["success"]
+    assert {card.pk: (card.rank, card.total_score, card.scorecard) for card in event.results.all()} == expected
