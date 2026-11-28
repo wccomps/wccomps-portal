@@ -3,8 +3,7 @@
 from datetime import date
 
 from registration.models import Event, Season
-from registration.services import NewEvent, NewSeason, close_out_card_check
-from registration.stage import event_stage
+from registration.services import CloseOutOutcome, NewEvent, NewSeason, close_out_capture, close_out_event
 
 
 def new_event(name: str, day: date, event_type: str, season: NewSeason | None = None) -> NewEvent:
@@ -13,7 +12,6 @@ def new_event(name: str, day: date, event_type: str, season: NewSeason | None = 
     return NewEvent(name, day, event_type, active.pk if active else None, season)
 
 
-def close_out_preview(event: Event | None) -> str:
-    stage = event_stage()
-    assert stage.event == event
-    return close_out_card_check(stage).preview_key(event)
+def close_reviewed_event(target: Event | NewEvent, actor: str) -> CloseOutOutcome:
+    event = Event.objects.open()
+    return close_out_event(target, actor, preview=close_out_capture(event).preview(event))

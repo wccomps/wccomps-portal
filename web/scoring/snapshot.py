@@ -5,8 +5,6 @@ snapshot unchanged. Decimals are stored as {"$d": "<str>"} and decoded back, so 
 Decimals a live scorecard gives them.
 """
 
-import hashlib
-import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -17,7 +15,6 @@ from .calculator import SCORE_COMPONENT_FIELDS, Standing
 from .models import OrangeTeamScore, RedTeamScore
 
 SNAPSHOT_VERSION = 1
-
 # Stored v1 contract, independent of the live calculator and current writer version.
 _V1_CATEGORIES = {
     "service_points": "services",
@@ -36,7 +33,7 @@ def _encode(value: object) -> object:
     if isinstance(value, Decimal):
         return {_DECIMAL: str(value)}
     if isinstance(value, dict):
-        return {str(key): _encode(item) for key, item in value.items()}
+        return {key: _encode(item) for key, item in value.items()}
     if isinstance(value, list | tuple):
         return [_encode(item) for item in value]
     return value
@@ -117,19 +114,6 @@ class FinalScore:
             sum(line["service_credit"] for line in standing.service_corrections),
             sum(line["sla_credit"] for line in standing.service_corrections),
         )
-
-
-@dataclass(frozen=True)
-class SchoolSnapshot:
-    score: FinalScore
-    scorecard: dict[str, object]
-
-
-def scorecard_fingerprint(schools: dict[int, SchoolSnapshot]) -> str:
-    """Preserve the existing mail-audit encoding of school → (slot, serialized card)."""
-    payload = {str(school): (card.score.team_number, card.scorecard) for school, card in schools.items()}
-    normalized = json.dumps(payload, sort_keys=True)
-    return hashlib.sha256(normalized.encode()).hexdigest()
 
 
 def validate_frozen_ranks(scores: Iterable[FinalScore]) -> None:

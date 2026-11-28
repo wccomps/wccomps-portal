@@ -353,17 +353,16 @@ class EventResult(models.Model):
 
 
 class EventArchive(models.Model):
-    """Retained pre-migration bytes and an explicitly identified Close Out capture."""
+    """Retained ZIP bytes and the separately labeled Close Out capture."""
 
     event = models.OneToOneField(Event, on_delete=models.PROTECT, related_name="archive")
-    data = models.BinaryField(null=True, editable=False)
-    close_out_data = models.BinaryField(null=True, editable=False)
-    retained_kind = models.CharField(max_length=9, blank=True, default="", editable=False)
+    data = models.BinaryField(null=True)
+    close_out_data = models.BinaryField(null=True)
     updated_at = models.DateTimeField(auto_now=True)
 
 
 class EventScoringEvidence(models.Model):
-    """Raw pre-wipe service inputs. Operator database access only; no admin or download route."""
+    """Restricted pre-wipe service rows; not part of the Gold export."""
 
     event = models.OneToOneField(Event, on_delete=models.PROTECT, primary_key=True)
     data = models.JSONField(encoder=DjangoJSONEncoder)

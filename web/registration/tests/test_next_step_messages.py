@@ -8,12 +8,10 @@ from scoring.models import ServiceScore
 
 from registration.models import Season
 from registration.services import (
-    CloseOutError,
     TeamFix,
-    TeamFixAction,
     cancel_event_problem,
     clear_leftovers_problem,
-    close_out_card_check,
+    close_out_fixes,
     close_out_problem,
     set_team_school,
 )
@@ -47,34 +45,32 @@ def test_a_scored_team_with_no_school_says_where_to_add_it(current_event):
     unlisted = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
     ServiceScore.objects.create(team=unlisted, service_points=Decimal(1))
 
-    with pytest.raises(CloseOutError, match="Team 2 has scores but no school. Enter its school on its School Info"):
-        close_out_card_check(event_stage())
+    assert close_out_problem(event_stage()) == (
+        "Team 2 has scores but no school. Enter its school on its School Info page first."
+    )
 
 
 def test_an_event_with_no_schools_says_how_to_list_them(current_event):
     team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
     ServiceScore.objects.create(team=team, service_points=Decimal(1))
 
-    with pytest.raises(CloseOutError, match="the live scores cannot be mapped to schools"):
-        close_out_card_check(event_stage())
+    assert close_out_problem(event_stage()) == (
+        "Invitational (2026) has no schools on its list, so there are no results to keep. Enter its school on its "
+        "School Info page first."
+    )
 
 
-def test_an_inactive_scored_team_with_no_school_requires_roster_reconciliation(current_event):
+def test_an_inactive_scored_team_with_no_school_needs_roster_reconciliation(current_event):
     listed = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
     set_team_school(listed, "School 1", contact_email="c@example.edu")
     team = Team.objects.create(team_number=2, team_name="Team 02", is_active=False)
     ServiceScore.objects.create(team=team, service_points=Decimal(1))
 
-    with pytest.raises(CloseOutError, match="event roster owner reconcile") as refused:
-        close_out_card_check(event_stage())
-    assert not refused.value.fixes
-
-
-def test_a_mapped_inactive_slot_is_not_a_close_out_blocker(current_event):
-    team = _scored(1)
-    set_team_school(team, "School 1", contact_email="c@example.edu")
-    Team.objects.filter(pk=team.pk).update(is_active=False)
-    assert not close_out_card_check(event_stage()).schools
+    stage = event_stage()
+    assert close_out_problem(stage) == (
+        "Team 2 has scores but no school. Have the event roster owner reconcile the inactive scored slots."
+    )
+    assert close_out_fixes(stage) == []
 
 
 def _scored(number, *, active=True):
@@ -93,18 +89,32 @@ def test_scored_teams_with_no_school_are_named_up_to_three_and_each_told_to_ente
     for number in range(2, 2 + unschooled):
         _scored(number)
 
-    with pytest.raises(CloseOutError, match=f"{named} have scores but no school") as refused:
-        close_out_card_check(event_stage())
-    assert list(refused.value.fixes) == [TeamFix(number, TeamFixAction.ENTER_SCHOOL) for number in (2, 3, 4)]
+    stage = event_stage()
+    assert close_out_problem(stage) == (
+        f"{named} have scores but no school. Enter each team's school on its School Info page first."
+    )
+    assert close_out_fixes(stage) == [
+        TeamFix(number, activate=False, enter_school=True, remove_school=False) for number in (2, 3, 4)
+    ]
 
 
-def test_initial_page_stage_check_skips_school_validation(current_event):
-    _scored(1)
+def test_with_nothing_played_there_is_no_team_to_fix(current_event):
+    """An inactive listed team holds back no Close Out while nothing was played: the page offers it no fix."""
+    team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
+    set_team_school(team, "School 1", contact_email="c@example.edu")
+    Team.objects.update(is_active=False)
+
+    assert close_out_fixes(event_stage()) == []
+
+
+def test_the_school_checks_wait_for_the_close_out_itself(current_event):
+    """The competition page asks without them, so it offers Close Out; the close-out's own check refuses."""
+    set_team_school(_scored(1), "School 1", contact_email="c@example.edu")
+    current_event.team_assignments.all().delete()
 
     stage = event_stage()
-    assert close_out_problem(stage) == ""
-    with pytest.raises(CloseOutError, match="no schools on its list"):
-        close_out_card_check(event_stage())
+    assert close_out_problem(stage, check_schools=False) == ""
+    assert close_out_problem(stage).startswith(f"{current_event} has no schools")
 
 
 def test_with_no_event_open_and_no_active_season_close_out_points_at_the_seasons_page():
@@ -116,19 +126,22 @@ def test_with_no_event_open_and_no_active_season_close_out_points_at_the_seasons
     )
 
 
-def test_mixed_unmapped_slots_only_link_to_the_active_school_editor(current_event):
+def test_mixed_unassigned_scores_never_offer_activation(current_event):
     set_team_school(_scored(1), "School 1", contact_email="c@example.edu")
     _scored(2)
     _scored(3, active=False)
 
-    with pytest.raises(CloseOutError, match="For active slots, enter the school") as refused:
-        close_out_card_check(event_stage())
-    assert refused.value.fixes == (TeamFix(2, TeamFixAction.ENTER_SCHOOL),)
+    stage = event_stage()
+    assert close_out_problem(stage) == (
+        "Team 2, Team 3 have scores but no school. Have the event roster owner reconcile the inactive scored slots."
+    )
+    assert close_out_fixes(stage) == []
 
 
 def test_with_no_event_open_and_an_empty_school_list_the_scores_have_nowhere_to_go():
     Season.objects.create(name="2026", year=2026, is_active=True)
     _scored(1)
 
-    with pytest.raises(CloseOutError, match="The school list is empty, so the live scores cannot be mapped"):
-        close_out_card_check(event_stage())
+    assert close_out_problem(event_stage()) == (
+        "The school list is empty, so there are no results to keep. Enter its school on its School Info page first."
+    )

@@ -276,7 +276,15 @@ document.addEventListener('alpine:init', () => {
         closeOutSeenSeason: '{{ active_season.pk|default_if_none:"" }}',
         openEvent: '{{ panel.stage.event.pk|default_if_none:"" }}',
         closeOutOffered: {{ can_close_out|yesno:"true,false" }},
-        closeOutState: {status: 'loading'},
+        closeOutChecking: false,
+        closeOutChecked: false,
+        closeOutCheckFailed: false,
+        closeOutProblem: '',
+        closeOutFixes: [],
+        closeOutWarnings: [],
+        closeOutPreview: '',
+        closeOutSelected: [],
+        closeOutHeading: '',
 
         init() {
             if (this.closeOutOffered) this.checkCloseOut();
@@ -284,18 +292,12 @@ document.addEventListener('alpine:init', () => {
 
         get closeOutStreaming() { return this.streamAction === 'close_out_event'; },
         get notCloseOutStreaming() { return !this.closeOutStreaming; },
-        get closeOutChecking() { return this.closeOutState.status === 'loading'; },
-        get closeOutCheckFailed() { return this.closeOutState.status === 'failed'; },
-        get closeOutProblem() { return this.closeOutState.result?.problem || ''; },
-        get closeOutFixes() { return this.closeOutState.result?.fixes || []; },
-        get closeOutWarnings() { return this.closeOutState.result?.warnings || []; },
-        get closeOutSummary() { return this.closeOutState.result?.summary; },
         get hasCloseOutWarnings() { return this.closeOutWarnings.length > 0; },
         get closeOutNotBlocked() { return !this.closeOutProblem; },
         get closeOutNothingLeft() {
-            return this.closeOutState.status === 'complete' && !this.closeOutProblem && !this.hasCloseOutWarnings;
+            return this.closeOutChecked && !this.closeOutProblem && this.closeOutWarnings.length === 0;
         },
-        get closeOutBlocked() { return this.loading || !this.closeOutState.result?.preview; },
+        get closeOutBlocked() { return this.loading || !this.closeOutPreview; },
 
         get stopQuestion() {
             return 'Stop the competition?\n\n'
@@ -312,26 +314,36 @@ document.addEventListener('alpine:init', () => {
         },
 
         async checkCloseOut() {
+            this.closeOutChecking = true;
             try {
                 const result = await wcPost(actionUrl, { action: 'close_out_check' });
-                this.closeOutState = result.success && result.event === this.openEvent
-                    ? {status: 'complete', result} : {status: 'failed'};
+                if (result.success && result.event === this.openEvent) {
+                    this.closeOutProblem = result.problem;
+                    this.closeOutFixes = result.fixes;
+                    this.closeOutWarnings = result.warnings;
+                    this.closeOutChecked = true;
+                    this.closeOutPreview = result.preview;
+                    this.closeOutSelected = result.selected;
+                    this.closeOutHeading = result.heading;
+                } else {
+                    this.closeOutCheckFailed = true;
+                }
             } catch (e) {
-                this.closeOutState = {status: 'failed'};
+                this.closeOutCheckFailed = true;
             }
+            this.closeOutChecking = false;
         },
 
         closeOutEvent() {
             if (this.closeOutBlocked) return;
             const typed = typedConfirm('CLOSE OUT THE EVENT?\n\n' +
-                'This archives the reviewed school scorecards, deletes live scores, tickets and blue team Discord links, ' +
-                'closes the event and queues Discord cleanup where configured.\n' +
-                'If Nextcloud is configured when cleanup runs, it can delete team accounts and their files. ' +
-                'The Portal archive does not include those files.\n' +
-                'This cannot be undone. Review the archive set and notices before proceeding.');
+                'This archives the reviewed results and roster, then clears the live data and closes the event.\n' +
+                'If configured when cleanup runs, Nextcloud can delete team accounts and files. ' +
+                'Preserve required files separately before confirming. This cannot be undone.');
             if (typed) {
-                const preview = this.closeOutState.result.preview;
-                this.closeOutState = {status: 'submitted'};
+                const preview = this.closeOutPreview;
+                this.closeOutPreview = '';
+                this.closeOutChecked = false;
                 this.doStreamAction('close_out_event', {
                     confirm: typed,
                     preview,

@@ -39,7 +39,7 @@
             </c-form_field>
         {% endif %}
         <template x-if="closeOutChecking">
-            <p class="help-text">Preparing the Close Out preview...</p>
+            <p class="help-text">Checking for unfinished work...</p>
         </template>
         <template x-if="closeOutCheckFailed">
             <c-alert variant="warning">
@@ -61,10 +61,10 @@
         <template x-if="hasCloseOutWarnings">
             <div>
                 <template x-if="closeOutProblem">
-                    <p class="help">Other notices:</p>
+                    <p class="help">Also unfinished:</p>
                 </template>
                 <template x-if="closeOutNotBlocked">
-                    <p class="help">These notices don't block Close Out.</p>
+                    <p class="help">These don't block Close Out: it freezes the results as they stand.</p>
                 </template>
                 <ul class="mt-10 ml-20">
                     <template x-for="(warning, index) in closeOutWarnings" :key="index">
@@ -76,27 +76,24 @@
             </div>
         </template>
         <template x-if="closeOutNothingLeft">
-            <p>No unfinished work found. The recorded scorecard fingerprint matches the set being archived.</p>
+            <p>No unfinished-work notices for this preview.</p>
         </template>
-        <template x-if="closeOutSummary">
-            <div class="mb-10">
-                <h3 x-text="closeOutSummary.title"></h3>
+        <template x-if="closeOutPreview">
+            <div>
+                <h3 x-text="closeOutHeading"></h3>
                 <ul>
-                    <template x-for="school in closeOutSummary.schools" :key="school.slot">
-                        <li x-text="school.text"></li>
+                    <template x-for="label in closeOutSelected">
+                        <li x-text="label"></li>
                     </template>
                 </ul>
             </div>
         </template>
-        <c-alert variant="warning">
-            If Nextcloud is configured when cleanup runs, it can delete team accounts and their files.
-            Preserve required files before confirming: the Portal archive does not include them.
-        </c-alert>
+        <p>If configured when cleanup runs, Nextcloud can delete team accounts and their files. Preserve required files separately.</p>
         <p>
-            Close Out saves the event's school scorecards and archive, then deletes the live data
+            Close Out preserves the reviewed cards and roster, then deletes the live data
             (scores, tickets, orange assignments and check-ins, team Discord links and queued announcements), resets
             the ticket numbers, closes the event, clears the schedule, the start message and the scoring engine's box
-            list, and queues Discord cleanup (team channels and roles) where configured.
+            list, and queues Discord cleanup where configured.
         </p>
         <c-button_row>
             <c-button variant="danger" @click="closeOutEvent" ::disabled="closeOutBlocked">

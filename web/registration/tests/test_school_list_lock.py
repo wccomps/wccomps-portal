@@ -21,12 +21,13 @@ from registration.services import (
     SchoolListRow,
     add_to_school_list,
     clear_school_list,
+    close_out_capture,
     close_out_event,
     import_school_list,
     remove_team_school,
     set_team_school,
 )
-from registration.tests.shown import close_out_preview, new_event
+from registration.tests.shown import new_event
 from team.models import Team
 
 pytestmark = pytest.mark.django_db
@@ -165,8 +166,8 @@ def test_closing_out_takes_the_lock_before_reading_the_open_event(team):
     event = _event()
     set_team_school(team, "Example University", contact_email="c@example.edu")
     ServiceScore.objects.create(team=team, service_points=1)
+    preview = close_out_capture(event).preview(event)
 
-    preview = close_out_preview(event)
     with CaptureQueriesContext(connection) as queries:
         close_out_event(event, "gold", preview=preview)
 
@@ -179,8 +180,8 @@ def test_opening_an_event_for_the_current_schools_takes_the_lock(team):
     set_team_school(team, "Example University", contact_email="c@example.edu")
 
     ServiceScore.objects.create(team=team, service_points=1)
+    preview = close_out_capture(None).preview(None)
 
-    preview = close_out_preview(None)
     with CaptureQueriesContext(connection) as queries:
         close_out_event(new_event("Invitational", date(2026, 10, 3), "invitational"), "gold", preview=preview)
 

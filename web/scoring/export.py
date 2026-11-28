@@ -1,20 +1,18 @@
 import json
 import zipfile
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from io import BytesIO, StringIO
-from typing import TYPE_CHECKING, Protocol, TypedDict
+from typing import Protocol, TypedDict
 
 from django.conf import settings
-from django.core.serializers.json import DjangoJSONEncoder
-from django.db.models import BinaryField, Case, CharField, F, Func, Value, When
+from django.db.models import BinaryField, CharField, F, Func, Value
 from django.db.models.functions import Length
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.text import slugify
 from django_stubs_ext import WithAnnotations
-from packets.models import Packet, PacketDistribution
 
 from core.csv_export import csv_writer
 from ticketing.chat_comments import comment_origin
@@ -28,9 +26,6 @@ from .models import (
     RedTeamScore,
 )
 from .snapshot import FinalScore
-
-if TYPE_CHECKING:
-    from registration.models import Event
 
 
 def _csv_cell(value: object) -> object:
@@ -223,8 +218,6 @@ _INJECT_GRADES = Dataset[InjectScore](
     ],
     _fetch_inject_grades,
 )
-
-
 DATASETS: dict[str, ExportableDataset] = {
     "red_scores": Dataset[RedTeamScore](
         "red_findings",
@@ -236,11 +229,6 @@ DATASETS: dict[str, ExportableDataset] = {
             Column("Affected Boxes", "affected_boxes", lambda f: f.affected_boxes),
             Column("Affected Service", "affected_service", lambda f: f.affected_service),
             Column("Affected Teams", "affected_teams", lambda f: [t.team_name for t in f.affected_teams.all()]),
-            Column(
-                "Affected Team Numbers",
-                "affected_team_numbers",
-                lambda f: [t.team_number for t in f.affected_teams.all()],
-            ),
             Column("Points Per Team", "points_per_team", lambda f: f.points_per_team),
             Column("Universally Attempted", "universally_attempted", lambda f: f.universally_attempted),
             Column("Persistence Established", "persistence_established", lambda f: f.persistence_established),
@@ -380,99 +368,42 @@ def export_dataset(name: str, export_format: str) -> HttpResponse:
     return response
 
 
-def public_event_evidence(event: Event, selected_schools: Collection[int]) -> dict[str, object]:
-    """Close-time roster and slot-based packet summaries, without restricted scoring inputs."""
-    roster = event.team_assignments.annotate(
-        has_frozen_scorecard=Case(When(school_id__in=list(selected_schools), then=True), default=False)
-    ).order_by("team__team_number")
-    return {
-        "event_id": event.pk,
-        "captured_at": timezone.now().isoformat(),
-        "assignments": list(
-            roster.values(
-                "id",
-                "school_id",
-                "school__name",
-                "team_id",
-                "team__team_number",
-                "team__is_active",
-                "registration_id",
-                "has_frozen_scorecard",
-            )
-        ),
-        "packets": list(
-            Packet.objects.filter(event=event)
-            .order_by("pk")
-            .values(
-                "id",
-                "title",
-                "status",
-                "actual_distribution_time",
-                "send_via_email",
-            )
-        ),
-        "packet_distributions": list(
-            PacketDistribution.objects.filter(packet__event=event)
-            .order_by("pk")
-            .values(
-                "id",
-                "packet_id",
-                "team_id",
-                "email_status",
-                "email_sent_at",
-                "web_access_enabled",
-                "download_count",
-                "downloaded_at",
-                "last_downloaded_at",
-                "school_at_distribution_id",
-                "created_at",
-            )
-        ),
-    }
-
-
-@dataclass(frozen=True)
-class CloseOutExport:
-    scores: Sequence[FinalScore]
-    evidence: dict[str, object]
-
-
-def export_all_zip_bytes(close_out: CloseOutExport | None = None) -> bytes:
-    """Render all datasets; a Close Out capture uses the selected scores and its public evidence."""
+def export_all_zip_bytes(
+    *,
+    scores: Sequence[FinalScore] | None = None,
+    roster: Sequence[object] | None = None,
+) -> bytes:
+    """Export live datasets, with selected final scores and roster when closing an event."""
+    datasets = DATASETS
+    if scores is not None:
+        final = replace(
+            FINAL_SCORES,
+            fetch=lambda: _stamp_final_scores(scores),
+            columns=[
+                *_FINAL_SCORE_COLUMNS,
+                Column[tuple[FinalScore, str]]("Exported At", "exported_at", lambda row: row[1]),
+            ],
+        )
+        injects = replace(
+            _INJECT_GRADES,
+            columns=[
+                *_INJECT_GRADES.columns,
+                Column(
+                    "Approved Feedback",
+                    "approved_feedback",
+                    lambda grade: grade.feedback if grade.is_approved and grade.feedback_approved else "",
+                ),
+            ],
+        )
+        datasets = {**DATASETS, "final_scores": final, "inject_grades": injects}
     zip_buffer = BytesIO()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
-        datasets = DATASETS
-        if close_out is not None:
-            columns = [
-                *_FINAL_SCORE_COLUMNS,
-                Column[tuple[FinalScore, str]]("Exported At", "exported_at", lambda sc: sc[1]),
-            ]
-            datasets = {
-                **DATASETS,
-                "final_scores": replace(
-                    FINAL_SCORES,
-                    columns=columns,
-                    fetch=lambda: _stamp_final_scores(close_out.scores),
-                ),
-                "inject_grades": replace(
-                    _INJECT_GRADES,
-                    columns=[
-                        *_INJECT_GRADES.columns,
-                        Column(
-                            "Approved Feedback",
-                            "approved_feedback",
-                            lambda grade: grade.feedback if grade.feedback_approved else "",
-                        ),
-                    ],
-                ),
-            }
         for dataset in datasets.values():
             csv_str, json_str = dataset.render_pair()
             zip_file.writestr(f"{dataset.filename}.csv", csv_str)
             zip_file.writestr(f"{dataset.filename}.json", json_str)
-        if close_out is not None:
-            evidence = json.dumps(close_out.evidence, cls=DjangoJSONEncoder, indent=2)
-            zip_file.writestr("event_evidence.json", evidence)
+        if roster is not None:
+            zip_file.writestr("event_roster.json", json.dumps(roster))
     return zip_buffer.getvalue()
 
 
