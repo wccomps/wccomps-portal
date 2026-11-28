@@ -710,6 +710,8 @@ class ServiceCorrectionBatch(models.Model):
     baseline_sha256 = models.CharField(max_length=64)
     portal_baseline_sha256 = models.CharField(max_length=64)
     service_modifier = models.CharField(max_length=64)
+    # Older rulings validated --full-void but did not record it; NULL means their intent is unknown.
+    full_void = models.BooleanField(null=True)
     sync_conflict = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     revoked_at = models.DateTimeField(null=True)

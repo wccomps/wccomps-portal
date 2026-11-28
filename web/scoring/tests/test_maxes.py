@@ -43,8 +43,13 @@ def test_inject_max_none_if_any_title_unparsed() -> None:
     assert inject_max_from_titles(_injects("A (100 pts)", "C (no value)")) is None
 
 
-def test_inject_max_none_without_any_values() -> None:
-    assert inject_max_from_titles(_injects("A", "B")) is None
+@pytest.mark.parametrize(
+    ("titles", "expected"),
+    [((), None), (("A", "B"), None), (("A (0 pts)",), None), (("A (1 pts)",), Decimal("1"))],
+    ids=["no-injects", "no-values", "adds-up-to-nothing", "a-single-point"],
+)
+def test_inject_max_of_one_set_of_titles(titles: tuple[str, ...], expected: Decimal | None) -> None:
+    assert inject_max_from_titles(_injects(*titles)) == expected
 
 
 def _team_export(team_number: int, *services: tuple[str, int, int | None]) -> TeamServiceExport:
@@ -99,6 +104,10 @@ def test_a_service_name_with_a_newline_cannot_forge_a_log_line(caplog) -> None:
     assert "\n" not in caplog.records[0].getMessage()
 
 
+def test_service_max_is_zero_when_every_service_explicitly_reports_zero() -> None:
+    assert service_max_from_export([_team_export(1, ("web", 0, 0), ("ssh", 0, 0))]) == Decimal("0")
+
+
 def test_set_template_max_writes_when_present() -> None:
     ScoringTemplate.objects.create(
         service_weight=Decimal("40"), inject_weight=Decimal("40"), orange_weight=Decimal("20")
@@ -114,6 +123,20 @@ def test_set_template_max_skips_none() -> None:
     set_template_max("inject_max", None)
     t.refresh_from_db()
     assert t.inject_max == Decimal("99")  # unchanged
+
+
+def test_set_template_max_skips_a_value_the_column_cannot_hold() -> None:
+    t = ScoringTemplate.objects.create(inject_max=Decimal("99"))
+    set_template_max("inject_max", Decimal("1000000000"))
+    t.refresh_from_db()
+    assert t.inject_max == Decimal("99")
+
+
+def test_set_template_max_is_not_recorded_as_a_human_edit(admin_user) -> None:
+    t = ScoringTemplate.objects.create(updated_by=admin_user)
+    set_template_max("service_max", Decimal("500"))
+    t.refresh_from_db()
+    assert (t.service_max, t.updated_by) == (Decimal("500"), None)
 
 
 def test_set_template_max_skips_without_template() -> None:

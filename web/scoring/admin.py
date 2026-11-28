@@ -348,6 +348,13 @@ class ScoringTemplateAdmin(PortalModelAdmin[ScoringTemplate]):
         ("Audit", {"fields": ["updated_by", "created_at", "updated_at"]}),
     ]
 
+    def save_model(self, request: HttpRequest, obj: ScoringTemplate, form: object, change: bool) -> None:
+        if change:
+            # A sync can publish a new maximum while the admin is saving weights.
+            obj.save(update_fields=["service_weight", "inject_weight", "orange_weight", "updated_by", "updated_at"])
+        else:
+            obj.save()
+
 
 @admin.register(QuotientMetadataCache)
 class QuotientMetadataCacheAdmin(PortalModelAdmin[QuotientMetadataCache]):

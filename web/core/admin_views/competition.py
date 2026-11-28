@@ -176,10 +176,12 @@ def _stream_competition_run(enable: bool, authentik_username: str) -> Iterator[s
             ops = f"**Competition {verb} (incomplete)** by {authentik_username} (web)\n{result.summary()}"
             notify_ops(ops, actor=authentik_username)
             message, complete = f"Incomplete: run {'Start' if enable else 'Stop'} again.\n{result.summary()}", False
-        case RunOutcome.COMPLETE:
-            ops = f"**Competition {verb}** by {authentik_username} (web)\n{result.summary()}"
+        case RunOutcome.SCORE_SYNC_FAILED | RunOutcome.COMPLETE:
+            complete = result.outcome is RunOutcome.COMPLETE
+            status = "" if complete else " (score sync failed)"
+            ops = f"**Competition {verb}{status}** by {authentik_username} (web)\n{result.summary()}"
             notify_ops(ops, actor=authentik_username)
-            message, complete = result.summary(), True
+            message = result.summary()
     yield ndjson_done(message, success=complete)
 
 

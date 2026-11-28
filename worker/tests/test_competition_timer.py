@@ -243,6 +243,24 @@ async def test_an_incomplete_first_attempt_is_announced_and_a_later_one_complete
 
 
 @pytest.mark.asyncio
+async def test_auto_stop_with_failed_score_sync_reports_the_failure_not_a_retry() -> None:
+    reason = "Missing maximum; previous service scores and maximum retained."
+    result = CompetitionRunResult(enable=False, scores_synced=False, score_sync_error=reason)
+    now = timezone.now()
+    with (
+        patch("worker.jobs.arun_competition", new=AsyncMock(return_value=result)),
+        patch("worker.jobs.notify", new_callable=AsyncMock) as notify,
+    ):
+        await jobs._attempt(Attempt(False, 2, now, now))
+
+    notify.assert_awaited_once()
+    message = notify.await_args.args[0]
+    assert "Auto-Stopped (score sync failed)" in message
+    assert reason in message and "Retry Sync Service Scores" in message
+    assert "retrying each minute" not in message and "Completed on attempt" not in message
+
+
+@pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 async def test_giving_up_is_reported_once_with_a_status_update() -> None:
     await _start_due()

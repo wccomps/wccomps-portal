@@ -62,6 +62,7 @@ class RunOutcome(StrEnum):
     REFUSED = "refused"  # Another run or a close out held the run lock, or the timer's plan went stale
     ERRORED = "errored"  # It stopped before changing anything it could record
     INCOMPLETE = "incomplete"  # It left an app or account unchanged
+    SCORE_SYNC_FAILED = "score_sync_failed"  # Stop closed access; retry the score import alone
     COMPLETE = "complete"
 
 
@@ -114,7 +115,7 @@ class CompetitionRunResult:
     nextcloud_ok: int = 0
     nextcloud_failed: list[tuple[str, str]] = field(default_factory=list)
     scores_synced: bool | None = None  # The stop's Quotient service score sync; None on a start
-    service_max_note: str | None = None
+    score_sync_error: str | None = None
     metadata_sync_queued: bool = False  # The start queued the worker's Quotient metadata sync
     start_message_queued: bool = False
     error: str | None = None
@@ -126,7 +127,9 @@ class CompetitionRunResult:
             return RunOutcome.REFUSED
         if self.error is not None:
             return RunOutcome.ERRORED
-        return RunOutcome.INCOMPLETE if self.has_failures else RunOutcome.COMPLETE
+        if self.has_failures:
+            return RunOutcome.INCOMPLETE
+        return RunOutcome.SCORE_SYNC_FAILED if self.scores_synced is False else RunOutcome.COMPLETE
 
     @property
     def has_failures(self) -> bool:
@@ -146,10 +149,12 @@ class CompetitionRunResult:
             accounts += f" ({self.accounts_failed} failed)"
         lines.append(accounts)
         # Before the per-account failure lines: the ops post is cut from the end at Discord's limit.
-        if self.scores_synced is not None:
-            lines.append(f"Quotient service scores: {'synced' if self.scores_synced else 'sync failed'}")
-        if self.service_max_note:
-            lines.append(self.service_max_note)
+        if self.scores_synced is True:
+            lines.append("Quotient service scores: synced")
+        elif self.scores_synced is False:
+            lines.append(f"Quotient service scores: sync failed: {self.score_sync_error}")
+            if not self.has_failures:
+                lines.append("Retry Sync Service Scores on the Scoring setup page.")
         lines.extend(f"Failed: {username}: {error}" for username, error in self.account_failures)
         if self.nextcloud_ok or self.nextcloud_failed:
             nc_total = self.nextcloud_ok + len(self.nextcloud_failed)
@@ -414,15 +419,15 @@ def _run(
     step += 1
     if not enable:
         try:
-            note = sync_service_scores(User.objects.filter(username=actor).first())["service_max_note"]
-            result.scores_synced = True
-            result.service_max_note = note
-            done = "Quotient service scores synced"
-            yield CompetitionStep(f"{done}. {note}" if note else done, step, total, ok=note is None)
+            sync_service_scores(User.objects.filter(username=actor).first())
         except Exception as e:
             logger.warning(f"Failed to sync Quotient service scores: {e}")
             result.scores_synced = False
+            result.score_sync_error = str(e)
             yield CompetitionStep(f"Quotient score sync failed: {e}", step, total, ok=False)
+        else:
+            result.scores_synced = True
+            yield CompetitionStep("Quotient service scores synced", step, total)
 
     # Only the fields this run owns and the schedule times it consumes: other edits made meanwhile survive
     changes: dict[str, object] = {
@@ -476,7 +481,7 @@ def _run(
                     if enable
                     else {"scores_synced": result.scores_synced}
                 ),
-                **({"service_max_note": result.service_max_note} if result.service_max_note else {}),
+                **({"score_sync_error": result.score_sync_error} if result.scores_synced is False else {}),
                 "start_message_queued": result.start_message_queued,
                 **(
                     {"nextcloud_ok": result.nextcloud_ok, "nextcloud_failed": dict(result.nextcloud_failed)}

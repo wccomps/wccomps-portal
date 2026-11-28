@@ -29,7 +29,7 @@ def inject_max_from_titles(injects: Sequence[Inject]) -> Decimal | None:
 
 
 def service_max_from_export(exports: Sequence[TeamServiceExport]) -> Decimal | None:
-    """Each service's highest max_points across these teams, summed; None unless every entry has one.
+    """Sum each service's highest max_points; no checks or a missing maximum means unavailable, not zero.
 
     The highest, since a team Quotient checked in fewer rounds reports less for the same service.
     """
@@ -40,7 +40,7 @@ def service_max_from_export(exports: Sequence[TeamServiceExport]) -> Decimal | N
                 logger.warning("service_max not derived: Quotient's export has no max_points for %r", svc.service_name)
                 return None
             best[svc.service_name] = max(best.get(svc.service_name, 0), svc.max_points)
-    return Decimal(sum(best.values()))
+    return Decimal(sum(best.values())) if best else None
 
 
 def set_template_max(field: TemplateMaxField, value: Decimal | None) -> bool:

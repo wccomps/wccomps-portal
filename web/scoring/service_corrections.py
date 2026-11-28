@@ -11,7 +11,7 @@ from typing import TypedDict
 from django.db import transaction
 from quotient.client import TeamServiceExport, TeamUptime
 
-from .models import ServiceCorrection, ServiceCorrectionBatch, ServiceDetail
+from .models import ScoringTemplate, ServiceCorrection, ServiceCorrectionBatch, ServiceDetail
 
 MANIFEST_HEADER = b"team_id,check_points_delta,sla_points_restored,net_points_delta\n"
 MANIFEST_LIMIT = 32 * 1024
@@ -30,9 +30,10 @@ class CreditLine(TypedDict):
     service_credit: int
     sla_credit: int
     service_modifier: Decimal
+    full_void: bool | None
 
 
-def current_credits(team_ids: list[int]) -> dict[int, list[CreditLine]]:
+def current_credits(team_ids: list[int], live_service_modifier: Decimal) -> dict[int, list[CreditLine]]:
     credits: dict[int, list[CreditLine]] = {}
     rows = (
         ServiceCorrection.objects.filter(
@@ -46,16 +47,18 @@ def current_credits(team_ids: list[int]) -> dict[int, list[CreditLine]]:
             "service_credit",
             "sla_credit",
             "batch__service_modifier",
+            "batch__full_void",
         )
     )
-    for team_id, service, ruling, service_credit, sla_credit, modifier in rows:
+    for team_id, service, ruling, service_credit, sla_credit, modifier, full_void in rows:
         credits.setdefault(team_id, []).append(
             CreditLine(
                 service_name=service,
                 ruling=ruling,
                 service_credit=service_credit,
                 sla_credit=sla_credit,
-                service_modifier=Decimal(modifier),
+                service_modifier=live_service_modifier if full_void else Decimal(modifier),
+                full_void=full_void,
             )
         )
     return credits
@@ -189,6 +192,29 @@ def service_modifier() -> Decimal:
     from .calculator import _get_modifiers, _template
 
     return _get_modifiers(_template())[0]
+
+
+def check_legacy_service_scale(event_id: int | None, template: ScoringTemplate, new_service_max: Decimal) -> None:
+    """Refuse an import if a legacy ruling's fixed-credit and full-void interpretations would diverge."""
+    from .calculator import _get_modifiers
+
+    if event_id is None:
+        return
+    legacy = (
+        ServiceCorrection.objects.filter(
+            batch__event_id=event_id, batch__revoked_at__isnull=True, batch__full_void=None
+        )
+        .exclude(service_credit=0)
+        .values_list("batch_id", "batch__service_modifier")
+        .first()
+    )
+    if legacy is not None:
+        batch_id, pinned = legacy
+        if _get_modifiers(template, service_max=new_service_max)[0] != Decimal(pinned):
+            raise ValueError(
+                f"The new service scale is ambiguous for unclassified service correction batch {batch_id}. "
+                "Reconcile the ruling before importing."
+            )
 
 
 class CorrectionConflictError(ValueError):

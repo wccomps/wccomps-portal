@@ -24,7 +24,9 @@ def scoring_config(request: HttpRequest) -> HttpResponse:
         if form.is_valid():
             template = form.save(commit=False)
             template.updated_by = cast(User, request.user)
-            template.save()
+            template.save(
+                update_fields=["service_weight", "inject_weight", "orange_weight", "updated_by", "updated_at"]
+            )
             messages.success(request, "Scoring configuration updated")
             return redirect("scoring:scoring_config")
     else:
@@ -42,9 +44,8 @@ def scoring_config(request: HttpRequest) -> HttpResponse:
 def sync_scores(request: HttpRequest) -> HttpResponse:
     try:
         result = sync_service_scores(cast(User, request.user))
-        messages.success(request, f"Synced {result['total']} teams")
-        if result["service_max_note"]:
-            messages.warning(request, result["service_max_note"])
     except Exception as e:
         messages.error(request, f"Failed to sync scores: {e}")
+    else:
+        messages.success(request, f"Synced {result['total']} teams")
     return redirect("scoring:scoring_config")

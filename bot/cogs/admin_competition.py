@@ -332,6 +332,8 @@ class AdminCompetitionCog(commands.Cog):
             case RunOutcome.INCOMPLETE:
                 incomplete = " (incomplete)"
                 note = f"\n\nIncomplete: run {'start' if enable else 'stop'}-competition again."
+            case RunOutcome.SCORE_SYNC_FAILED:
+                incomplete, note = " (score sync failed)", ""
             case RunOutcome.COMPLETE:
                 incomplete = note = ""
 
