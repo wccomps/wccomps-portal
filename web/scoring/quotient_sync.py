@@ -10,16 +10,22 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import models
-from quotient.client import QuotientClient, ServiceCheck
+from quotient.client import QuotientClient, ServiceCheck, TeamServiceExport
 from registration.models import Event
 
 from core.models import CompetitionConfig
 from core.services.competition import run_lock
 from team.models import MAX_TEAMS, Team
 
-from .maxes import inject_max_from_titles, service_max_from_details, set_template_max
-from .models import QuotientMetadataCache, ServiceCorrectionBatch, ServiceDetail, ServiceScore
-from .service_corrections import CorrectionConflictError, check_sync, correction_problem, guarded_service_sync
+from .maxes import inject_max_from_titles, service_max_from_export, set_template_max
+from .models import QuotientMetadataCache, ScoringTemplate, ServiceCorrectionBatch, ServiceDetail, ServiceScore
+from .service_corrections import (
+    CorrectionConflictError,
+    check_legacy_service_scale,
+    check_sync,
+    correction_problem,
+    guarded_service_sync,
+)
 
 logger = logging.getLogger(__name__)
 _DNS_RECORD_DOMAIN_RE = re.compile(r"^record\s+([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)\.?(?=[\s:\->]|$)")
@@ -265,95 +271,136 @@ def _check_storable(row: models.Model, what: str) -> None:
         raise ValueError(f"{what} can't be stored: {'; '.join(e.messages)}") from e
 
 
-def sync_service_scores(user: User | None = None) -> dict[str, int]:
-    """Sync each team's aggregate ServiceScore and per-service ServiceDetail records from Quotient, removing and
-    skipping teams with no services in the export. Raises ValueError, writing nothing, when Quotient's scores or
-    uptimes can't be read or don't fit the portal's columns."""
-    event_id = Event.objects.filter(is_active=True).values_list("pk", flat=True).first()
-    client = QuotientClient()
+class ServiceSyncResult(TypedDict):
+    """Number of teams published in a complete import."""
 
-    export_data = client.get_service_export()
-    if export_data is None:
-        raise ValueError("Failed to retrieve service scores from Quotient")
-    uptimes_data = client.get_uptimes() if export_data else []
-    if uptimes_data is None:
-        raise ValueError("Failed to retrieve uptimes from Quotient")
-    uptimes_by_team = {tu.team_number: tu.uptimes for tu in uptimes_data}
+    total: int
 
-    teams_updated = 0
-    teams_created = 0
-    details_synced = 0
 
-    rows: list[tuple[Team, ServiceScore, list[ServiceDetail]]] = []
-    for team_export in export_data:
-        team = Team.objects.filter(team_number=team_export.team_number).first() if team_export.team_number else None
+def _service_cohort(exports: list[TeamServiceExport], teams: dict[int, Team]) -> Decimal:
+    """Validate the export against the currently ranked roster before replacing any part of the snapshot."""
+    seen: set[int] = set()
+    seen_ids: set[int] = set()
+    checked: dict[int, set[str]] = {}
+    competing: list[TeamServiceExport] = []
+    for row in exports:
+        number = row.team_number
+        if not number or number in seen:
+            raise ValueError(f"Missing or ambiguous team number in Quotient's export: {row.team_name!r}.")
+        seen.add(number)
+        if row.quotient_team_id is not None:
+            if row.quotient_team_id in seen_ids:
+                raise ValueError(f"Duplicate Quotient team ID {row.quotient_team_id}.")
+            seen_ids.add(row.quotient_team_id)
+        team = teams.get(number)
         if team is None:
             continue
-        score = ServiceScore(
-            team=team,
-            service_points=Decimal(team_export.gross_points),
-            sla_violations=Decimal(-team_export.total_sla_penalty),
-            synced_by=user,
-        )
-        team_uptimes = uptimes_by_team.get(team_export.team_number, {})
-        details = [
-            ServiceDetail(
-                team=team,
-                service_name=svc.service_name,
-                points=Decimal(svc.service_points),
-                uptime=Decimal(str(team_uptimes.get(svc.service_name, 0))).quantize(UPTIME_PLACES),
-                sla_violations=svc.sla_violations,
-            )
-            for svc in team_export.services
-        ]
-        rows.append((team, score, details))
+        names = {s.service_name for s in row.services}
+        if len(names) != len(row.services):
+            raise ValueError(f"Duplicate service for team {number}.")
+        if (
+            row.gross_points != sum(s.service_points for s in row.services)
+            or row.total_sla_penalty != sum(s.sla_penalty for s in row.services)
+            or row.total_points != row.gross_points - row.total_sla_penalty
+        ):
+            raise ValueError(f"Quotient's totals do not reconcile for team {number}.")
+        if any(s.max_points is None for s in row.services):
+            raise ValueError(f"Quotient did not supply max_points for every service for team {number}.")
+        if team.is_active and names:
+            checked[number] = names
+            competing.append(row)
 
-    with run_lock() as locked, guarded_service_sync(event_id):
+    maximum = service_max_from_export(competing)
+    if maximum is None:
+        raise ValueError("Quotient supplied no service checks for an active portal team.")
+    prior = ServiceScore.objects.filter(team__is_active=True).values_list("team__team_number", flat=True)
+    if missing := sorted(set(prior) - checked.keys()):
+        raise ValueError(f"Quotient is missing service scores for previously scored active teams: {missing}.")
+    details = ServiceDetail.objects.filter(team__is_active=True).values_list("team__team_number", "service_name")
+    for number, name in details:
+        if number not in checked or name not in checked[number]:
+            raise ValueError(f"Quotient is missing the previous service {name!r} for active team {number}.")
+    return maximum
+
+
+def sync_service_scores(user: User | None = None) -> ServiceSyncResult:
+    """Publish one complete service snapshot, or raise without advancing any team or the maximum."""
+    with run_lock() as locked:
         if not locked:
             raise ValueError("A competition transition or score sync is in progress.")
-        CompetitionConfig.locked()
-        if Event.objects.filter(is_active=True).values_list("pk", flat=True).first() != event_id:
-            raise ValueError("The active event changed during score sync.")
-        check_sync(event_id, export_data, uptimes_data)
-        for team, score, details in rows:
-            for row in (score, *details):
-                _check_storable(row, f"Quotient's scores for team {team.team_number}")
-            ServiceDetail.objects.filter(team=team).delete()
-            if not details:
-                ServiceScore.objects.filter(team=team).delete()
-                continue
-            _service_score, created = ServiceScore.objects.update_or_create(
-                team=team,
-                defaults={
-                    "service_points": score.service_points,
-                    "sla_violations": score.sla_violations,
-                    "synced_by": user,
-                },
-            )
-            if created:
-                teams_created += 1
-            else:
-                teams_updated += 1
-            ServiceDetail.objects.bulk_create(details)
-            details_synced += len(details)
+        event_id = Event.objects.filter(is_active=True).values_list("pk", flat=True).first()
+        client = QuotientClient()
+        export_data = client.get_service_export()
+        if export_data is None:
+            raise ValueError("Failed to retrieve service scores from Quotient")
+        uptimes_data = client.get_uptimes() if export_data else []
+        if uptimes_data is None:
+            raise ValueError("Failed to retrieve uptimes from Quotient")
+        uptimes_by_team = {tu.team_number: tu.uptimes for tu in uptimes_data}
 
-        if export_data:
-            set_template_max("service_max", service_max_from_details())
-        if problem := correction_problem(event_id, check_sync_conflict=False):
-            raise CorrectionConflictError(problem)
-        if event_id is not None:
-            ServiceCorrectionBatch.objects.filter(
-                event_id=event_id,
-                revoked_at__isnull=True,
-                sync_conflict=True,
-            ).update(sync_conflict=False)
+        with guarded_service_sync(event_id):
+            CompetitionConfig.locked()
+            if Event.objects.filter(is_active=True).values_list("pk", flat=True).first() != event_id:
+                raise ValueError("The active event changed during score sync.")
+            teams = {t.team_number: t for t in Team.objects.select_for_update(no_key=True).order_by("pk")}
+            template = ScoringTemplate.objects.select_for_update().first()
+            if template is None:
+                raise ValueError("Open Scoring setup before importing service scores.")
+            service_max = _service_cohort(export_data, teams)
+            _check_storable(ScoringTemplate(service_max=service_max), "the service maximum")
+            check_legacy_service_scale(event_id, template, service_max)
+            check_sync(event_id, export_data, uptimes_data)
+            total = 0
+            for team_export in export_data:
+                team = teams.get(team_export.team_number)
+                if team is None:
+                    continue
+                score = ServiceScore(
+                    team=team,
+                    service_points=Decimal(team_export.gross_points),
+                    sla_violations=Decimal(-team_export.total_sla_penalty),
+                    synced_by=user,
+                )
+                team_uptimes = uptimes_by_team.get(team_export.team_number, {})
+                details = [
+                    ServiceDetail(
+                        team=team,
+                        service_name=svc.service_name,
+                        points=Decimal(svc.service_points),
+                        uptime=Decimal(str(team_uptimes.get(svc.service_name, 0))).quantize(UPTIME_PLACES),
+                        sla_violations=svc.sla_violations,
+                    )
+                    for svc in team_export.services
+                ]
+                for row in (score, *details):
+                    _check_storable(row, f"Quotient's scores for team {team.team_number}")
+                ServiceDetail.objects.filter(team=team).delete()
+                if not details:
+                    ServiceScore.objects.filter(team=team).delete()
+                    continue
+                ServiceScore.objects.update_or_create(
+                    team=team,
+                    defaults={
+                        "service_points": score.service_points,
+                        "sla_violations": score.sla_violations,
+                        "synced_by": user,
+                    },
+                )
+                ServiceDetail.objects.bulk_create(details)
+                total += 1
 
-    return {
-        "teams_created": teams_created,
-        "teams_updated": teams_updated,
-        "total": teams_created + teams_updated,
-        "details_synced": details_synced,
-    }
+            template.service_max = service_max
+            template.updated_by = None
+            template.save(update_fields=["service_max", "updated_by", "updated_at"])
+            if problem := correction_problem(event_id, check_sync_conflict=False):
+                raise CorrectionConflictError(problem)
+            if event_id is not None:
+                ServiceCorrectionBatch.objects.filter(
+                    event_id=event_id,
+                    revoked_at__isnull=True,
+                    sync_conflict=True,
+                ).update(sync_conflict=False)
+            return {"total": total}
 
 
 def get_box_metadata() -> dict[str, dict[str, object]]:

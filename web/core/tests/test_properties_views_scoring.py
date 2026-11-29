@@ -90,9 +90,18 @@ def _injects(w: World) -> ExitStack:
 
 
 def _scores(w: World) -> ExitStack:
-    """Quotient lists no service scores, so the score sync can run."""
+    """Each team's service score, maximum and uptime agree, so the score sync can run."""
+    from quotient.client import ServiceExportEntry, TeamServiceExport, TeamUptime
+
+    exports, uptimes = [], []
+    for team in w.teams:
+        number = team.team_number
+        name = f"team{number:02d}"
+        exports.append(TeamServiceExport(name, number, [ServiceExportEntry("web", 1, 0, 0, max_points=2)], 1, 0, 1))
+        uptimes.append(TeamUptime(name, number, {"web": 0.5}))
     stack = ExitStack()
-    stack.enter_context(patch("quotient.client.QuotientClient.get_service_export", return_value=[]))
+    stack.enter_context(patch("quotient.client.QuotientClient.get_service_export", return_value=exports))
+    stack.enter_context(patch("quotient.client.QuotientClient.get_uptimes", return_value=uptimes))
     return stack
 
 

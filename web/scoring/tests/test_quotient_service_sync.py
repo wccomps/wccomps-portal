@@ -1,16 +1,20 @@
 """Service sync matches Quotient's export and uptime series to portal teams by the number in the team name."""
 
 from decimal import Decimal
+from unittest.mock import Mock
 
 import httpx
 import pytest
 from django.core.cache import cache
+from django.db import DatabaseError
 from django.test import Client
 from django.urls import reverse
 from quotient import client as client_module
 
-from scoring.models import ServiceDetail, ServiceScore
+from scoring.calculator import compute_standings
+from scoring.models import ScoringTemplate, ServiceDetail, ServiceScore
 from scoring.quotient_sync import sync_service_scores
+from scoring.scorecard import build_scorecard_context
 from team.models import Team
 
 EXPORT = [
@@ -18,7 +22,9 @@ EXPORT = [
         # Quotient's own team id, unrelated to the portal team number
         "team_id": 1,
         "team_name": "team03",
-        "services": [{"service_name": "web", "service_points": 40, "sla_violations": 1, "sla_penalty": 5}],
+        "services": [
+            {"service_name": "web", "service_points": 40, "max_points": 45, "sla_violations": 1, "sla_penalty": 5}
+        ],
         "gross_points": 40,
         "total_sla_penalty": 5,
         "total_points": 35,
@@ -56,12 +62,31 @@ def _quotient(settings, monkeypatch):
     cache.clear()
 
 
+@pytest.fixture
+def template():
+    return ScoringTemplate.objects.create(service_max=777, inject_max=90)
+
+
+def _stored_snapshot():
+    return (
+        list(ServiceScore.objects.order_by("pk").values()),
+        list(ServiceDetail.objects.order_by("pk").values()),
+        ScoringTemplate.objects.values().get(),
+    )
+
+
 def _team_export(number: int, services: dict[str, int]) -> dict[str, object]:
     return {
         "team_id": number,
         "team_name": f"team{number:02d}",
         "services": [
-            {"service_name": name, "service_points": points, "sla_violations": 0, "sla_penalty": 0}
+            {
+                "service_name": name,
+                "service_points": points,
+                "max_points": points,
+                "sla_violations": 0,
+                "sla_penalty": 0,
+            }
             for name, points in services.items()
         ],
         "gross_points": sum(services.values()),
@@ -71,7 +96,7 @@ def _team_export(number: int, services: dict[str, int]) -> dict[str, object]:
 
 
 @pytest.mark.django_db
-def test_sync_attaches_scores_and_uptimes_to_the_named_team(django_user_model) -> None:
+def test_sync_attaches_scores_and_uptimes_to_the_named_team(django_user_model, template) -> None:
     user = django_user_model.objects.create_user("gold")
     Team.objects.create(team_number=1, team_name="One")
     team3 = Team.objects.create(team_number=3, team_name="Three")
@@ -89,45 +114,180 @@ def test_sync_attaches_scores_and_uptimes_to_the_named_team(django_user_model) -
     )
     detail = ServiceDetail.objects.get()
     assert detail.team == team3
-    assert float(detail.uptime) == pytest.approx(0.9)
+    assert detail.uptime == Decimal("0.9000")
     assert detail.sla_violations == 1
 
 
 @pytest.mark.django_db
-def test_sync_derives_service_max() -> None:
-    from decimal import Decimal
-
-    from scoring.models import ScoringTemplate
-
+def test_sync_publishes_the_exported_maximum_to_standings_and_scorecard(template) -> None:
     Team.objects.create(team_number=3, team_name="Three")
-    ScoringTemplate.objects.create(
-        service_weight=Decimal("40"),
-        inject_weight=Decimal("40"),
-        orange_weight=Decimal("20"),
-        service_max=Decimal("1"),
-    )
 
-    sync_service_scores()
+    assert sync_service_scores() == {"total": 1}
 
-    # web: 40 points at 0.9 uptime -> 44.44 -> 44
-    assert ScoringTemplate.objects.first().service_max == Decimal("44")
+    template.refresh_from_db()
+    assert template.service_max == 45
+    # Equal service and inject weights, but inject has twice the maximum: each raw service point earns two.
+    standings = compute_standings()
+    (score,) = standings
+    assert (score.service_points, score.sla_penalties, score.total_score) == (80, -5, 75)
+    card = build_scorecard_context(score, standings)
+    assert (card["service_total"], card["service_sla_total"], card["scaling"]["service_modifier"]) == (40, 1, 2)
 
 
 @pytest.mark.django_db
-def test_a_second_sync_fetches_fresh_scores(monkeypatch) -> None:
+@pytest.mark.parametrize("mixed", [False, True], ids=["missing-all-maxima", "missing-one-maximum"])
+def test_missing_maximum_holds_the_snapshot(monkeypatch, template, mixed) -> None:
+    Team.objects.create(team_number=3, team_name="Three")
+    sync_service_scores()
+    before = _stored_snapshot()
+    incoming = _team_export(3, {"web": 12, "dns": 2} if mixed else {"web": 12})
+    del incoming["services"][0]["max_points"]
+    monkeypatch.setattr("scoring.tests.test_quotient_service_sync.EXPORT", [incoming])
+
+    with pytest.raises(ValueError, match="max_points"):
+        sync_service_scores()
+
+    assert _stored_snapshot() == before
+
+
+@pytest.mark.django_db
+def test_an_explicit_zero_maximum_replaces_the_stored_maximum(monkeypatch, template) -> None:
+    Team.objects.create(team_number=3, team_name="Three")
+    sync_service_scores()
+    monkeypatch.setattr("scoring.tests.test_quotient_service_sync.EXPORT", [_team_export(3, {"web": 0})])
+
+    assert sync_service_scores() == {"total": 1}
+
+    template.refresh_from_db()
+    assert template.service_max == 0
+    assert ServiceScore.objects.values_list("service_points", "sla_violations").get() == (0, 0)
+    assert ServiceDetail.objects.values_list("points", "sla_violations").get() == (0, 0)
+    assert compute_standings()[0].total_score == 0
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("absent", [True, False], ids=["omitted", "exported-with-no-checks"])
+def test_losing_a_previously_scored_active_team_holds_every_teams_scores(monkeypatch, template, absent) -> None:
+    Team.objects.create(team_number=3, team_name="Three")
+    Team.objects.create(team_number=4, team_name="Four")
+    endpoint = "scoring.tests.test_quotient_service_sync.EXPORT"
+    monkeypatch.setattr(endpoint, [*EXPORT, _team_export(4, {"dns": 10})])
+    sync_service_scores()
+    before = _stored_snapshot()
+    incoming = [_team_export(3, {"web": 200})]
+    if not absent:
+        incoming.append(_team_export(4, {}))
+    monkeypatch.setattr(endpoint, incoming)
+
+    with pytest.raises(ValueError):
+        sync_service_scores()
+
+    assert _stored_snapshot() == before
+
+
+@pytest.mark.django_db
+def test_sync_says_when_there_is_no_scoring_setup_to_store_the_maximum_in() -> None:
+    Team.objects.create(team_number=3, team_name="Three")
+
+    with pytest.raises(ValueError, match="Scoring setup"):
+        sync_service_scores()
+    assert not ServiceDetail.objects.exists()
+    assert not ServiceScore.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("max_points", "why"), [(10**30, "the service maximum"), (39, "Failed to retrieve")])
+def test_a_maximum_too_large_or_below_the_points_earned_refuses_the_sync(monkeypatch, max_points, why) -> None:
+    Team.objects.create(team_number=3, team_name="Three")
+    ScoringTemplate.objects.create(service_max=Decimal("777"))
+    monkeypatch.setitem(EXPORT[0]["services"][0], "max_points", max_points)
+
+    with pytest.raises(ValueError, match=why):
+        sync_service_scores()
+
+    assert not ServiceScore.objects.exists()
+    assert ScoringTemplate.objects.get().service_max == Decimal("777")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("has_inactive_team", [True, False])
+def test_only_competing_teams_set_the_service_maximum(monkeypatch, has_inactive_team) -> None:
+    """A team Quotient checks that is inactive in the portal, or not in it, would otherwise raise every team's
+    maximum (it may have been checked in more rounds)."""
+    Team.objects.create(team_number=3, team_name="Three")
+    if has_inactive_team:
+        Team.objects.create(team_number=48, team_name="Forty-Eight", is_active=False)
+    ScoringTemplate.objects.create()
+    outsider = _team_export(48, {"web": 90})
+    monkeypatch.setattr("scoring.tests.test_quotient_service_sync.EXPORT", [*EXPORT, outsider])
+
+    sync_service_scores()
+
+    assert ScoringTemplate.objects.get().service_max == Decimal("45")
+
+
+@pytest.mark.django_db
+def test_a_sync_with_no_active_team_holds_the_snapshot(template) -> None:
+    Team.objects.create(team_number=3, team_name="Three", is_active=False)
+    before = _stored_snapshot()
+
+    with pytest.raises(ValueError, match="no service checks"):
+        sync_service_scores()
+
+    assert _stored_snapshot() == before
+
+
+@pytest.mark.django_db
+def test_scores_and_the_maximum_are_stored_together(monkeypatch) -> None:
+    """One transaction: a reader (Close Out) never sees the new scores with the old maximum, so a maximum that
+    fails to store takes the scores with it."""
+    Team.objects.create(team_number=3, team_name="Three")
+    ScoringTemplate.objects.create(service_max=Decimal("777"))
+    monkeypatch.setattr(ScoringTemplate, "save", Mock(side_effect=DatabaseError("lost")))
+
+    with pytest.raises(DatabaseError):
+        sync_service_scores()
+
+    assert not ServiceScore.objects.exists()
+    assert not ServiceDetail.objects.exists()
+    assert ScoringTemplate.objects.get().service_max == Decimal("777")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("exported", [True, False])
+def test_gold_sees_whether_the_snapshot_was_published(client, gold_team_user, monkeypatch, exported):
+    Team.objects.create(team_number=3, team_name="Three")
+    ScoringTemplate.objects.create()
+    if not exported:
+        monkeypatch.delitem(EXPORT[0]["services"][0], "max_points")
+    client.force_login(gold_team_user)
+
+    response = client.post(reverse("scoring:sync_scores"), follow=True)
+    assert response.status_code == 200
+    page = response.content.decode()
+
+    assert ("Synced 1 teams" in page) is exported
+    assert ("Failed to sync scores:" in page) is not exported
+    if not exported:
+        assert any("max_points" in str(message) for message in response.context["messages"])
+
+
+@pytest.mark.django_db
+def test_a_second_sync_fetches_fresh_scores(monkeypatch, template) -> None:
     """Sync is an explicit fetch: the client's 5-minute cache must not hand back the previous numbers."""
     team3 = Team.objects.create(team_number=3, team_name="Three")
     sync_service_scores()
-    monkeypatch.setitem(EXPORT[0], "total_points", 80)
-    monkeypatch.setitem(EXPORT[0]["services"][0], "service_points", 85)
+    monkeypatch.setitem(EXPORT[0]["services"][0], "service_points", 43)
+    monkeypatch.setitem(EXPORT[0], "gross_points", 43)
+    monkeypatch.setitem(EXPORT[0], "total_points", 38)
 
     sync_service_scores()
 
-    assert ServiceDetail.objects.get(team=team3).points == 85
+    assert ServiceDetail.objects.get(team=team3).points == 43
 
 
 @pytest.mark.django_db
-def test_sync_skips_unscored_teams_with_no_services(monkeypatch) -> None:
+def test_sync_skips_unscored_teams_with_no_services(monkeypatch, template) -> None:
     """Teams disabled in Quotient export with 0 points and no services; they don't get empty ServiceScore rows."""
     team3 = Team.objects.create(team_number=3, team_name="Three")
     unplayed = Team.objects.create(team_number=39, team_name="Thirty-Nine", is_active=False)
@@ -144,7 +304,7 @@ def test_sync_skips_unscored_teams_with_no_services(monkeypatch) -> None:
 
 
 @pytest.mark.django_db
-def test_a_resync_replaces_each_teams_rows_and_counts_each_team_once(monkeypatch) -> None:
+def test_a_resync_replaces_each_teams_rows_and_counts_each_team_once(monkeypatch, template) -> None:
     team5 = Team.objects.create(team_number=5, team_name="Five")
     team3 = Team.objects.create(team_number=3, team_name="Three")
     export = "scoring.tests.test_quotient_service_sync.EXPORT"
@@ -159,10 +319,14 @@ def test_a_resync_replaces_each_teams_rows_and_counts_each_team_once(monkeypatch
     assert ServiceScore.objects.get(team=team3).service_points == Decimal("60")
     # Quotient sent no uptime series for team 5
     assert ServiceDetail.objects.get(team=team5).uptime == 0
+    assert sync_service_scores() == {"total": 2}
+    assert (ServiceScore.objects.count(), ServiceDetail.objects.count()) == (2, 3)
+    template.refresh_from_db()
+    assert template.service_max == 60
 
 
 @pytest.mark.django_db
-def test_teams_left_out_dont_stop_the_teams_after_them(monkeypatch) -> None:
+def test_teams_left_out_dont_stop_the_teams_after_them(monkeypatch, template) -> None:
     team3 = Team.objects.create(team_number=3, team_name="Three")
     Team.objects.create(team_number=4, team_name="Four")
     # No portal team 9; team 4 has no services
@@ -178,17 +342,51 @@ def test_teams_left_out_dont_stop_the_teams_after_them(monkeypatch) -> None:
 
 
 @pytest.mark.django_db
-def test_an_empty_export_syncs_nothing(monkeypatch) -> None:
-    monkeypatch.setattr("scoring.tests.test_quotient_service_sync.EXPORT", [])
+@pytest.mark.parametrize("entries", [[], [_team_export(3, {})], [_team_export(9, {"web": 10})]])
+def test_no_eligible_service_checks_holds_the_snapshot(monkeypatch, template, entries) -> None:
+    Team.objects.create(team_number=3, team_name="Three")
+    monkeypatch.setattr("scoring.tests.test_quotient_service_sync.EXPORT", entries)
+    before = _stored_snapshot()
 
-    assert sync_service_scores()["total"] == 0
+    with pytest.raises(ValueError, match="no service checks"):
+        sync_service_scores()
+
+    assert _stored_snapshot() == before
 
 
 @pytest.mark.django_db
-def test_a_score_that_cant_be_stored_names_its_team_and_each_problem(monkeypatch) -> None:
+@pytest.mark.parametrize("problem", ["duplicate-team", "duplicate-service", "unnumbered", "gross", "penalty", "net"])
+def test_ambiguous_or_inconsistent_export_holds_the_snapshot(monkeypatch, template, problem) -> None:
     Team.objects.create(team_number=3, team_name="Three")
-    # A service name past 100 characters and points past decimal(10, 2), on a team total that fits
-    team_export = {**_team_export(3, {"s" * 101: 10**10}), "gross_points": 10}
+    sync_service_scores()
+    before = _stored_snapshot()
+    incoming = _team_export(3, {"web": 12, "dns": 2})
+    rows = [incoming]
+    if problem == "duplicate-team":
+        rows.append({**_team_export(3, {"web": 8}), "team_id": 23})
+    elif problem == "duplicate-service":
+        incoming["services"][1]["service_name"] = "web"
+    elif problem == "unnumbered":
+        rows.append({**_team_export(8, {"web": 8}), "team_name": "unassigned"})
+    elif problem == "gross":
+        incoming.update(gross_points=15, total_points=15)
+    elif problem == "penalty":
+        incoming.update(total_sla_penalty=1, total_points=13)
+    else:
+        incoming["total_points"] = 1
+    monkeypatch.setattr("scoring.tests.test_quotient_service_sync.EXPORT", rows)
+
+    with pytest.raises(ValueError):
+        sync_service_scores()
+
+    assert _stored_snapshot() == before
+
+
+@pytest.mark.django_db
+def test_a_score_that_cant_be_stored_names_its_team_and_each_problem(monkeypatch, template) -> None:
+    Team.objects.create(team_number=3, team_name="Three")
+    team_export = _team_export(3, {"s" * 101: 10})
+    team_export["services"][0]["sla_violations"] = 10**20
     monkeypatch.setattr("scoring.tests.test_quotient_service_sync.EXPORT", [team_export])
 
     with pytest.raises(ValueError, match=r"^Quotient's scores for team 3 can't be stored: [^;]+; [^;]+$"):
@@ -203,7 +401,7 @@ def test_a_score_that_cant_be_stored_names_its_team_and_each_problem(monkeypatch
         ("/api/graphs/uptimes", "Failed to retrieve uptimes from Quotient"),
     ],
 )
-def test_the_scoring_page_says_which_quotient_read_failed(monkeypatch, gold_team_user, failing, message) -> None:
+def test_the_scoring_page_says_which_quotient_read_failed(monkeypatch, gold_team_user, template, failing, message):
     Team.objects.create(team_number=3, team_name="Three")
     monkeypatch.setattr("scoring.tests.test_quotient_service_sync.FAILING", (failing,))
     client = Client()

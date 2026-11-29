@@ -96,7 +96,14 @@ def test_an_application_without_a_text_pk_is_an_authentik_error(slug: object) ->
 QUOTIENT = {"QUOTIENT_USERNAME": "property", "QUOTIENT_PASSWORD": "property"}
 LOGIN = answer({})
 METADATA = {"boxes": [{"name": "web", "ip": "10.0.0.5", "services": ["http"]}]}
-EXPORT = [{"team_name": "team01", "services": [{"service_name": "web", "service_points": 1}], "gross_points": 1}]
+EXPORT = [
+    {
+        "team_name": "team01",
+        "services": [{"service_name": "web", "service_points": 1, "max_points": 1}],
+        "gross_points": 1,
+        "total_points": 1,
+    }
+]
 
 
 def quotient() -> QuotientClient:
@@ -157,16 +164,20 @@ def test_scores_that_dont_fit_refuse_the_sync(points: int, name: str) -> None:
     """sync_service_scores wrote Quotient's points and service names to their columns unchecked: points past
     decimal(10, 2), or a name past 100 characters, failed the write halfway (DataError) instead of the sync saying
     why."""
+    from scoring.models import ScoringTemplate
     from scoring.quotient_sync import sync_service_scores
 
     from team.models import Team
 
-    body = [{"team_name": "team01", "services": [{"service_name": name, "service_points": points}], "gross_points": 1}]
+    service = {"service_name": name, "service_points": points, "max_points": max(points, 0)}
+    body = [{"team_name": "team01", "services": [service], "gross_points": points, "total_points": points}]
+    uptimes = {"series": [{"Name": "team01", "Data": [{"Service": name, "Uptime": 0.5}]}]}
     with rolled_back():
         Team.objects.get_or_create(team_number=1, defaults={"team_name": "Team 01"})
+        ScoringTemplate.objects.create()
         with (
             override_settings(QUOTIENT_API_URL="https://quotient.test", **QUOTIENT),
-            serving([LOGIN, answer(body), answer({"series": []})]),
+            serving([LOGIN, answer(body), answer(uptimes)]),
         ):
             cache.clear()
             with contextlib.suppress(ValueError):
@@ -176,27 +187,9 @@ def test_scores_that_dont_fit_refuse_the_sync(points: int, name: str) -> None:
 
 @pytest.mark.django_db
 @example(export=Answer(500, b""), uptimes=answer({"series": []}))
-@example(
-    export=answer(
-        [{"team_name": "team01", "services": [{"service_name": "web", "service_points": 10}], "gross_points": 10}]
-    ),
-    uptimes=Answer(500, b""),
-)
+@example(export=answer(EXPORT), uptimes=Answer(500, b""))
 @given(
-    export=st.sampled_from(
-        (
-            Answer(500, b""),
-            answer(
-                [
-                    {
-                        "team_name": "team01",
-                        "services": [{"service_name": "web", "service_points": 10}],
-                        "gross_points": 10,
-                    }
-                ]
-            ),
-        )
-    ),
+    export=st.sampled_from((Answer(500, b""), answer(EXPORT))),
     uptimes=st.one_of(
         st.builds(Answer, st.sampled_from((400, 404, 429, 500, 502, 503)), st.binary(max_size=40)),
         st.text(max_size=20).map(answer),
@@ -207,13 +200,14 @@ def test_unreadable_export_or_uptimes_refuses_the_sync(export: Answer, uptimes: 
     uptimes failed, it overwrote every service's uptime with 0."""
     from decimal import Decimal
 
-    from scoring.models import ServiceDetail
+    from scoring.models import ScoringTemplate, ServiceDetail
     from scoring.quotient_sync import sync_service_scores
 
     from team.models import Team
 
     with rolled_back():
         team, _ = Team.objects.get_or_create(team_number=1, defaults={"team_name": "Team 01"})
+        ScoringTemplate.objects.create()
         ServiceDetail.objects.create(team=team, service_name="web", points=Decimal("5.00"), uptime=Decimal("0.9500"))
         with override_settings(QUOTIENT_API_URL="https://quotient.test", **QUOTIENT), serving([LOGIN, export, uptimes]):
             cache.clear()

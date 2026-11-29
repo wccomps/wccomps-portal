@@ -326,6 +326,14 @@ Without Quotient, inject grading says Quotient is unavailable, box lists stay em
 stop's score sync step fails (the stop still completes), and the worker logs the failed sync once and retries it every
 15 minutes.
 
+A service sync publishes the team scores, service detail and scaling maximum in one transaction. The maximum
+is the sum of each service's highest reported `max_points` among active portal teams. An export with actual
+checks reporting zero possible points sets the maximum to zero. No checks is not zero. Missing maxima,
+ambiguous identities, inconsistent totals or a previously scored active team or service disappearing hold the
+**whole previous snapshot**. A team not previously scored need not have run checks, and inactive slots do not
+set the maximum. Gold sees the reason under **Scoring setup → Sync Service Scores**. Correct the source
+and sync again; an access stop that reports a score sync failure did not publish final scores.
+
 Close Out keeps the portal's side of an event in its archive (Download Close Out Archive on the event's page): every
 export, plus each ticket's comments (its Discord thread or Zulip topic as the portal recorded it), its history, and
 each attachment's name, size and SHA-256 (not the file). Quotient's inject submissions and the divisor's log (the
@@ -486,14 +494,19 @@ portal import. Keep its baseline digest with the decision record. Run `apply` wi
 `--baseline-sha256 BASELINE_SHA --actor OPERATOR --expect-composite POINTS`; add `--require-unchanged-ranks`
 when the ruling calls for it. A failed score or rank check rolls back the entire application.
 Use `--full-void` on both `verify` and `apply` to require exact removal of each team's earned service
-points and restoration of its entire SLA deduction. Use `--expect-service-max MAX` on `apply` to require the
-existing denominator. Neither flag rewrites the service or its checks, or changes the denominator.
+points and restoration of its entire SLA deduction. A full void offsets the raw service points **before**
+scaling, so a later change in the service multiplier cannot turn the void into a gain or loss. An ordinary
+credit stays at the multiplier recorded at application, even if its amount happens to cancel the original score.
+Use `--expect-service-max MAX` on `apply` to require the existing denominator. Neither flag rewrites check history.
 
-One batch can be active per event; an identical application is a no-op. The raw service credit uses the multiplier
-recorded at application. A detected sync conflict rolls back the import and blocks Close Out until a matching
-sync or audited revocation. To revoke before Close Out, pass the event, service, ruling, manifest digest and
-revoking operator, without the manifest path. Frozen scorecards show the credit and unadjusted service detail;
-the close-out ZIP's final scores export carries the two credit columns.
+One batch can be active per event; an identical application is a no-op. Batches created before the mode was
+recorded remain unclassified. If a proposed service sync would value their nonzero service credit at a different
+multiplier, it holds the whole import. Do not infer intent from the amounts: reconcile the original ruling
+and use audited revocation and an explicitly classified application if needed. A detected correction source
+conflict rolls back the import and blocks Close Out until a matching sync or audited revocation. To revoke
+before Close Out, pass the event, service, ruling, manifest digest and revoking operator, without the manifest
+path. Frozen scorecards show the credit and unadjusted service detail; the close-out ZIP's final scores export
+carries the two credit columns.
 
 ## Settings reference
 

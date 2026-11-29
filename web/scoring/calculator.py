@@ -50,7 +50,9 @@ RECOVERY_POINT_RATIO = Decimal("0.80")
 RECOVERY_POINT_QUANTUM = Decimal("0.01")
 
 
-def _get_modifiers(template: ScoringTemplate) -> tuple[Decimal, Decimal, Decimal]:
+def _get_modifiers(
+    template: ScoringTemplate, *, service_max: Decimal | None = None
+) -> tuple[Decimal, Decimal, Decimal]:
     """Derive each category's scaling modifier from its weight and raw maximum.
 
     total_pool = max(raw_max / (weight/100))
@@ -58,7 +60,7 @@ def _get_modifiers(template: ScoringTemplate) -> tuple[Decimal, Decimal, Decimal
     """
     hundred = Decimal("100")
     pairs = [
-        (template.service_weight, template.service_max),
+        (template.service_weight, template.service_max if service_max is None else service_max),
         (template.inject_weight, template.inject_max),
         (template.orange_weight, template.orange_max),
     ]
@@ -165,15 +167,25 @@ class Standing:
         return self.team.school_emails
 
 
-def _standing(
-    team: Team, raw: _RawScores, template: ScoringTemplate, is_excluded: bool, credits: list[CreditLine]
+def _standing(  # noqa: PLR0913
+    team: Team,
+    raw: _RawScores,
+    template: ScoringTemplate,
+    modifiers: tuple[Decimal, Decimal, Decimal],
+    is_excluded: bool,
+    credits: list[CreditLine],
 ) -> Standing:
-    """A team's score, including service credits at their recorded modifiers and unscaled SLA credits."""
-    service_mod, inject_mod, orange_mod = _get_modifiers(template)
-    sla = raw["sla"] + sum(line["sla_credit"] for line in credits)
-    scaled_service = raw["service"] * service_mod + sum(
-        line["service_credit"] * line["service_modifier"] for line in credits
-    )
+    service_mod, inject_mod, orange_mod = modifiers
+    service = raw["service"]
+    sla = raw["sla"]
+    pinned_service = Decimal(0)
+    for line in credits:
+        sla += line["sla_credit"]
+        if line["full_void"]:
+            service += line["service_credit"]
+        else:
+            pinned_service += line["service_credit"] * line["service_modifier"]
+    scaled_service = service * service_mod + pinned_service
     scaled_inject = raw["inject"] * inject_mod
     scaled_orange = raw["orange"] * orange_mod
 
@@ -215,12 +227,13 @@ def compute_standings() -> list[Standing]:
     """
     teams = list(Team.objects.filter(is_active=True).select_related("school_info__school").order_by("team_number"))
     raw = _raw_scores(teams)
-    credits = current_credits([team.pk for team in teams])
     template = _template()
+    modifiers = _get_modifiers(template)
+    credits = current_credits([team.pk for team in teams], modifiers[0])
     excluded_team_ids = set(ScoringExclusion.objects.values_list("team_id", flat=True))
 
     standings = [
-        _standing(team, raw[team.pk], template, team.pk in excluded_team_ids, credits.get(team.pk, []))
+        _standing(team, raw[team.pk], template, modifiers, team.pk in excluded_team_ids, credits.get(team.pk, []))
         for team in teams
     ]
     standings.sort(key=lambda standing: standing.total_score, reverse=True)

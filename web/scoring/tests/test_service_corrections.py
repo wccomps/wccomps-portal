@@ -18,9 +18,10 @@ from registration.stage import event_stage
 
 from core.models import AuditLog, CompetitionConfig
 from core.services.competition import run_competition
-from scoring.calculator import compute_standings
-from scoring.models import ScoringTemplate, ServiceCorrection, ServiceCorrectionBatch, ServiceDetail
+from scoring.calculator import compute_standings, get_standing
+from scoring.models import ScoringTemplate, ServiceCorrection, ServiceCorrectionBatch, ServiceDetail, ServiceScore
 from scoring.quotient_sync import sync_service_scores
+from scoring.scorecard import build_scorecard_context
 from scoring.service_corrections import MANIFEST_HEADER
 from scoring.snapshot import context_from_snapshot
 from team.models import Team
@@ -35,6 +36,7 @@ def correction(current_event, tmp_path, request):
     CompetitionConfig.objects.update_or_create(pk=1, defaults={"applications_enabled": False})
     team, _ = Team.objects.update_or_create(team_number=7, defaults={"team_name": "Team 07", "is_active": True})
     set_team_school(team, "Example University", contact_email="coach@example.edu")
+    ScoringTemplate.objects.create(inject_max=400)
     exports = _service_export(
         [
             {
@@ -42,8 +44,15 @@ def correction(current_event, tmp_path, request):
                 "team_name": "team07",
                 "gross_points": 100,
                 "total_sla_penalty": 5,
+                "total_points": 95,
                 "services": [
-                    {"service_name": SERVICE, "service_points": 100, "sla_violations": 1, "sla_penalty": 5},
+                    {
+                        "service_name": SERVICE,
+                        "service_points": 100,
+                        "max_points": 400,
+                        "sla_violations": 1,
+                        "sla_penalty": 5,
+                    },
                 ],
             },
         ]
@@ -73,7 +82,7 @@ def correction(current_event, tmp_path, request):
         supplied = [*common, "--manifest", str(manifest)]
         output = StringIO()
         call_command("service_correction", "verify", *supplied, stdout=output)
-        baseline = output.getvalue().strip().rsplit("=", 1)[-1]
+        baseline = output.getvalue().partition("baseline_sha256=")[2].split()[0]
         apply = [*supplied, "--baseline-sha256", baseline, "--actor", "operator"]
         yield team, current_event, common, apply, importer.return_value, exports
 
@@ -106,7 +115,10 @@ def test_correction_is_audited_idempotent_sync_safe_and_revocable(correction):
     score = next(s for s in compute_standings() if s.team.pk == team.pk)
     assert score.total_score - before[team.pk] == Decimal(9)
     assert score.sla_penalties == 0
-    importer.get_service_export.return_value = [replace(exports[0], gross_points=101)]
+    updated_detail = replace(exports[0].services[0], service_points=101)
+    importer.get_service_export.return_value = [
+        replace(exports[0], gross_points=101, total_points=96, services=[updated_detail])
+    ]
     with pytest.raises(ValueError, match="would change the baseline"):
         sync_service_scores()
     assert next(s for s in compute_standings() if s.team.pk == team.pk).total_score == score.total_score
@@ -138,25 +150,108 @@ def test_wrong_digest_and_ambiguous_mapping_do_not_apply(correction):
     with pytest.raises(CommandError, match="approved SHA256"):
         call_command("service_correction", "apply", *apply, "--expect-composite", "9")
     manifest.write_bytes(approved)
-    exports.append(replace(exports[0], team_number=8, services=[]))
+    exports.append(
+        replace(
+            exports[0],
+            team_name="team08",
+            team_number=8,
+            services=[],
+            gross_points=0,
+            total_sla_penalty=0,
+            total_points=0,
+        )
+    )
     with pytest.raises(CommandError, match="ambiguous Quotient team ID"):
         call_command("service_correction", "apply", *apply, "--expect-composite", "9")
     assert not ServiceCorrectionBatch.objects.exists()
 
 
-def test_sync_can_revalue_raw_scores_without_revaluing_an_applied_credit(correction):
-    team, _, _, apply, importer, exports = correction
-    ScoringTemplate.objects.create(service_max=400, inject_max=800)
-    call_command("service_correction", "apply", *apply, "--expect-composite", "13")
-    other = replace(exports[0].services[0], service_name="Example-DNS")
-    importer.get_service_export.return_value = [replace(exports[0], services=[*exports[0].services, other])]
+def _export_with_new_maximum(importer, exports):
+    corrected = replace(exports[0].services[0], max_points=250)
+    other = replace(
+        corrected, service_name="Example-DNS", service_points=0, max_points=350, sla_violations=0, sla_penalty=0
+    )
+    importer.get_service_export.return_value = [replace(exports[0], services=[corrected, other])]
     importer.get_uptimes.return_value = [TeamUptime("team07", 7, {SERVICE: 0.5, "Example-DNS": 0.25})]
-    sync_service_scores()
-    assert ServiceDetail.objects.filter(team=team, service_name="Example-DNS").exists()
-    assert ScoringTemplate.objects.get().service_max == 600
+
+
+@pytest.mark.parametrize(
+    ("correction", "full_void", "credit", "composite", "scaled"),
+    [
+        pytest.param(b"742,4,5,9\n", False, 4, "13", "141.33", id="fixed-credit"),
+        pytest.param(b"742,-100,5,-95\n", False, -100, "-195", "-66.67", id="fixed-exact-offset"),
+        pytest.param(b"742,-100,5,-95\n", True, -100, "-195", "0", id="explicit-full-void"),
+    ],
+    indirect=["correction"],
+)
+def test_reimport_at_new_scale_keeps_the_approved_correction_policy(correction, full_void, credit, composite, scaled):
+    team, event, _, apply, importer, exports = correction
+    assert ScoringTemplate.objects.get().service_max == 400
+    ScoringTemplate.objects.update(inject_max=800)  # The application-time service multiplier is 2.
+    mode = ["--full-void"] if full_void else []
+    call_command("service_correction", "apply", *apply, *mode, "--expect-composite", composite)
+    batch = ServiceCorrectionBatch.objects.get()
+    assert batch.full_void is full_void
+    assert Decimal(batch.service_modifier) == 2
+
+    _export_with_new_maximum(importer, exports)
+    for _ in range(2):
+        assert sync_service_scores() == {"total": 1}
+        assert ScoringTemplate.objects.get().service_max == 600
+        standings = compute_standings()
+        score = get_standing(team.team_number, standings)
+        live_modifier = Decimal(4) / 3
+        assert score.scaling["service_modifier"] == live_modifier
+        assert score.scaling["service_raw"] == 100
+        assert score.sla_penalties == 0
+        assert score.service_points == score.total_score == Decimal(scaled)
+        assert score.rank == (None if full_void else 1)
+        card = build_scorecard_context(score, standings)
+        assert card["score"].service_corrections == [
+            {
+                "service_name": SERVICE,
+                "ruling": RULING,
+                "service_credit": credit,
+                "sla_credit": 5,
+                "service_modifier": live_modifier if full_void else Decimal(2),
+                "full_void": full_void,
+            }
+        ]
+        assert (card["service_total"], card["service_sla_total"]) == (100, 1)
+    assert list(team.service_details.values_list("service_name", "points", "sla_violations", "uptime")) == [
+        ("Example-DNS", 0, 0, Decimal("0.2500")),
+        (SERVICE, 100, 1, Decimal("0.5000")),
+    ]
     assert not close_out_problem(event_stage())
-    changed = next(s for s in compute_standings() if s.team.pk == team.pk)
-    assert changed.service_points == Decimal("141.33")  # 100 at 4/3, 4 at the pinned multiplier of 2.
+    batch.refresh_from_db()
+    assert Decimal(batch.service_modifier) == 2
+    assert ServiceCorrection.objects.get(batch=batch).service_credit == credit
+    receipt = AuditLog.objects.get(action="service_correction_applied", target_id=event.pk)
+    assert Decimal(receipt.details["composite"]) == Decimal(composite)
+
+
+@pytest.mark.parametrize("correction", [b"742,-100,5,-95\n"], indirect=True)
+def test_unclassified_exact_offset_holds_a_scale_changing_import_without_writing(correction):
+    team, _, _, apply, importer, exports = correction
+    ScoringTemplate.objects.update(inject_max=800)
+    call_command("service_correction", "apply", *apply, "--expect-composite", "-195")
+    # A pre-classification batch: the amounts alone could describe either policy.
+    ServiceCorrectionBatch.objects.update(full_void=None)
+    sync_service_scores()  # An unchanged scale is safe even when the policy is unknown.
+    score = ServiceScore.objects.values().get(team=team)
+    details = list(team.service_details.values())
+    _export_with_new_maximum(importer, exports)
+
+    with pytest.raises(ValueError, match="unclassified"):
+        sync_service_scores()
+
+    assert ServiceScore.objects.values().get(team=team) == score
+    assert list(team.service_details.values()) == details
+    assert ScoringTemplate.objects.get().service_max == 400
+    assert get_standing(team.team_number, compute_standings()).total_score == 0
+    batch = ServiceCorrectionBatch.objects.get()
+    assert batch.full_void is None
+    assert not batch.sync_conflict
 
 
 def test_close_out_freezes_corrections_and_unaltered_service_history(correction):
@@ -173,6 +268,7 @@ def test_close_out_freezes_corrections_and_unaltered_service_history(correction)
             "service_credit": 4,
             "sla_credit": 5,
             "service_modifier": Decimal(1),
+            "full_void": False,
         },
     ]
     service_detail = frozen["stats"]["service_stats"][0]
@@ -187,15 +283,15 @@ def test_close_out_freezes_corrections_and_unaltered_service_history(correction)
 @pytest.mark.parametrize("correction", [b"742,-100,5,-95\n"], indirect=True)
 def test_full_void_preserves_import_and_can_be_revoked(correction):
     team, event, common, apply, _, _ = correction
-    ScoringTemplate.objects.create(service_max=3388)
+    assert ScoringTemplate.objects.get().service_max == 400
     args = [*apply, "--full-void", "--expect-composite", "-95"]
     with pytest.raises(CommandError, match="expected denominator"):
-        call_command("service_correction", "apply", *args, "--expect-service-max", "3389")
+        call_command("service_correction", "apply", *args, "--expect-service-max", "401")
     assert not ServiceCorrectionBatch.objects.exists()
-    call_command("service_correction", "apply", *args, "--expect-service-max", "3388")
+    call_command("service_correction", "apply", *args, "--expect-service-max", "400")
     adjusted = next(s for s in compute_standings() if s.team.pk == team.pk)
     assert adjusted.service_points == adjusted.sla_penalties == adjusted.total_score == 0
-    assert ScoringTemplate.objects.get().service_max == 3388
+    assert ScoringTemplate.objects.get().service_max == 400
     detail = ServiceDetail.objects.get(team=team, service_name=SERVICE)
     assert (detail.points, detail.sla_violations) == (100, 1)
     receipt = AuditLog.objects.get(action="service_correction_applied", target_id=event.pk)

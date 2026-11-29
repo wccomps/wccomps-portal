@@ -60,7 +60,8 @@ def test_start_streams_progress_and_posts_to_ops(admin_client):
     assert QueuedTask.objects.filter(task_type="competition_status_changed").count() == 1
 
 
-def test_stop_streams_progress_syncs_scores_and_posts_to_ops(admin_client, admin_user):
+@pytest.mark.parametrize("reason", [None, "Missing maximum; previous service scores and maximum retained."])
+def test_stop_streams_score_sync_result_and_posts_it_to_ops(admin_client, admin_user, reason):
     CompetitionConfig.objects.update_or_create(
         pk=1, defaults={"controlled_applications": ["scoring"], "applications_enabled": True}
     )
@@ -71,19 +72,31 @@ def test_stop_streams_progress_syncs_scores_and_posts_to_ops(admin_client, admin
     with (
         patch("core.authentik_manager.AuthentikManager", return_value=manager),
         patch("core.services.user_groups.refresh_user_groups") as refresh,
-        patch("scoring.quotient_sync.sync_service_scores") as sync_scores,
+        patch(
+            "scoring.quotient_sync.sync_service_scores",
+            return_value={"total": 0},
+            side_effect=ValueError(reason) if reason else None,
+        ) as sync_scores,
     ):
         response = _post(admin_client, "stop_competition")
         lines = [json.loads(line) for line in b"".join(response.streaming_content).decode().splitlines()]
 
-    assert lines[-2]["step"] == "Quotient service scores synced"
-    assert lines[-1]["done"] and lines[-1]["success"]
+    assert lines[-2]["ok"] is (reason is None)
+    assert lines[-1]["done"] and lines[-1]["success"] is (reason is None)
     refresh.assert_called_once()
     sync_scores.assert_called_once_with(admin_user)
     assert not CompetitionConfig.get_config().applications_enabled
     log = QueuedTask.objects.get(task_type="log_to_channel").payload["message"]
-    assert "Competition Stopped" in log
-    assert "Quotient service scores: synced" in log
+    if reason is None:
+        assert lines[-2]["step"] == "Quotient service scores synced"
+        assert "Quotient service scores: synced" in log
+    else:
+        assert reason in lines[-2]["step"]
+        assert "Competition Stopped (score sync failed)" in log
+        for report in (lines[-1]["message"], log):
+            assert reason in report
+            assert "Retry Sync Service Scores" in report
+            assert "run Stop again" not in report
 
 
 def test_setting_a_start_time_mid_competition_keeps_it_running(admin_client):

@@ -172,6 +172,8 @@ async def _attempt(attempt: Attempt) -> None:
                     f"**Competition Auto-{done}, Incomplete:** retrying each minute, up to {TIMER_ATTEMPTS} "
                     f"attempts.\n\n{result.summary()}"
                 )
+        case RunOutcome.SCORE_SYNC_FAILED:
+            await notify(f"**Competition Auto-Stopped (score sync failed)**\n\n{result.summary()}")
         case RunOutcome.COMPLETE:
             message = f"**Competition Auto-{done}!**\n\n{result.summary()}"
             if attempt.number > 1:

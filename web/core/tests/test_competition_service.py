@@ -53,7 +53,7 @@ def authentik() -> Iterator[MagicMock]:
         patch("core.authentik_manager.AuthentikManager", return_value=manager),
         patch("core.services.user_groups.refresh_user_groups") as refresh,
         patch("scoring.quotient_sync.sync_quotient_metadata") as sync_metadata,
-        patch("scoring.quotient_sync.sync_service_scores") as sync_scores,
+        patch("scoring.quotient_sync.sync_service_scores", return_value={"total": 0}) as sync_scores,
     ):
         manager.refresh = refresh
         manager.sync_metadata = sync_metadata
@@ -215,27 +215,37 @@ def test_stop_syncs_service_scores_and_records_actor_user(authentik, config, dja
     assert audit is not None and audit.details["scores_synced"] is True
 
 
-def test_stop_records_failed_score_sync_without_aborting(authentik, config):
-    CompetitionConfig.objects.filter(pk=1).update(applications_enabled=True)
-    authentik.sync_scores.side_effect = ValueError("Failed to retrieve service scores from Quotient")
+@pytest.mark.parametrize("accounts_failed", [False, True])
+def test_auto_stop_records_a_failed_score_sync_but_only_retries_for_access_failures(authentik, config, accounts_failed):
+    CompetitionConfig.objects.filter(pk=1).update(applications_enabled=True, competition_end_time=timezone.now())
+    reason = "Missing service maximum; previous service scores and maximum retained."
+    authentik.sync_scores.side_effect = ValueError(reason)
+    if accounts_failed:
+        authentik.team_account.return_value = (False, "timed out")
+    attempt = current_timer_plan(timezone.now())
+    assert isinstance(attempt, Attempt) and not attempt.enable
 
-    steps = []
-    gen = run_competition(False, "timer")
-    while True:
-        try:
-            steps.append(next(gen))
-        except StopIteration as done:
-            result = done.value
-            break
+    stepped = Stepped(run_competition(False, "timer", attempt))
+    steps = list(stepped)
+    result = stepped.result
 
-    assert steps[-1].message == "Quotient score sync failed: Failed to retrieve service scores from Quotient"
-    assert steps[-1].ok is False
-    assert result.outcome is RunOutcome.COMPLETE
+    assert (steps[-1].message, steps[-1].ok) == (f"Quotient score sync failed: {reason}", False)
     assert result.scores_synced is False
-    assert "Quotient service scores: sync failed" in result.summary()
+    summary = result.summary()
+    assert f"Quotient service scores: sync failed: {reason}" in summary
+    audit = AuditLog.objects.get(action="competition_stopped")
+    assert audit.details["scores_synced"] is False
+    assert audit.details["score_sync_error"] == reason
     config.refresh_from_db()
     assert not config.applications_enabled
-    assert AuditLog.objects.get(action="competition_stopped").details["scores_synced"] is False
+    assert config.last_run_incomplete is accounts_failed
+    if accounts_failed:
+        assert result.outcome is RunOutcome.INCOMPLETE
+        assert summary.index(reason) < summary.index("Failed: team")
+        assert current_timer_plan(timezone.now()) == Attempt(False, 2, attempt.first_started, attempt.schedule)
+    else:
+        assert result.outcome is RunOutcome.SCORE_SYNC_FAILED
+        assert current_timer_plan(timezone.now()) is None
 
 
 def test_stop_after_the_scheduled_stop_clears_it(authentik, config):
