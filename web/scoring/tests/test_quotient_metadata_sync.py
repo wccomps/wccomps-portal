@@ -183,7 +183,7 @@ def _sync(boxes, *, vms=None, answers=None):
     def team_vms(number):
         return (vms or {}).get(number, [])
 
-    def checks(team, target, force_refresh):
+    def checks(team, target):
         debugs = (answers or {}).get((team, target), [])
         return [ServiceCheck(round_number=1, timestamp=None, passed=False, debug=d, error="") for d in debugs]
 
