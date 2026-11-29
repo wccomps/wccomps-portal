@@ -9,7 +9,8 @@ import pytest
 from django.test import Client
 from django.urls import reverse
 from registration.models import Event, EventResult, Season
-from registration.services import close_out_event, set_team_school
+from registration.services import set_team_school
+from registration.tests.shown import close_reviewed_event
 from scoring.models import InjectScore, ServiceScore
 
 from core.admin_views.competition import CLOSE_OUT_CHECK_FAILED
@@ -32,6 +33,8 @@ def client(gold_team_user):
 
 
 def _close_out(client, **data):
+    if "preview" not in data:
+        data["preview"] = _check(client).json().get("preview", "")
     response = client.post(reverse("admin_competition_action"), {"action": "close_out_event", **data})
     lines = [json.loads(line) for line in b"".join(response.streaming_content).decode().splitlines()]
     join_detached_runs()
@@ -77,9 +80,8 @@ def test_close_out_streams_each_step_and_closes_the_open_event(client):
     assert lines[-1] == {
         "done": True,
         "success": True,
-        "message": "Closed out Inv: froze 1 school result(s) and the export archive, deleted 1 ServiceScore, and "
-        "queued the Discord cleanup (the bot reports it in the ops channel). Next: Import the next school list to "
-        "open an event.",
+        "message": "Closed out Inv: archived 1 school result(s), deleted 1 ServiceScore. "
+        "Next: Import the next school list to open an event.",
     }
     event.refresh_from_db()
     assert not event.is_active and event.is_finalized
@@ -252,7 +254,7 @@ def test_with_no_event_open_the_page_asks_for_the_event_and_names_the_season(cli
 def test_after_closing_out_the_page_points_at_the_next_import(client):
     event = _open_event()
     _team_with_school()
-    close_out_event(event, "gold")
+    close_reviewed_event(event, "gold")
 
     page = _page(client)
 
@@ -280,35 +282,40 @@ def test_the_check_lists_unfinished_work_with_links_and_no_problem(client):
     for inject in ("1", "2", "3"):
         InjectScore.objects.create(team=team, inject_id=inject, inject_name="Memo", points_awarded=Decimal(5))
 
-    assert _check(client).json() == {
-        "success": True,
-        "problem": "",
-        "fixes": [],
-        "warnings": [
-            {"text": "3 inject grades are not approved.", "url": reverse("scoring:inject_grades_review")},
-            {
-                "text": "No scorecard email is recorded for this event. If you already emailed them, you can close "
-                "out.",
-                "url": reverse("scoring:email_scorecards"),
-            },
-        ],
+    preview = _check(client).json()
+    assert preview["preview"] and preview["selected"]
+    assert not preview["problem"] and not preview["fixes"]
+    assert preview["warnings"] == [
+        {"text": "3 inject grades are not approved.", "url": reverse("scoring:inject_grades_review")},
+        {
+            "text": "No bulk scorecard send is recorded for this event.",
+            "url": reverse("scoring:email_scorecards"),
+        },
+    ]
+
+
+def test_missing_bulk_record_does_not_override_the_roster_refusal(client):
+    _open_event()
+    _team_with_school()
+    team = Team.objects.create(team_number=2, team_name="Unmapped slot", is_active=False)
+    ServiceScore.objects.create(team=team, service_points=10)
+
+    preview = _check(client).json()
+    assert "reconcile the inactive scored slots" in preview["problem"]
+    assert not preview["preview"]
+    assert {warning["text"] for warning in preview["warnings"]} == {
+        "No bulk scorecard send is recorded for this event."
     }
 
 
-def test_the_check_says_what_would_make_close_out_refuse(client):
+def test_the_check_lists_inactive_assignment_without_offering_activation(client):
     _open_event()
     _team_with_school()
     Team.objects.filter(team_number=1).update(is_active=False)
 
     response = _check(client).json()
-    assert response["problem"] == (
-        "Team 1 is inactive but holds a school on the list: activate it with Activate Team on its Teams page first, "
-        "or remove its school."
-    )
-    assert response["fixes"] == [
-        {"text": "Team 1: Activate Team", "url": reverse("admin_team_detail", args=[1])},
-        {"text": "Team 1: remove its school", "url": reverse("school_info_remove", args=[1])},
-    ]
+    assert not response["problem"] and not response["fixes"]
+    assert response["preview"] and response["selected"] == ["School 1 (Team 1): No official card"]
 
 
 def test_a_failing_check_says_so_and_leaves_the_page_working(client):
@@ -333,7 +340,7 @@ def test_the_page_load_does_not_build_scorecards(client):
 
     fingerprint.assert_not_called()
     assert BUTTON in page
-    assert "Couldn&#x27;t check unfinished work" in page
+    assert "Couldn&#x27;t preview Close Out" in page
 
 
 def test_the_check_needs_admin_or_gold_access(create_user_with_groups):

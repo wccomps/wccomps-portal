@@ -109,6 +109,7 @@ class CloseOutForm(TypedConfirmForm, NewEventFields):
         required=False,
         error_messages={"invalid_choice": "That event no longer exists. Reload the page."},
     )
+    preview = forms.RegexField(r"\A[0-9a-f]{64}\Z", required=False)
 
     def clean(self) -> dict[str, object]:
         data = super().clean() or {}

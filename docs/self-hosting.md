@@ -322,6 +322,24 @@ Quotient's `event.conf` as `QUOTIENT_USERNAME` and `QUOTIENT_PASSWORD`.
   match leaves history empty; request and parse errors show it as unavailable. Quotient builds that cannot
   serialize a summary before uptime is populated can temporarily show history as unavailable on case misses.
 
+For a stopped event, open **Competition → Before you close out**. Review the listed saved cards (or the current
+official cards when none were saved), including any assigned schools with no card. Leave valid saved cards as
+they are; don't activate an inactive slot or resend scorecards to make it closable. Resolve missing original
+assignments or unreadable cards with the event roster/results owner. If Close Out refuses because the cards, roster
+or advisory notices changed, use **Refresh Close Out Preview** and review again before confirming.
+An open event with only an older archive and no saved cards needs reconciliation; don't Cancel it.
+
+The new **Close Out Archive** contains the previewed result set and the close-time roster.
+Match the school holding a slot at Close Out (`event_roster.json`) to its `Team Number` in `inject_grades.csv`
+or `team_number` in `inject_grades.json` and `orange_checks.json`. These exports include grades for assigned
+schools without an official card, but cannot say which school held a slot when an older grade was recorded.
+Feedback is included only when both the grade and its feedback were approved; the preview counts an approved
+grade's feedback awaiting approval without displaying the text.
+Older ZIP bytes remain available as **Retained Archive** without relabeling their provenance.
+Raw service scores and details for assigned slots remain in restricted database evidence, not in the
+downloadable ZIP. If configured at cleanup time, Nextcloud can delete team accounts and files;
+preserve required files separately first.
+
 Without Quotient, inject grading says Quotient is unavailable, box lists stay empty, no preflight report is queued, the
 stop's score sync step fails (the stop still completes), and the worker logs the failed sync once and retries it every
 15 minutes.

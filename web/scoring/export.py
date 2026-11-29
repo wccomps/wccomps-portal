@@ -1,7 +1,7 @@
 import json
 import zipfile
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from io import BytesIO, StringIO
 from typing import Protocol, TypedDict
@@ -18,13 +18,14 @@ from core.csv_export import csv_writer
 from ticketing.chat_comments import comment_origin
 from ticketing.models import Ticket, TicketAttachment, TicketComment, TicketHistory
 
-from .calculator import Standing, compute_standings
+from .calculator import compute_standings
 from .models import (
     IncidentReport,
     InjectScore,
     OrangeTeamScore,
     RedTeamScore,
 )
+from .snapshot import FinalScore
 
 
 def _csv_cell(value: object) -> object:
@@ -120,9 +121,13 @@ def _fetch_inject_grades() -> list[InjectScore]:
     )
 
 
-def _fetch_final_scores() -> list[tuple[Standing, str]]:
-    calculated_at = timezone.now().isoformat()
-    return [(score, calculated_at) for score in compute_standings()]
+def _stamp_final_scores(scores: Sequence[FinalScore]) -> list[tuple[FinalScore, str]]:
+    exported_at = timezone.now().isoformat()
+    return [(score, exported_at) for score in scores]
+
+
+def _fetch_final_scores() -> list[tuple[FinalScore, str]]:
+    return _stamp_final_scores([FinalScore.from_standing(score) for score in compute_standings()])
 
 
 def _fetch_tickets() -> list[Ticket]:
@@ -171,6 +176,48 @@ def _fetch_ticket_attachments() -> list[DigestedAttachment]:
     )
 
 
+_FINAL_SCORE_COLUMNS: list[Column[tuple[FinalScore, str]]] = [
+    Column("Rank", "rank", lambda sc: sc[0].rank),
+    Column("Team", "team", lambda sc: sc[0].team_name),
+    Column("Team Number", "team_number", lambda sc: sc[0].team_number),
+    Column("Total Score", "total_score", lambda sc: sc[0].total),
+    Column("Service Points", "service_points", lambda sc: sc[0].components["service_points"]),
+    Column("Inject Points", "inject_points", lambda sc: sc[0].components["inject_points"]),
+    Column("Orange Points", "orange_points", lambda sc: sc[0].components["orange_points"]),
+    Column("Red Deductions", "red_deductions", lambda sc: sc[0].components["red_deductions"]),
+    Column(
+        "Incident Recovery Points",
+        "incident_recovery_points",
+        lambda sc: sc[0].components["incident_recovery_points"],
+    ),
+    Column("SLA Penalties", "sla_penalties", lambda sc: sc[0].components["sla_penalties"]),
+    Column("Raw Service Credit", "raw_service_credit", lambda sc: sc[0].service_credit),
+    Column("SLA Credit", "sla_credit", lambda sc: sc[0].sla_credit),
+    Column("Point Adjustments", "point_adjustments", lambda sc: sc[0].components["point_adjustments"]),
+]
+FINAL_SCORES = Dataset[tuple[FinalScore, str]](
+    "final_scores",
+    [*_FINAL_SCORE_COLUMNS, Column("Calculated At", "calculated_at", lambda sc: sc[1])],
+    _fetch_final_scores,
+)
+
+_INJECT_GRADES = Dataset[InjectScore](
+    "inject_grades",
+    [
+        Column("Team", "team", lambda g: g.team.team_name),
+        Column("Team Number", "team_number", lambda g: g.team.team_number),
+        Column("Inject ID", "inject_id", lambda g: g.inject_id),
+        Column("Inject Name", "inject_name", lambda g: g.inject_name),
+        Column("Max Points", "max_points", lambda g: g.max_points),
+        Column("Points Awarded", "points_awarded", lambda g: g.points_awarded),
+        Column("Approved", "is_approved", lambda g: g.is_approved),
+        Column("Approved By", "approved_by", lambda g: g.approved_by.username if g.approved_by else None),
+        Column("Approved At", "approved_at", lambda g: g.approved_at.isoformat() if g.approved_at else None),
+        Column("Graded By", "graded_by", lambda g: g.graded_by.username if g.graded_by else None),
+        Column("Graded At", "graded_at", lambda g: g.graded_at.isoformat()),
+    ],
+    _fetch_inject_grades,
+)
 DATASETS: dict[str, ExportableDataset] = {
     "red_scores": Dataset[RedTeamScore](
         "red_findings",
@@ -237,51 +284,8 @@ DATASETS: dict[str, ExportableDataset] = {
         ],
         _fetch_orange_adjustments,
     ),
-    "inject_grades": Dataset[InjectScore](
-        "inject_grades",
-        [
-            Column("Team", "team", lambda g: g.team.team_name),
-            Column("Team Number", "team_number", lambda g: g.team.team_number),
-            Column("Inject ID", "inject_id", lambda g: g.inject_id),
-            Column("Inject Name", "inject_name", lambda g: g.inject_name),
-            Column("Max Points", "max_points", lambda g: g.max_points),
-            Column("Points Awarded", "points_awarded", lambda g: g.points_awarded),
-            Column("Approved", "is_approved", lambda g: g.is_approved),
-            Column("Approved By", "approved_by", lambda g: g.approved_by.username if g.approved_by else None),
-            Column("Approved At", "approved_at", lambda g: g.approved_at.isoformat() if g.approved_at else None),
-            Column("Graded By", "graded_by", lambda g: g.graded_by.username if g.graded_by else None),
-            Column("Graded At", "graded_at", lambda g: g.graded_at.isoformat()),
-        ],
-        _fetch_inject_grades,
-    ),
-    "final_scores": Dataset[tuple[Standing, str]](
-        "final_scores",
-        [
-            Column("Rank", "rank", lambda sc: sc[0].rank),
-            Column("Team", "team", lambda sc: sc[0].team.team_name),
-            Column("Team Number", "team_number", lambda sc: sc[0].team.team_number),
-            Column("Total Score", "total_score", lambda sc: sc[0].total_score),
-            Column("Service Points", "service_points", lambda sc: sc[0].service_points),
-            Column("Inject Points", "inject_points", lambda sc: sc[0].inject_points),
-            Column("Orange Points", "orange_points", lambda sc: sc[0].orange_points),
-            Column("Red Deductions", "red_deductions", lambda sc: sc[0].red_deductions),
-            Column("Incident Recovery Points", "incident_recovery_points", lambda sc: sc[0].incident_recovery_points),
-            Column("SLA Penalties", "sla_penalties", lambda sc: sc[0].sla_penalties),
-            Column(
-                "Raw Service Credit",
-                "raw_service_credit",
-                lambda sc: sum(line["service_credit"] for line in sc[0].service_corrections),
-            ),
-            Column(
-                "SLA Credit",
-                "sla_credit",
-                lambda sc: sum(line["sla_credit"] for line in sc[0].service_corrections),
-            ),
-            Column("Point Adjustments", "point_adjustments", lambda sc: sc[0].point_adjustments),
-            Column("Calculated At", "calculated_at", lambda sc: sc[1]),
-        ],
-        _fetch_final_scores,
-    ),
+    "inject_grades": _INJECT_GRADES,
+    "final_scores": FINAL_SCORES,
     "tickets": Dataset[Ticket](
         "tickets",
         [
@@ -364,14 +368,44 @@ def export_dataset(name: str, export_format: str) -> HttpResponse:
     return response
 
 
-def export_all_zip_bytes() -> bytes:
-    """Every dataset, as CSV and JSON, in one zip."""
+@dataclass(frozen=True)
+class CloseOutExport:
+    scores: Sequence[FinalScore]
+    roster: Sequence[object]
+
+
+def export_all_zip_bytes(close_out: CloseOutExport | None = None) -> bytes:
+    """Export live datasets, with selected final scores and roster when closing an event."""
+    datasets = DATASETS
+    if close_out is not None:
+        final = replace(
+            FINAL_SCORES,
+            fetch=lambda: _stamp_final_scores(close_out.scores),
+            columns=[
+                *_FINAL_SCORE_COLUMNS,
+                Column[tuple[FinalScore, str]]("Exported At", "exported_at", lambda row: row[1]),
+            ],
+        )
+        injects = replace(
+            _INJECT_GRADES,
+            columns=[
+                *_INJECT_GRADES.columns,
+                Column(
+                    "Approved Feedback",
+                    "approved_feedback",
+                    lambda grade: grade.feedback if grade.is_approved and grade.feedback_approved else "",
+                ),
+            ],
+        )
+        datasets = {**DATASETS, "final_scores": final, "inject_grades": injects}
     zip_buffer = BytesIO()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
-        for dataset in DATASETS.values():
+        for dataset in datasets.values():
             csv_str, json_str = dataset.render_pair()
             zip_file.writestr(f"{dataset.filename}.csv", csv_str)
             zip_file.writestr(f"{dataset.filename}.json", json_str)
+        if close_out is not None:
+            zip_file.writestr("event_roster.json", json.dumps(close_out.roster))
     return zip_buffer.getvalue()
 
 

@@ -13,7 +13,7 @@ from core.models import AuditLog, CompetitionConfig
 from team.models import Team
 from ticketing.models import Ticket
 
-from .models import Event
+from .models import Event, EventArchive
 
 # The audit actions Close Out Event and Clear leftover data record: no live data from before either is left
 EVENT_CLOSED_OUT = "event_closed_out"
@@ -104,7 +104,7 @@ ACTIONS: dict[Action, ActionText] = {
         "When the competition ends, stop it with Stop Competition on the Competition page.", "Stop the competition"
     ),
     Action.FINISH: ActionText(
-        "Finish grading, then email every school its scorecard with Email Scorecards.", "Email scorecards"
+        "Finish grading and review scorecard email for ranked teams with recipients.", "Email scorecards"
     ),
     Action.CLOSE_OUT: ActionText(
         "Close out the event with Close Out Event on the Competition page; with no event open, it asks for the "
@@ -158,6 +158,8 @@ class EventStage:
     closed_out_before: bool
     packets_sent: bool
     scorecards_emailed: bool
+    saved_results: bool = False
+    archive_problem: str = ""
 
     @property
     def played(self) -> bool:
@@ -190,10 +192,14 @@ class EventStage:
     def next_action(self) -> Action:
         if self.running:
             return Action.STOP
+        if self.saved_results or self.archive_problem:
+            return Action.CLOSE_OUT
         actions = STAGE_ACTIONS[self.stage]
         return next((action for action in actions[:-1] if not self.done(action)), actions[-1])
 
     def instruction(self, action: Action) -> str:
+        if action == Action.CLOSE_OUT and self.archive_problem:
+            return self.archive_problem
         return ACTIONS[action].instruction.format(event=self.event)
 
     @property
@@ -203,7 +209,7 @@ class EventStage:
     @property
     def actions_after_next(self) -> tuple[Action, ...]:
         """The stage's actions after the next one; none while the competition runs."""
-        if self.running:
+        if self.running or self.saved_results or self.archive_problem:
             return ()
         actions = STAGE_ACTIONS[self.stage]
         return actions[actions.index(self.next_action) + 1 :]
@@ -211,7 +217,7 @@ class EventStage:
     @property
     def alternative(self) -> str:
         """Before any team has scores, how to call the event off."""
-        if self.running or self.stage != Stage.READY:
+        if self.running or self.archive_problem or self.stage != Stage.READY:
             return ""
         return f"No team has scores yet. {self.instruction(Action.CANCEL)}"
 
@@ -238,8 +244,17 @@ def event_stage() -> EventStage:
     event = Event.objects.open()
     scores = scored_teams().exists()
     live_data = scores or live_competition_data_exists()
+    saved = event is not None and event.results.exists()
+    archive_problem = ""
     if event is not None:
-        stage = Stage.PLAYED if scores else Stage.READY
+        stage = Stage.PLAYED if scores or saved else Stage.READY
+        archives = EventArchive.objects.filter(event=event)
+        if archives.filter(close_out_data__isnull=False).exists():
+            archive_problem = "This open event already has a Close Out capture. Reconcile it before proceeding."
+        elif not saved and archives.exists():
+            archive_problem = (
+                "This open event has a retained archive but no saved cards. Reconcile it before proceeding."
+            )
     elif scores:
         stage = Stage.UNRECORDED
     else:
@@ -252,4 +267,6 @@ def event_stage() -> EventStage:
         closed_out_before=Event.objects.filter(is_finalized=True).exists(),
         packets_sent=packets_sent(event),
         scorecards_emailed=scores and _scorecards_emailed(event),
+        saved_results=saved,
+        archive_problem=archive_problem,
     )

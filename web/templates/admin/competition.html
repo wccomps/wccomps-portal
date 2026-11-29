@@ -277,11 +277,14 @@ document.addEventListener('alpine:init', () => {
         openEvent: '{{ panel.stage.event.pk|default_if_none:"" }}',
         closeOutOffered: {{ can_close_out|yesno:"true,false" }},
         closeOutChecking: false,
-        closeOutChecked: false,
         closeOutCheckFailed: false,
         closeOutProblem: '',
         closeOutFixes: [],
         closeOutWarnings: [],
+        closeOutPreview: '',
+        closeOutSelected: [],
+        closeOutHeading: '',
+        closeOutRefusal: '',
 
         init() {
             if (this.closeOutOffered) this.checkCloseOut();
@@ -292,9 +295,10 @@ document.addEventListener('alpine:init', () => {
         get hasCloseOutWarnings() { return this.closeOutWarnings.length > 0; },
         get closeOutNotBlocked() { return !this.closeOutProblem; },
         get closeOutNothingLeft() {
-            return this.closeOutChecked && !this.closeOutProblem && this.closeOutWarnings.length === 0;
+            return this.closeOutPreview && this.closeOutWarnings.length === 0;
         },
-        get closeOutBlocked() { return this.loading || this.closeOutChecking || !!this.closeOutProblem; },
+        get closeOutBlocked() { return this.loading || !this.closeOutPreview; },
+        get closeOutCanRefresh() { return !this.loading && !this.closeOutChecking && !this.closeOutPreview; },
 
         get stopQuestion() {
             return 'Stop the competition?\n\n'
@@ -312,13 +316,20 @@ document.addEventListener('alpine:init', () => {
 
         async checkCloseOut() {
             this.closeOutChecking = true;
+            this.closeOutCheckFailed = false;
             try {
                 const result = await wcPost(actionUrl, { action: 'close_out_check' });
-                if (result.success) {
+                if (result.success && result.event === this.openEvent) {
                     this.closeOutProblem = result.problem;
                     this.closeOutFixes = result.fixes;
                     this.closeOutWarnings = result.warnings;
-                    this.closeOutChecked = true;
+                    this.closeOutPreview = result.preview;
+                    this.closeOutSelected = result.selected;
+                    this.closeOutHeading = result.heading;
+                    if (this.closeOutPreview && this.message === this.closeOutRefusal) {
+                        this.message = '';
+                    }
+                    if (this.closeOutPreview) this.closeOutRefusal = '';
                 } else {
                     this.closeOutCheckFailed = true;
                 }
@@ -328,20 +339,26 @@ document.addEventListener('alpine:init', () => {
             this.closeOutChecking = false;
         },
 
-        closeOutEvent() {
+        async closeOutEvent() {
+            if (this.closeOutBlocked) return;
             const typed = typedConfirm('CLOSE OUT THE EVENT?\n\n' +
-                'This freezes every listed school\'s scorecard as its result, then deletes the live scores, tickets ' +
-                'and blue team Discord links, closes the event and queues the Discord cleanup.\n' +
-                'It cannot be undone: finish grading and email the scorecards first.');
+                'This archives the reviewed results and roster, then clears the live data and closes the event.\n' +
+                'If configured when cleanup runs, Nextcloud can delete team accounts and files. ' +
+                'Preserve required files separately before confirming. This cannot be undone.');
             if (typed) {
-                this.doStreamAction('close_out_event', {
+                const preview = this.closeOutPreview;
+                this.closeOutPreview = '';
+                this.closeOutWarnings = [];
+                const done = await this.doStreamAction('close_out_event', {
                     confirm: typed,
+                    preview,
                     open_event: this.openEvent,
                     new_name: this.closeOutName,
                     new_date: this.closeOutDate,
                     new_type: this.closeOutType,
                     current_season: this.closeOutSeenSeason,
                 });
+                this.closeOutRefusal = done && !done.success ? done.message : '';
             }
         },
 

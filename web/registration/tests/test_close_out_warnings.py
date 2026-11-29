@@ -18,17 +18,16 @@ from registration.close_out_checks import (
     scorecards_fingerprint,
 )
 from registration.models import Event, Season
-from registration.services import close_out_event, set_team_school
+from registration.services import set_team_school
 from registration.stage import ScorecardsEmailed
+from registration.tests.shown import close_reviewed_event
 from team.models import Team
 from ticketing.models import Ticket
 
 pytestmark = pytest.mark.django_db
 
 EMAIL = "scoring:email_scorecards"
-NOT_EMAILED = CloseOutWarning(
-    "No scorecard email is recorded for this event. If you already emailed them, you can close out.", EMAIL
-)
+NOT_EMAILED = CloseOutWarning("No bulk scorecard send is recorded for this event.", EMAIL)
 
 
 @pytest.fixture
@@ -113,11 +112,22 @@ def test_scorecards_emailed_for_another_event_do_not_count(event):
     assert close_out_warnings(event) == [NOT_EMAILED]
 
 
-def test_scores_changed_after_the_last_scorecard_email(event):
+def test_card_difference_after_bulk_email_can_be_feedback_alone(event):
+    grade = InjectScore.objects.create(
+        team=Team.objects.get(team_number=2),
+        inject_id="1",
+        inject_name="Synthetic",
+        points_awarded=10,
+        is_approved=True,
+        feedback="Synthetic feedback",
+        feedback_approved=True,
+    )
     _emailed(event)
-    ServiceScore.objects.filter(team__team_number=2).update(service_points=Decimal(400))
+    InjectScore.objects.filter(pk=grade.pk).update(feedback="Updated synthetic feedback")
 
-    assert close_out_warnings(event) == [CloseOutWarning("Scores changed after the last scorecard email.", EMAIL)]
+    assert close_out_warnings(event) == [
+        CloseOutWarning("The current scorecards differ from the last recorded bulk send.", EMAIL)
+    ]
 
 
 def test_the_latest_scorecard_email_decides(event):
@@ -132,7 +142,9 @@ def test_the_latest_scorecard_email_decides(event):
 def test_failed_scorecard_emails_are_counted(event):
     _emailed(event, failed=1)
 
-    assert close_out_warnings(event) == [CloseOutWarning("1 scorecard email failed in the last send.", EMAIL)]
+    assert close_out_warnings(event) == [
+        CloseOutWarning("1 scorecard email failed in the last recorded bulk send.", EMAIL)
+    ]
 
 
 def test_the_fingerprint_is_stable_with_averaged_decimals_and_int_keys(event):
@@ -181,4 +193,4 @@ def test_warnings_never_block_a_close_out(event):
     InjectScore.objects.create(team=_team(), inject_id="1", inject_name="Memo", points_awarded=Decimal(5))
 
     assert close_out_warnings(event)
-    assert close_out_event(event, "gold").results == 2
+    assert close_reviewed_event(event, "gold").results == 2

@@ -5,6 +5,7 @@ from datetime import timedelta
 from typing import TypedDict
 
 from django.contrib.auth.models import User
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db import models, transaction
 from django.db.models.functions import Now
 from django.utils import timezone
@@ -352,11 +353,27 @@ class EventResult(models.Model):
 
 
 class EventArchive(models.Model):
-    """The event's full export zip, for whatever the scorecard didn't keep; written at Close Out."""
+    """Retained ZIP bytes and the separately labeled Close Out capture."""
 
     event = models.OneToOneField(Event, on_delete=models.PROTECT, related_name="archive")
-    data = models.BinaryField()
+    data = models.BinaryField(null=True)
+    close_out_data = models.BinaryField(null=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(data__isnull=False) | models.Q(close_out_data__isnull=False),
+                name="event_archive_has_payload",
+            )
+        ]
+
+
+class EventScoringEvidence(models.Model):
+    """Restricted pre-wipe service rows; not part of the Gold export."""
+
+    event = models.OneToOneField(Event, on_delete=models.PROTECT, primary_key=True)
+    data = models.JSONField(encoder=DjangoJSONEncoder)
 
 
 class RegistrationRateLimit(models.Model):

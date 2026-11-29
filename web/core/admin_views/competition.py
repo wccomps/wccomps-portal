@@ -20,6 +20,7 @@ from registration.services import (
     cancel_event_problem,
     clear_leftover_data,
     clear_leftovers_problem,
+    close_out_capture,
     close_out_event,
     close_out_fixes,
     close_out_problem,
@@ -256,39 +257,66 @@ def _action_reset_passwords(request: HttpRequest, authentik_username: str) -> Js
     return JsonResponse({"success": result.complete, "message": result.summary(), "csv": csv_content})
 
 
-def _stream_close_out(target: Event | NewEvent, authentik_username: str) -> Iterator[str]:
+def _stream_close_out(target: Event | NewEvent, authentik_username: str, preview: str) -> Iterator[str]:
     yield _progress("Closing out: freezing the results, then clearing the live data", 1, 1)
     try:
-        outcome = close_out_event(target, authentik_username)
+        outcome = close_out_event(target, authentik_username, preview=preview)
     except CloseOutError as e:
         yield ndjson_done(str(e), success=False)
         return
     yield ndjson_done(
-        f"Closed out {outcome.event.name}: froze {outcome.results} school result(s) and the export archive, "
-        f"deleted {_wiped_summary(outcome.wiped)}, and queued the Discord cleanup (the bot reports it in the ops "
-        f"channel). Next: {event_stage().next_step}"
+        f"Closed out {outcome.event.name}: archived {outcome.results} school result(s), "
+        f"deleted {_wiped_summary(outcome.wiped)}. Next: {event_stage().next_step}"
     )
 
 
 def _action_close_out_check(request: HttpRequest, authentik_username: str) -> JsonResponse:
-    """What would make Close Out refuse, and the unfinished work it would freeze, fetched once the page shows the
-    section: the scorecard check builds every school's scorecard, too slow for the page load, and a failure here
-    must not break the page that holds Start and Stop."""
+    """Load the selected cards and notices separately so a slow or failed preview cannot block Start or Stop."""
     try:
         stage = event_stage()
-        warnings = [{"text": w.text, "url": reverse(w.url_name)} for w in close_out_warnings(stage.event)]
         problem = close_out_problem(stage)
         fixes = [link for fix in close_out_fixes(stage) for link in _fix_links(fix)] if problem else []
+        capture = None
+        if not problem:
+            try:
+                capture = close_out_capture(stage.event)
+            except CloseOutError as exc:
+                problem = str(exc)
+        notices = close_out_warnings(stage.event, capture)
+        warnings = [{"text": w.text, "url": reverse(w.url_name) if w.url_name else None} for w in notices]
+        selected = (
+            []
+            if capture is None
+            else [
+                f"{row['school']} (Team {row['slot']}): "
+                + (
+                    "No official card"
+                    if (card := capture.cards.get(row["school_id"])) is None
+                    else (f"{'Unranked' if card[0].rank is None else f'Rank {card[0].rank}'}, {card[0].total} points")
+                )
+                for row in capture.roster
+            ]
+        )
+        preview = capture.preview(stage.event, notices) if capture is not None else ""
     except Exception:
         logger.exception("Close-out check failed")
         return JsonResponse({"error": CLOSE_OUT_CHECK_FAILED}, status=500)
-    return JsonResponse({"success": True, "problem": problem, "fixes": fixes, "warnings": warnings})
+    return JsonResponse(
+        {
+            "success": True,
+            "problem": problem,
+            "fixes": fixes,
+            "warnings": warnings,
+            "event": str(stage.event.pk) if stage.event else "",
+            "preview": preview,
+            "selected": selected,
+            "heading": "Saved school scorecards" if capture and capture.saved else "Current official school scorecards",
+        }
+    )
 
 
 # The Before you close out section shows it when the on-demand check fails
-CLOSE_OUT_CHECK_FAILED = (
-    "Couldn't check unfinished work. Closing out still works: check grading, tickets and the scorecard emails by hand."
-)
+CLOSE_OUT_CHECK_FAILED = "Couldn't preview Close Out. Reload and review the results before confirming."
 
 
 def _fix_links(fix: TeamFix) -> list[dict[str, str]]:
@@ -312,7 +340,8 @@ def _action_close_out_event(request: HttpRequest, authentik_username: str) -> St
             iter([ndjson_done(form.first_error(), success=False)]), content_type="application/x-ndjson"
         )
     return StreamingHttpResponse(
-        run_detached(_stream_close_out(form.target(), authentik_username)), content_type="application/x-ndjson"
+        run_detached(_stream_close_out(form.target(), authentik_username, form.cleaned_data["preview"])),
+        content_type="application/x-ndjson",
     )
 
 

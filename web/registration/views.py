@@ -8,7 +8,7 @@ from django.contrib import messages
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
 from django.forms import CheckboxSelectMultiple
-from django.http import HttpRequest, HttpResponse, QueryDict
+from django.http import Http404, HttpRequest, HttpResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.text import slugify
 from django.views.decorators.http import require_GET, require_POST
@@ -455,7 +455,8 @@ def event_detail(request: HttpRequest, event_id: int) -> HttpResponse:
         "packets_sent": sent,
         # Only the open event's teams can be unassigned, and only until packets go out
         "can_unassign": event.is_active and not sent,
-        "has_archive": EventArchive.objects.filter(event=event).exists(),
+        "has_archive": EventArchive.objects.filter(event=event, close_out_data__isnull=False).exists(),
+        "has_retained_archive": EventArchive.objects.filter(event=event, data__isnull=False).exists(),
     }
 
     return render(request, "registration/events/detail.html", context)
@@ -464,10 +465,17 @@ def event_detail(request: HttpRequest, event_id: int) -> HttpResponse:
 @require_GET
 @require_permission("gold_team")
 def event_archive(request: HttpRequest, event_id: int) -> HttpResponse:
-    """The zip Close Out took of the event's live data before deleting it."""
-    archive = get_object_or_404(EventArchive.objects.select_related("event"), event_id=event_id)
-    response = HttpResponse(bytes(archive.data), content_type="application/zip")
-    response["Content-Disposition"] = f'attachment; filename="{slugify(archive.event.name)}_close_out_archive.zip"'
+    """Read the chosen Gold ZIP without exposing restricted scoring evidence."""
+    version = request.GET.get("version")
+    archives = EventArchive.objects.filter(event_id=event_id)
+    if version is None:
+        version = "close_out" if archives.filter(close_out_data__isnull=False).exists() else "retained"
+    if version not in ("close_out", "retained"):
+        raise Http404
+    field = "close_out_data" if version == "close_out" else "data"
+    name, data = get_object_or_404(archives.filter(**{f"{field}__isnull": False}).values_list("event__name", field))
+    response = HttpResponse(bytes(data), content_type="application/zip")
+    response["Content-Disposition"] = f'attachment; filename="{slugify(name)}_{version}_archive.zip"'
     return response
 
 

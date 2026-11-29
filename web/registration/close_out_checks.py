@@ -1,10 +1,13 @@
 """What a close-out would freeze unfinished, shown before confirming (never blocking), and the record of the
 scorecards Email Scorecards sent, which those checks compare with the scores."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from orange_team.models import OrangeAssignment
 from scoring.calculator import Standing
@@ -13,8 +16,10 @@ from scoring.models import IncidentReport, InjectScore, OrangeTeamScore, RedTeam
 from ticketing.models import Ticket
 
 from .models import Event
-from .services import current_snapshots
 from .stage import ScorecardsEmailed
+
+if TYPE_CHECKING:
+    from .services import CloseOutCapture
 
 
 @dataclass(frozen=True)
@@ -22,7 +27,7 @@ class CloseOutWarning:
     """A sentence about unfinished work, and the URL name of the page where it is finished."""
 
     text: str
-    url_name: str
+    url_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -39,6 +44,12 @@ UNFINISHED_WORK = (
         "inject grade is not approved",
         "inject grades are not approved",
         "scoring:inject_grades_review",
+    ),
+    UnfinishedWork(
+        lambda: InjectScore.objects.filter(is_approved=True, feedback_approved=False).exclude(feedback="").count(),
+        "approved inject grade has feedback awaiting approval",
+        "approved inject grades have feedback awaiting approval",
+        "scoring:review_inject_feedback",
     ),
     UnfinishedWork(
         lambda: Ticket.objects.filter(status__in=[Ticket.STATUS_OPEN, Ticket.STATUS_CLAIMED]).count(),
@@ -83,39 +94,59 @@ def _sentence(count: int, one: str, many: str) -> str:
     return f"{count} {one if count == 1 else many}."
 
 
-def close_out_warnings(event: Event | None) -> list[CloseOutWarning]:
-    """Unfinished work a close-out of the event (None: the event it records unrecorded scores at) would freeze as it
-    stands, and the state of the scorecard emails. They never block the close-out."""
+def close_out_warnings(event: Event | None, capture: CloseOutCapture | None = None) -> list[CloseOutWarning]:
+    """Advisory notices on the same capture as the confirmation preview."""
     warnings = [
         CloseOutWarning(_sentence(count, work.one, work.many), work.url_name)
         for work in UNFINISHED_WORK
         if (count := work.count())
     ]
-    return warnings + [CloseOutWarning(text, "scoring:email_scorecards") for text in _scorecard_warnings(event)]
+    warnings.extend(_scorecard_warnings(event, capture))
+    return warnings
 
 
 def scorecards_fingerprint(event: Event | None, standings: list[Standing] | None = None) -> str:
     """A hash of every school's scorecard from standings (by default, computed now)."""
+    from .services import current_snapshots
+
     scorecards = {
         school_id: (snapshot.standing.team.team_number, snapshot.scorecard)
         for school_id, snapshot in current_snapshots(event, standings).items()
     }
+    return _fingerprint(scorecards)
+
+
+def _fingerprint(scorecards: dict[int, tuple[int, dict[str, object]]]) -> str:
     # Round-trip so int keys become strings: sort_keys raises on a dict mixing int and str keys
     normalized = json.dumps(json.loads(json.dumps(scorecards)), sort_keys=True)
     return hashlib.sha256(normalized.encode()).hexdigest()
 
 
-def _scorecard_warnings(event: Event | None) -> list[str]:
-    """Warnings about the last Email Scorecards for the event: none sent, failures, or scores changed since."""
+def _scorecard_warnings(event: Event | None, capture: CloseOutCapture | None) -> list[CloseOutWarning]:
+    link = "scoring:email_scorecards"
     if event is None:
-        return ["No event is open, so scorecard emails can't be checked: make sure the scorecards went out."]
+        return [
+            CloseOutWarning(
+                "No event is open, so scorecard emails can't be checked: make sure the scorecards went out.", link
+            )
+        ]
+    saved = capture.saved if capture is not None else event.results.exists()
     emailed = ScorecardsEmailed.latest(event)
     if emailed is None:
-        return ["No scorecard email is recorded for this event. If you already emailed them, you can close out."]
+        if saved:
+            return []
+        return [CloseOutWarning("No bulk scorecard send is recorded for this event.", link)]
     warnings = []
     if failed := emailed.failed:
-        one, many = "scorecard email failed in the last send", "scorecard emails failed in the last send"
-        warnings.append(_sentence(failed, one, many))
-    if emailed.scorecards_hash != scorecards_fingerprint(event):
-        warnings.append("Scores changed after the last scorecard email.")
+        one = "scorecard email failed in the last recorded bulk send"
+        many = "scorecard emails failed in the last recorded bulk send"
+        warnings.append(CloseOutWarning(_sentence(failed, one, many), None if saved else link))
+    if not saved:
+        fingerprint = (
+            scorecards_fingerprint(event)
+            if capture is None
+            else _fingerprint({school: (score.team_number, card) for school, (score, card) in capture.cards.items()})
+        )
+        if emailed.scorecards_hash != fingerprint:
+            warnings.append(CloseOutWarning("The current scorecards differ from the last recorded bulk send.", link))
     return warnings
