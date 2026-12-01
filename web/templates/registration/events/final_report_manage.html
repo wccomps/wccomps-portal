@@ -1,0 +1,70 @@
+{% extends "registration/admin_base.html" %}
+{% load static %}
+{% block title %}
+    Final School Report
+{% endblock title %}
+{% block registration_content %}
+    <c-page_header title="{{ result.school.name }}"
+                   subtitle="{{ result.event.name }} — original Team {{ result.team_number }}"
+                   parent_url="{% url 'registration_final_reports' event_id=result.event_id %}"
+                   parent_label="Final School Reports" />
+    <c-module title="Preview and approve">
+        <p>Approve only after reviewing the exact school-facing PDF and confirming that this school played.</p>
+        <c-form>
+            {% csrf_token %}
+            <c-button type="submit" name="action" value="prepare">Prepare PDF Preview</c-button>
+        </c-form>
+        {% if draft %}
+            <p>
+                <a href="{% url 'registration_final_report_preview' event_id=result.event_id result_id=result.pk report_id=draft.pk %}">Download PDF Preview</a>
+            </p>
+            <c-form>
+                {% csrf_token %}
+                <input type="hidden" name="report_id" value="{{ draft.pk }}">
+                <c-button type="submit" name="action" value="release" variant="primary">
+                    {% if issued %}
+                        Approve PDF and Replace Link
+                    {% else %}
+                        Approve PDF and Release Link
+                    {% endif %}
+                </c-button>
+            </c-form>
+        {% endif %}
+    </c-module>
+    <c-module title="Private download link">
+        <p>
+            Anyone with the link can download this PDF until it expires or is revoked. Share only with the verified
+            school representative over an approved private channel. Do not post it publicly or paste it into audit notes.
+        </p>
+        {% if link %}
+            <p>Expires {{ issued.expires_at|date:"Y-m-d H:i:s T" }} (14 days from issue).</p>
+            <label for="private-report-link">Private report URL</label>
+            <input id="private-report-link" type="text" readonly value="{{ link }}" autocomplete="off" spellcheck="false">
+            <c-button id="copy-report-link" type="button">Copy Private Link</c-button>
+            <span id="copy-report-status" role="status"></span>
+            <script src="{% static 'js/private_report.js' %}" defer></script>
+        {% else %}
+            <p>No usable private link.</p>
+        {% endif %}
+        {% if issued %}
+            <c-form>
+                {% csrf_token %}
+                <input type="hidden" name="report_id" value="{{ issued.pk }}">
+                <c-button type="submit" name="action" value="revoke" variant="danger">Revoke Link</c-button>
+            </c-form>
+        {% endif %}
+    </c-module>
+    {% if history %}
+        <c-module title="Release history">
+            <ul>
+                {% for release in history %}
+                    <li>
+                        <a href="{% url 'registration_final_report_preview' event_id=result.event_id result_id=result.pk report_id=release.pk %}">PDF issued {{ release.issued_at|date:"Y-m-d H:i:s T" }}</a>
+                        · expires {{ release.expires_at|date:"Y-m-d H:i:s T" }}
+                        {% if release.revoked_at %}· revoked {{ release.revoked_at|date:"Y-m-d H:i:s T" }}{% endif %}
+                    </li>
+                {% endfor %}
+            </ul>
+        </c-module>
+    {% endif %}
+{% endblock registration_content %}

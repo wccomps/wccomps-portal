@@ -1,0 +1,22 @@
+{% extends "registration/admin_base.html" %}
+{% block title %}
+    Final School Reports
+{% endblock title %}
+{% block registration_content %}
+    <c-page_header title="Final School Reports"
+                   subtitle="{{ event.name }}"
+                   parent_url="{% url 'registration_event_detail' event_id=event.pk %}"
+                   parent_label="Event" />
+    <c-module>
+        <p>Choose only a school you have confirmed played. A frozen result, rank, or score does not determine attendance.</p>
+        <ul>
+            {% for result in results %}
+                <li>
+                    <a href="{% url 'registration_final_report_manage' event_id=event.pk result_id=result.pk %}">{{ result.school.name }} (original Team {{ result.team_number }})</a>
+                </li>
+            {% empty %}
+                <li>No frozen school results are available.</li>
+            {% endfor %}
+        </ul>
+    </c-module>
+{% endblock registration_content %}

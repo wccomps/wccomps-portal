@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <title>Final Scorecard</title>
+        <style>
+            body { font: 11pt sans-serif; }
+            table { border-collapse: collapse; width: 100%; }
+            th, td { padding: .3em .5em; text-align: left; border-bottom: 1px solid #aaa; }
+            tr { break-inside: avoid; }
+        </style>
+    </head>
+    <body>
+        <h1>Final Scorecard</h1>
+        <p>{{ event_name }} · {{ school_name }} · Original Team {{ team_number }}</p>
+        <p>
+            <strong>{{ total }} points</strong>
+            {% if rank %}· Rank {{ rank }}{% endif %}
+        </p>
+        <h2>Score breakdown</h2>
+        <table>
+            <thead>
+                <tr><th>Category</th><th>Points</th></tr>
+            </thead>
+            <tbody>
+                {% for label, points in components %}
+                    <tr><td>{{ label }}</td><td>{{ points }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% if services %}
+            <h2>Services</h2>
+            <table>
+                <thead>
+                    <tr><th>Service</th><th>Points</th><th>SLA violations</th></tr>
+                </thead>
+                <tbody>
+                    {% for name, points, sla in services %}
+                        <tr><td>{{ name }}</td><td>{{ points }}</td><td>{{ sla }}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        {% endif %}
+        {% if injects %}
+            <h2>Injects</h2>
+            <table>
+                <thead>
+                    <tr><th>Inject</th><th>Points</th><th>Feedback</th></tr>
+                </thead>
+                <tbody>
+                    {% for name, points, feedback in injects %}
+                        <tr><td>{{ name }}</td><td>{{ points }}</td><td>{{ feedback|linebreaksbr }}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        {% endif %}
+        {% if orange %}
+            <h2>Orange checks</h2>
+            <table>
+                <thead>
+                    <tr><th>Check</th><th>Points</th><th>Maximum</th></tr>
+                </thead>
+                <tbody>
+                    {% for name, points, maximum in orange %}
+                        <tr><td>{{ name }}</td><td>{{ points }}</td><td>{{ maximum|default_if_none:"—" }}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        {% endif %}
+    </body>
+</html>

@@ -28,6 +28,16 @@ class SecurityHeadersMiddleware:
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         response = self.get_response(request)
+        if request.path == "/register/final-report/":
+            from django.utils.cache import add_never_cache_headers
+
+            add_never_cache_headers(response)
+            response["Referrer-Policy"] = "no-referrer"
+            response["X-Robots-Tag"] = "noindex, nofollow"
+            response["Content-Security-Policy"] = (
+                "default-src 'none'; script-src 'self'; connect-src 'self'; "
+                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+            )
 
         if "Content-Security-Policy" not in response:
             response["Content-Security-Policy"] = (
@@ -125,6 +135,7 @@ class AuthentikRequiredMiddleware:
             "/health/",  # Health check endpoint for monitoring
             "/livez/",  # Liveness probe (no database)
             "/register/",  # Public registration form
+            "/register/final-report/",  # One PDF, authorized by an expiring grant sent in the POST body
             "/auth/login/",
             "/auth/callback/",
             "/auth/logout/",

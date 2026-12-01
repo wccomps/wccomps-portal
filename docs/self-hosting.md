@@ -368,6 +368,27 @@ both readable only by you. It never replaces a file (it names them by hard link,
 filesystem must support hard links), and it leaves out any symlink under `submissions/`, listing it instead. Run
 `verify` again on the copy wherever you keep it.
 
+### Private final school reports
+
+Stop alone does not make reports available. After **Close Out Event** freezes the results, Gold opens the event's
+page under **Seasons → Events → Final School Reports**, selects the original school, and confirms it played. Do not
+infer participation from scores or ranks. Imported schools work the same way; no registration account is required.
+
+1. Choose **Prepare PDF Preview**, then **Download PDF Preview**. Review the school's exact PDF, including its
+   breakdown and feedback. Choose **Approve PDF and Release Link** only when it is ready for that school.
+2. Use **Copy Private Link** and send the complete link privately to the verified school representative using an
+   approved non-email channel. Any holder can download the same PDF repeatedly for 14 days from issue; do not
+   forward it, put it in shared notes, or use a shortener. The school opens the complete link and clicks
+   **Download Final PDF** without logging in. To download again, use the original link.
+3. **Revoke Link** disables future downloads, not copies already downloaded. To replace a link, prepare and review
+   a new preview, then approve it. Approval revokes the previous link and starts a new 14-day window; it never
+   retargets an old link. Tell the recipient when a new report supersedes an older one. This workflow does not
+   change frozen scoring records or open a correction mechanism.
+
+Serve the Portal over HTTPS. The link grant is in the fragment and sent to the Portal only in the download POST
+body. Do not log or record request bodies on this route. Report issue/revoke audit rows contain IDs and PDF
+digests, not the grant. Expiry limits access, not retention of the approved report versions.
+
 ### Proxmox
 
 With Proxmox, staff reset a box from a ticket in the box reset category (`BOX_RESET_CATEGORY_ID`, the seeded "Box

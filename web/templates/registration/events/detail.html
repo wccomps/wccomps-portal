@@ -19,6 +19,9 @@
                 {% if has_retained_archive %}
                     <c-link href="{% url 'registration_event_archive' event_id=event.id %}?version=retained">Download Retained Archive (ZIP)</c-link>
                 {% endif %}
+                {% if event.is_finalized and not event.is_active %}
+                    <c-link href="{% url 'registration_final_reports' event_id=event.id %}">Final School Reports</c-link>
+                {% endif %}
             </c-slot>
             <c-detail_grid>
                 <c-detail_row label="Date">

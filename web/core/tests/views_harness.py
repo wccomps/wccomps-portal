@@ -58,9 +58,12 @@ from packets.models import Packet, PacketDistribution
 from registration.models import (
     Event,
     EventArchive,
+    EventResult,
     EventTeamAssignment,
+    FinalReport,
     RegistrationContact,
     RegistrationEventEnrollment,
+    School,
     Season,
     TeamRegistration,
 )
@@ -162,6 +165,10 @@ def build_world() -> World:
         season=season, name="State", event_type="state", event_number=1, date=date(2026, 9, 5), is_finalized=True
     )
     EventArchive.objects.create(event=archived, data=b"PK\x05\x06" + bytes(18))
+    result = EventResult.objects.create(
+        event=archived, school=School.for_name("Archived Example"), team_number=1, total_score=0, scorecard={}
+    )
+    report = FinalReport.objects.create(result=result, snapshot_digest="0" * 64, pdf=b"%PDF-1.7")
     teams = [
         Team.objects.get(team_number=1),  # role_user made it, for the blue_team role
         *(Team.objects.create(team_number=n, team_name=f"Team {n:02d}") for n in (2, 3)),
@@ -361,6 +368,8 @@ def build_world() -> World:
         "season_id": [season.pk],
         "event_id": [event.pk, later.pk],
         "archived_event_id": [archived.pk],
+        "final_result_id": [result.pk],
+        "final_report_id": [report.pk],
         "event_assignment_id": list(EventTeamAssignment.objects.values_list("pk", flat=True)),
         "link_token": [link_token.token],
         "app_label": sorted({model._meta.app_label for model in admin.site._registry}),
@@ -642,7 +651,7 @@ def requests(
         valid = world.ids(kind)
         if converter == "int":
             kwargs[param] = draw(path_int(valid))
-        elif converter == "re":  # only a valid value routes
+        elif converter in ("re", "uuid"):  # only a valid value reverses
             kwargs[param] = draw(st.sampled_from(valid))
         else:
             kwargs[param] = draw(path_str([str(v) for v in valid], slashes=converter == "path"))
@@ -687,7 +696,7 @@ def requests(
 
 
 def path_params(route: str) -> list[tuple[str, str]]:
-    return re.findall(r"<(int|str|path):(\w+)>", route)
+    return re.findall(r"<(int|str|path|uuid):(\w+)>", route)
 
 
 def json_bodies(fields: Fields) -> st.SearchStrategy[bytes]:
