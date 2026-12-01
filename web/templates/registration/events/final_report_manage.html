@@ -34,13 +34,13 @@
     <c-module title="Private download link">
         <p>
             Anyone with the link can download this PDF until it expires or is revoked. Share only with the verified
-            school representative over an approved private channel. Do not post it publicly or paste it into audit notes.
+            school representative over an approved private non-email channel. Do not post it publicly or paste it into audit notes.
         </p>
         {% if link %}
             <p>Expires {{ issued.expires_at|date:"Y-m-d H:i:s T" }} (14 days from issue).</p>
             <label for="private-report-link">Private report URL</label>
             <input id="private-report-link" type="text" readonly value="{{ link }}" autocomplete="off" spellcheck="false">
-            <c-button id="copy-report-link" type="button">Copy Private Link</c-button>
+            <c-button id="copy-report-link" type="button" disabled>Copy Private Link</c-button>
             <span id="copy-report-status" role="status"></span>
             <script src="{% static 'js/private_report.js' %}" defer></script>
         {% else %}

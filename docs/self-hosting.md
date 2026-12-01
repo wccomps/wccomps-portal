@@ -297,6 +297,29 @@ binding and a stop disables it. A start is refused while the list is empty, and 
 configured" fails for an application without such a binding or without a second enabled binding (team accounts are
 on before the start), and in team folder mode for one with more than one blue team binding.
 
+## Private final school reports
+
+Stop alone does not make reports available. After **Close Out Event** freezes the results, Gold opens the event's
+page under **Seasons → Events → Final School Reports**, then selects the original school with a frozen result.
+Verify the intended school independently; do not infer participation from scores or ranks. Imported schools
+work the same way; no registration account is required.
+
+1. Choose **Prepare PDF Preview**, then **Download PDF Preview**. Review the school's exact PDF, including its
+   breakdown, any service corrections, and feedback. Choose **Approve PDF and Release Link** only when ready.
+2. Use **Copy Private Link** and share the complete link privately with the verified school representative over
+   an approved private non-email channel. Any holder can download the same PDF repeatedly for 14 days; do not
+   forward it, put it in shared notes, or use a shortener. The school opens the complete link and clicks
+   **Download Final PDF** without logging in. To download again, use the original link.
+3. **Revoke Link** disables future downloads, not copies already downloaded. To replace a link, prepare and review
+   a new preview, then approve it. Approval revokes the previous link and starts a new 14-day window; it never
+   retargets an old link. Tell the recipient when a new report supersedes an older one. This workflow does not
+   change frozen scoring records or open a correction mechanism.
+
+Set `BASE_URL` to the public HTTPS Portal address; links use it even when Gold opens an alias. The grant travels
+in the fragment and is sent to the Portal only in the download POST body. Django marks it sensitive in error
+reports; verify that the HTTPS edge doesn't record those request bodies before rollout. Issue/revoke audit rows
+contain IDs and PDF digests, not the grant. Expiry limits link access, not retention of the approved versions.
+
 ## Optional integrations
 
 Each of these is off until its settings are set; the rest of the portal works without it.
@@ -367,27 +390,6 @@ It writes a tarball of the submissions, the log and a manifest of each file's SH
 both readable only by you. It never replaces a file (it names them by hard link, so the archive directory's
 filesystem must support hard links), and it leaves out any symlink under `submissions/`, listing it instead. Run
 `verify` again on the copy wherever you keep it.
-
-### Private final school reports
-
-Stop alone does not make reports available. After **Close Out Event** freezes the results, Gold opens the event's
-page under **Seasons → Events → Final School Reports**, selects the original school, and confirms it played. Do not
-infer participation from scores or ranks. Imported schools work the same way; no registration account is required.
-
-1. Choose **Prepare PDF Preview**, then **Download PDF Preview**. Review the school's exact PDF, including its
-   breakdown and feedback. Choose **Approve PDF and Release Link** only when it is ready for that school.
-2. Use **Copy Private Link** and send the complete link privately to the verified school representative using an
-   approved non-email channel. Any holder can download the same PDF repeatedly for 14 days from issue; do not
-   forward it, put it in shared notes, or use a shortener. The school opens the complete link and clicks
-   **Download Final PDF** without logging in. To download again, use the original link.
-3. **Revoke Link** disables future downloads, not copies already downloaded. To replace a link, prepare and review
-   a new preview, then approve it. Approval revokes the previous link and starts a new 14-day window; it never
-   retargets an old link. Tell the recipient when a new report supersedes an older one. This workflow does not
-   change frozen scoring records or open a correction mechanism.
-
-Serve the Portal over HTTPS. The link grant is in the fragment and sent to the Portal only in the download POST
-body. Do not log or record request bodies on this route. Report issue/revoke audit rows contain IDs and PDF
-digests, not the grant. Expiry limits access, not retention of the approved report versions.
 
 ### Proxmox
 

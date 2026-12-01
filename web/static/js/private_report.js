@@ -1,39 +1,64 @@
 const reportDownload = document.getElementById('private-report-download');
-if (reportDownload && location.hash) {
-    const grant = location.hash.slice(1);
-    history.replaceState(null, '', location.pathname);
-    if (/^[0-9a-f]{32}:[A-Za-z0-9_-]{43}$/.test(grant)) {
-        reportDownload.elements.namedItem('grant').value = grant;
+if (reportDownload) {
+    const field = reportDownload.elements.namedItem('grant');
+    const button = reportDownload.querySelector('button');
+    const status = document.getElementById('report-download-status');
+    const required = document.getElementById('report-link-required');
+    let pending;
+
+    function readLink() {
+        pending?.abort();
+        pending = undefined;
+        field.value = '';
+        reportDownload.hidden = true;
+        button.disabled = false;
+        required.hidden = false;
+        status.textContent = '';
+        const fragment = location.hash.slice(1);
+        if (!fragment) return;
+        history.replaceState(null, '', location.pathname);
+        field.value = fragment;
         reportDownload.hidden = false;
-        const button = reportDownload.querySelector('button');
-        const status = document.getElementById('report-download-status');
-        reportDownload.addEventListener('submit', async (event) => {
-            event.preventDefault();
-            button.disabled = true;
-            status.textContent = '';
-            try {
-                const response = await fetch(location.pathname, {
-                    method: 'POST',
-                    body: new FormData(reportDownload),
-                    mode: 'cors',
-                    redirect: 'error',
-                    referrerPolicy: 'no-referrer',
-                });
-                if (!response.ok || response.headers.get('Content-Type') !== 'application/pdf') throw new Error();
-                const url = URL.createObjectURL(await response.blob());
-                const download = document.createElement('a');
-                download.href = url;
-                download.download = 'final-scorecard.pdf';
-                download.click();
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
-            } catch {
+        required.hidden = true;
+    }
+
+    window.addEventListener('hashchange', readLink);
+    readLink();
+    reportDownload.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (!field.value || pending) return;
+        const downloadRequest = new AbortController();
+        pending = downloadRequest;
+        button.disabled = true;
+        status.textContent = '';
+        try {
+            const response = await fetch(location.pathname, {
+                method: 'POST',
+                body: new FormData(reportDownload),
+                redirect: 'error',
+                referrerPolicy: 'no-referrer',
+                signal: downloadRequest.signal,
+            });
+            if (!response.ok || response.headers.get('Content-Type') !== 'application/pdf') throw new Error();
+            const pdf = await response.blob();
+            if (pending !== downloadRequest) return;
+            const url = URL.createObjectURL(pdf);
+            const download = document.createElement('a');
+            download.href = url;
+            download.download = 'final-scorecard.pdf';
+            download.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } catch {
+            if (pending === downloadRequest) {
                 status.textContent = 'Download unavailable. Reopen the original private link or ask the event organizer.';
-            } finally {
+            }
+        } finally {
+            if (pending === downloadRequest) {
+                pending = undefined;
                 button.disabled = false;
             }
-        });
-        document.getElementById('report-link-required').hidden = true;
-    }
+        }
+    });
 }
 
 const reportCopy = document.getElementById('copy-report-link');
@@ -49,3 +74,4 @@ reportCopy?.addEventListener('click', async () => {
         status.textContent = 'Copy the selected private URL.';
     }
 });
+if (reportCopy) reportCopy.disabled = false;

@@ -7,7 +7,9 @@ from urllib.parse import unquote
 
 from django.db import connection
 from django.http import HttpRequest, HttpResponse, JsonResponse
+from django.urls import reverse_lazy
 from django.utils import timezone
+from django.utils.cache import add_never_cache_headers
 
 from .errors import sign_in_answer, wants_json_error
 from .log_safety import escape_log_text, escape_log_word
@@ -15,6 +17,7 @@ from .utils import client_ip
 
 logger = logging.getLogger("wccomps.access")
 error_logger = logging.getLogger("wccomps.errors")
+PUBLIC_FINAL_REPORT = reverse_lazy("registration_final_report_download")
 
 
 def _field(text: str | None, *, quoted: bool = False) -> str:
@@ -28,9 +31,7 @@ class SecurityHeadersMiddleware:
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
         response = self.get_response(request)
-        if request.path == "/register/final-report/":
-            from django.utils.cache import add_never_cache_headers
-
+        if request.path == str(PUBLIC_FINAL_REPORT):
             add_never_cache_headers(response)
             response["Referrer-Policy"] = "no-referrer"
             response["X-Robots-Tag"] = "noindex, nofollow"
@@ -125,7 +126,7 @@ class UserTimezoneMiddleware:
 
 
 class AuthentikRequiredMiddleware:
-    """Require Authentik login for all pages except OAuth flow and Discord linking."""
+    """Require a session except on the explicitly public routes and static files."""
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
@@ -135,7 +136,6 @@ class AuthentikRequiredMiddleware:
             "/health/",  # Health check endpoint for monitoring
             "/livez/",  # Liveness probe (no database)
             "/register/",  # Public registration form
-            "/register/final-report/",  # One PDF, authorized by an expiring grant sent in the POST body
             "/auth/login/",
             "/auth/callback/",
             "/auth/logout/",
@@ -144,7 +144,11 @@ class AuthentikRequiredMiddleware:
         }
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
-        if request.path.startswith(self.whitelist_prefixes) or request.path in self.whitelist_exact:
+        if (
+            request.path == str(PUBLIC_FINAL_REPORT)
+            or request.path.startswith(self.whitelist_prefixes)
+            or request.path in self.whitelist_exact
+        ):
             return self.get_response(request)
 
         if not request.user.is_authenticated:

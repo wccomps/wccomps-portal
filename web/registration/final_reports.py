@@ -3,10 +3,11 @@
 import hashlib
 import json
 import uuid
-from datetime import timedelta
-from decimal import Decimal, InvalidOperation
+from datetime import datetime, timedelta
 from typing import cast
 
+from django import forms
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.models import User
 from django.core.exceptions import BadRequest
@@ -19,7 +20,7 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_GET, require_http_methods
-from scoring.snapshot import SNAPSHOT_VERSION, context_from_snapshot
+from scoring.snapshot import read_frozen_scorecard
 from scoring.views.export import render_scorecard_pdf
 
 from core.auth_utils import require_permission
@@ -37,6 +38,26 @@ SCORE_FIELDS = (
     ("Incident recovery", "incident_recovery_points"),
     ("Adjustments", "point_adjustments"),
 )
+UNREVOKED = models.Q(issued_at__isnull=False, revoked_at__isnull=True)
+
+
+class FinalReportActionForm(forms.Form):
+    action = forms.ChoiceField(choices=[(value, value) for value in ("prepare", "release", "revoke")])
+    report_id = forms.RegexField(r"\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z", max_length=36, required=False)
+
+    def clean(self) -> dict[str, object]:
+        data = super().clean() or {}
+        if data.get("action") in ("release", "revoke") and not data.get("report_id"):
+            self.add_error("report_id", "Choose a final report on this page.")
+        return data
+
+
+class FinalReportGrantForm(forms.Form):
+    grant = forms.CharField(min_length=76, max_length=76, strip=False)
+
+
+def _downloadable(now: datetime) -> models.Q:
+    return UNREVOKED & models.Q(expires_at__gt=now)
 
 
 def _signer() -> Signer:
@@ -51,6 +72,8 @@ def _snapshot_digest(result: EventResult) -> str:
     data = [
         result.event_id,
         result.school_id,
+        result.event.name,
+        result.school.name,
         result.team_number,
         result.rank,
         str(result.total_score),
@@ -60,39 +83,20 @@ def _snapshot_digest(result: EventResult) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _rows(value: object) -> list[dict[str, object]]:
-    if not isinstance(value, list) or not all(isinstance(row, dict) for row in value):
-        raise ValueError
-    return value
-
-
 def _final_pdf(result: EventResult) -> bytes:
-    if result.version != SNAPSHOT_VERSION:
-        raise BadRequest("This frozen scorecard format cannot be used for a final report.")
     try:
-        context = context_from_snapshot(result.scorecard)
-        score = context["score"]
-        team = context["team"]
-        stats = context["stats"]
-        if not isinstance(score, dict) or not isinstance(team, dict) or not isinstance(stats, dict):
-            raise ValueError
-        if (
-            team["team_number"] != result.team_number
-            or score["rank"] != result.rank
-            or Decimal(score["total_score"]) != result.total_score
-        ):
-            raise ValueError
-        components = [(label, Decimal(score[key])) for label, key in SCORE_FIELDS]
-        if not all(value.is_finite() for _, value in components):
-            raise ValueError
-        services = [(row["name"], row["points"], row["sla_violations"]) for row in _rows(stats["service_stats"])]
-        injects = [(row["name"], row["points"], row["feedback"]) for row in _rows(stats["inject_stats"])]
-        orange = [
-            (row["description"], row["points_awarded"], row.get("max_points"))
-            for row in _rows(context["orange_scores"])
-        ]
-    except KeyError, TypeError, ValueError, InvalidOperation, RecursionError:
+        score, context = read_frozen_scorecard(
+            result.scorecard, result.version, result.team_number, result.school.name, result.rank, result.total_score
+        )
+    except ValueError:
         raise BadRequest("No valid frozen scorecard is available for this school.") from None
+    stats = cast(dict[str, object], context["stats"])
+    scaling = cast(dict[str, object], context["scaling"])
+    stored_score = cast(dict[str, object], context["score"])
+    services = cast(list[dict[str, object]], stats["service_stats"])
+    injects = cast(list[dict[str, object]], stats["inject_stats"])
+    orange = cast(list[dict[str, object]], context["orange_scores"])
+    corrections = cast(list[dict[str, object]], stored_score.get("service_corrections", []))
     # Do not pass peer statistics, insights, or multi-team Red finding details to the school template.
     return render_scorecard_pdf(
         {
@@ -101,10 +105,25 @@ def _final_pdf(result: EventResult) -> bytes:
             "team_number": result.team_number,
             "rank": result.rank,
             "total": result.total_score,
-            "components": components,
-            "services": services,
-            "injects": injects,
-            "orange": orange,
+            "components": [(label, score.components[key]) for label, key in SCORE_FIELDS],
+            "services": [(row["name"], row["points"], row["sla_violations"]) for row in services],
+            "injects": [(row["name"], row["points"], row.get("max_points"), row["feedback"]) for row in injects],
+            "orange": [(row["description"], row["points_awarded"], row.get("max_points")) for row in orange],
+            "scaling": [
+                (label, scaling[f"{key}_weight"], scaling[f"{key}_raw"], scaling[f"{key}_modifier"])
+                for label, key in (("Services", "service"), ("Injects", "inject"), ("Orange checks", "orange"))
+            ],
+            "corrections": [
+                (
+                    row["service_name"],
+                    row["ruling"],
+                    row["service_credit"],
+                    row["service_modifier"],
+                    row["sla_credit"],
+                    row.get("full_void") is True,
+                )
+                for row in corrections
+            ],
         },
         template="registration/events/final_report_print.html",
     )
@@ -135,6 +154,12 @@ def _audit(report: FinalReport, actor: str, action: str) -> None:
     )
 
 
+def _revoke(report: FinalReport, actor: str, now: datetime) -> None:
+    report.revoked_at = now
+    report.save(update_fields=["revoked_at"])
+    _audit(report, actor, "final_report_revoked")
+
+
 @never_cache
 @require_GET
 @require_permission("gold_team")
@@ -146,39 +171,35 @@ def event_reports(request: HttpRequest, event_id: int) -> HttpResponse:
 
 @transaction.atomic
 def _change(request: HttpRequest, event_id: int, result_id: int) -> HttpResponse:
+    form = FinalReportActionForm(request.POST)
+    if not form.is_valid():
+        raise BadRequest("Choose a final report action and, when required, a report on this page.")
     result = get_object_or_404(
         _final_results().select_for_update(of=("self",)).select_related("event", "school"),
         event_id=event_id,
         pk=result_id,
     )
-    action = request.POST.get("action")
+    action = form.cleaned_data["action"]
     reports = result.final_reports
     actor = cast(User, request.user).username
     if action == "prepare":
         digest = _snapshot_digest(result)
-        previous = reports.filter(issued_at__isnull=True).only("snapshot_digest").first()
-        if previous is None or previous.snapshot_digest != digest:
+        drafts = reports.filter(issued_at__isnull=True)
+        if not drafts.filter(snapshot_digest=digest).exists():
             pdf = _final_pdf(result)
-            if not pdf.startswith(b"%PDF-"):
-                raise BadRequest("The final PDF could not be generated.")
-            reports.filter(issued_at__isnull=True).delete()
+            drafts.delete()
             reports.create(snapshot_digest=digest, pdf=pdf)
         messages.success(request, "Open the preview and review the exact PDF before approving it.")
-    elif action in {"release", "revoke"}:
-        try:
-            report_id = uuid.UUID(request.POST.get("report_id", ""))
-        except ValueError:
-            raise BadRequest("Choose a final report on this page.") from None
+    else:
+        report_id = uuid.UUID(form.cleaned_data["report_id"])
+        now = timezone.now()
         if action == "release":
             draft = get_object_or_404(reports, pk=report_id, issued_at__isnull=True)
             if draft.snapshot_digest != _snapshot_digest(result):
                 raise BadRequest("The frozen report changed. Prepare and review a new preview before approving.")
-            now = timezone.now()
-            previous = reports.filter(issued_at__isnull=False, revoked_at__isnull=True).first()
+            previous = reports.filter(UNREVOKED).first()
             if previous is not None:
-                previous.revoked_at = now
-                previous.save(update_fields=["revoked_at"])
-                _audit(previous, actor, "final_report_revoked")
+                _revoke(previous, actor, now)
             draft.issued_at, draft.expires_at = now, now + LIFETIME
             draft.save(update_fields=["issued_at", "expires_at"])
             _audit(draft, actor, "final_report_issued")
@@ -186,13 +207,9 @@ def _change(request: HttpRequest, event_id: int, result_id: int) -> HttpResponse
                 request, "Final PDF approved. Share the private link only with the verified school representative."
             )
         else:
-            issued = get_object_or_404(reports, pk=report_id, issued_at__isnull=False, revoked_at__isnull=True)
-            issued.revoked_at = timezone.now()
-            issued.save(update_fields=["revoked_at"])
-            _audit(issued, actor, "final_report_revoked")
+            issued = get_object_or_404(reports, UNREVOKED, pk=report_id)
+            _revoke(issued, actor, now)
             messages.success(request, "Private link revoked.")
-    else:
-        raise BadRequest("Choose a final report action.")
     return redirect("registration_final_report_manage", event_id=event_id, result_id=result_id)
 
 
@@ -208,10 +225,10 @@ def manage_report(request: HttpRequest, event_id: int, result_id: int) -> HttpRe
     )
     reports = result.final_reports.defer("pdf").order_by("-issued_at")
     draft = reports.filter(issued_at__isnull=True).first()
-    issued = reports.filter(issued_at__isnull=False, revoked_at__isnull=True).first()
+    issued = reports.filter(UNREVOKED).first()
     link = ""
-    if issued is not None and issued.expires_at is not None and issued.expires_at > timezone.now():
-        landing = request.build_absolute_uri(reverse("registration_final_report_download"))
+    if issued is not None and reports.filter(_downloadable(timezone.now()), pk=issued.pk).exists():
+        landing = settings.BASE_URL.rstrip("/") + reverse("registration_final_report_download")
         link = f"{landing}#{_signer().sign(issued.pk.hex)}"
     response = render(
         request,
@@ -241,26 +258,24 @@ def preview_report(request: HttpRequest, event_id: int, result_id: int, report_i
     return _pdf(report)
 
 
-@never_cache
 @require_http_methods(["GET", "POST"])
 @sensitive_post_parameters("grant")
-@sensitive_variables("grant")
+@sensitive_variables("grant", "form")
 def download_report(request: HttpRequest) -> HttpResponse:
     if request.method == "GET":
         return render(request, "registration/final_report_download.html")
-    grant = request.POST.get("grant", "")
-    if len(grant) != 76:
+    form = FinalReportGrantForm(request.POST)
+    if not form.is_valid():
         raise Http404
+    grant = form.cleaned_data["grant"]
     try:
         report_id = uuid.UUID(hex=_signer().unsign(grant))
     except BadSignature, ValueError:
         raise Http404 from None
     report = get_object_or_404(
         FinalReport,
+        _downloadable(timezone.now()),
         pk=report_id,
-        issued_at__isnull=False,
-        revoked_at__isnull=True,
-        expires_at__gt=timezone.now(),
         result__event__is_finalized=True,
         result__event__is_active=False,
     )

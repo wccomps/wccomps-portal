@@ -309,6 +309,18 @@ def frozen_final_score(
     total: Decimal,
 ) -> FinalScore:
     """Read the stored version without reconstructing a live standing."""
+    return read_frozen_scorecard(data, version, number, name, rank, total)[0]
+
+
+def read_frozen_scorecard(
+    data: dict[str, object],
+    version: int,
+    number: int,
+    name: str,
+    rank: int | None,
+    total: Decimal,
+) -> tuple[FinalScore, dict[str, object]]:
+    """Validate a stored scorecard and return its score and decoded presentation context."""
     if version != 1:
         raise ValueError("A saved scorecard uses an unsupported version. Nothing was closed out.")
     try:
@@ -348,4 +360,4 @@ def frozen_final_score(
         raise ValueError("A saved scorecard cannot be read. Nothing was closed out.") from None
     if rank is not None and not 1 <= rank <= count:
         raise ValueError("Saved result rank is outside its recorded cohort. Nothing was closed out.")
-    return FinalScore(number, name, rank, total, components, raw_credit, sla_credit, count, neighbors, bounds)
+    return FinalScore(number, name, rank, total, components, raw_credit, sla_credit, count, neighbors, bounds), context

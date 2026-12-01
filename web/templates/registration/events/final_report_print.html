@@ -20,7 +20,7 @@
         <h2>Score breakdown</h2>
         <table>
             <thead>
-                <tr><th>Category</th><th>Points</th></tr>
+                <tr><th>Category</th><th>Official points</th></tr>
             </thead>
             <tbody>
                 {% for label, points in components %}
@@ -28,11 +28,36 @@
                 {% endfor %}
             </tbody>
         </table>
+        <h2>Scoring scale</h2>
+        <table>
+            <thead>
+                <tr><th>Category</th><th>Weight</th><th>Raw points</th><th>Multiplier</th></tr>
+            </thead>
+            <tbody>
+                {% for label, weight, raw, multiplier in scaling %}
+                    <tr><td>{{ label }}</td><td>{{ weight }}%</td><td>{{ raw }}</td><td>{{ multiplier }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% if corrections %}
+            <h2>Service scoring corrections</h2>
+            <ul>
+                {% for name, ruling, credit, multiplier, sla_credit, full_void in corrections %}
+                    <li>
+                        {{ name }} ({{ ruling }}):
+                        {% if full_void %}full void,{% endif %}
+                        {{ credit|stringformat:"+d" }} raw service points at a multiplier of {{ multiplier }};
+                        +{{ sla_credit }} SLA points restored.
+                    </li>
+                {% endfor %}
+            </ul>
+            <p>The official breakdown includes these corrections. The service detail below, when present, is unadjusted.</p>
+        {% endif %}
         {% if services %}
-            <h2>Services</h2>
+            <h2>Unadjusted service detail</h2>
             <table>
                 <thead>
-                    <tr><th>Service</th><th>Points</th><th>SLA violations</th></tr>
+                    <tr><th>Service</th><th>Raw points</th><th>SLA violations</th></tr>
                 </thead>
                 <tbody>
                     {% for name, points, sla in services %}
@@ -45,11 +70,14 @@
             <h2>Injects</h2>
             <table>
                 <thead>
-                    <tr><th>Inject</th><th>Points</th><th>Feedback</th></tr>
+                    <tr><th>Inject</th><th>Raw points</th><th>Maximum</th><th>Feedback</th></tr>
                 </thead>
                 <tbody>
-                    {% for name, points, feedback in injects %}
-                        <tr><td>{{ name }}</td><td>{{ points }}</td><td>{{ feedback|linebreaksbr }}</td></tr>
+                    {% for name, points, maximum, feedback in injects %}
+                        <tr>
+                            <td>{{ name }}</td><td>{{ points }}</td><td>{{ maximum|default_if_none:"—" }}</td>
+                            <td>{{ feedback|linebreaksbr }}</td>
+                        </tr>
                     {% endfor %}
                 </tbody>
             </table>
