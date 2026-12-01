@@ -324,6 +324,9 @@ def test_gold_approves_preview_and_anonymous_browser_downloads_same_bytes(
         context.route("**/*", allow_local)
         page = context.new_page()
         page.goto(link)
+        expect(
+            page.get_by_text("This link expires 14 days after the organizer issues it, unless they revoke it sooner.")
+        ).to_be_visible()
         expect(page.get_by_role("button", name="Download Final PDF")).to_be_visible()
         assert not urlsplit(page.url).fragment
         with page.expect_download() as report:
