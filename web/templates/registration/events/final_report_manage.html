@@ -1,11 +1,11 @@
 {% extends "registration/admin_base.html" %}
-{% load static %}
+{% load cotton static %}
 {% block title %}
     Final School Report
 {% endblock title %}
 {% block registration_content %}
     <c-page_header title="{{ result.school.name }}"
-                   subtitle="{{ result.event.name }} — original Team {{ result.team_number }}"
+                   subtitle="{{ result.event.name }} (original Team {{ result.team_number }})"
                    parent_url="{% url 'registration_final_reports' event_id=result.event_id %}"
                    parent_label="Final School Reports" />
     <c-module title="Preview and approve">

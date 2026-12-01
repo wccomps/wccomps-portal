@@ -34,7 +34,8 @@ if (reportDownload) {
         try {
             const response = await fetch(location.pathname, {
                 method: 'POST',
-                body: new FormData(reportDownload),
+                headers: { 'X-CSRFToken': reportDownload.elements.namedItem('csrfmiddlewaretoken').value },
+                body: new URLSearchParams({ grant: field.value }),
                 redirect: 'error',
                 referrerPolicy: 'no-referrer',
                 signal: downloadRequest.signal,

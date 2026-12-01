@@ -108,6 +108,8 @@ NAV_MAPPING: dict[str, tuple[str, str]] = {
     "registration_event_list": ("ops_admin", "seasons"),
     "registration_event_create": ("ops_admin", "seasons"),
     "registration_event_detail": ("ops_admin", "seasons"),
+    "registration_final_reports": ("ops_admin", "seasons"),
+    "registration_final_report_manage": ("ops_admin", "seasons"),
     "registration_event_edit": ("ops_admin", "seasons"),
     "registration_event_delete": ("ops_admin", "seasons"),
     "registration_assign_teams": ("ops_admin", "seasons"),

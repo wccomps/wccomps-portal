@@ -75,7 +75,7 @@
                 <tbody>
                     {% for name, points, maximum, feedback in injects %}
                         <tr>
-                            <td>{{ name }}</td><td>{{ points }}</td><td>{{ maximum|default_if_none:"—" }}</td>
+                            <td>{{ name }}</td><td>{{ points }}</td><td>{{ maximum|default_if_none:"" }}</td>
                             <td>{{ feedback|linebreaksbr }}</td>
                         </tr>
                     {% endfor %}
@@ -90,7 +90,7 @@
                 </thead>
                 <tbody>
                     {% for name, points, maximum in orange %}
-                        <tr><td>{{ name }}</td><td>{{ points }}</td><td>{{ maximum|default_if_none:"—" }}</td></tr>
+                        <tr><td>{{ name }}</td><td>{{ points }}</td><td>{{ maximum|default_if_none:"" }}</td></tr>
                     {% endfor %}
                 </tbody>
             </table>
