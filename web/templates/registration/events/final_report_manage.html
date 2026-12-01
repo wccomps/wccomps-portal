@@ -9,7 +9,7 @@
                    parent_url="{% url 'registration_final_reports' event_id=result.event_id %}"
                    parent_label="Final School Reports" />
     <c-module title="Preview and approve">
-        <p>Approve only after reviewing the exact school-facing PDF and confirming that this school played.</p>
+        <p>Download and review the PDF the school will receive. Confirm that the school played before you approve it.</p>
         <c-form>
             {% csrf_token %}
             <c-button type="submit" name="action" value="prepare">Prepare PDF Preview</c-button>
@@ -33,11 +33,11 @@
     </c-module>
     <c-module title="Private download link">
         <p>
-            Anyone with the link can download this PDF until it expires or is revoked. Share only with the verified
-            school representative over an approved private non-email channel. Do not post it publicly or paste it into audit notes.
+            Send the complete link only to the verified school representative through an approved private channel other than email.
+            Anyone with the link can download the PDF, so keep it out of public posts and audit notes.
         </p>
         {% if link %}
-            <p>Expires {{ issued.expires_at|date:"Y-m-d H:i:s T" }} (14 days from issue).</p>
+            <p>Expires {{ issued.expires_at|date:"Y-m-d H:i:s T" }} (14 days from issue, unless revoked sooner).</p>
             <label for="private-report-link">Private report URL</label>
             <input id="private-report-link" type="text" readonly value="{{ link }}" autocomplete="off" spellcheck="false">
             <c-button id="copy-report-link" type="button" disabled>Copy Private Link</c-button>

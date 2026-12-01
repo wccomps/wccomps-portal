@@ -9,7 +9,7 @@
                    parent_url="{% url 'registration_event_detail' event_id=event.pk %}"
                    parent_label="Event" />
     <c-module>
-        <p>Choose only a school you have confirmed played. A frozen result, rank, or score does not determine attendance.</p>
+        <p>Choose the school whose final PDF you want to share. Confirm that it played using a source other than its score or rank.</p>
         <ul>
             {% for result in results %}
                 <li>

@@ -299,26 +299,26 @@ on before the start), and in team folder mode for one with more than one blue te
 
 ## Private final school reports
 
-Stop alone does not make reports available. After **Close Out Event** freezes the results, Gold opens the event's
-page under **Seasons → Events → Final School Reports**, then selects the original school with a frozen result.
-Verify the intended school independently; do not infer participation from scores or ranks. Imported schools
-work the same way; no registration account is required.
+To share a school's final scorecard, open **Final School Reports** on the event page after **Close Out Event**.
+Gold selects the school from the saved results. Confirm independently that the school played; a score or rank
+doesn't establish attendance. Imported schools use the same steps.
 
-1. Choose **Prepare PDF Preview**, then **Download PDF Preview**. Review the school's exact PDF, including its
-   breakdown, any service corrections, and feedback. Choose **Approve PDF and Release Link** only when ready.
-2. Use **Copy Private Link** and share the complete link privately with the verified school representative over
-   an approved private non-email channel. Any holder can download the same PDF repeatedly for 14 days; do not
-   forward it, put it in shared notes, or use a shortener. The school opens the complete link and clicks
-   **Download Final PDF** without logging in. To download again, use the original link.
-3. **Revoke Link** disables future downloads, not copies already downloaded. To replace a link, prepare and review
-   a new preview, then approve it. Approval revokes the previous link and starts a new 14-day window; it never
-   retargets an old link. Tell the recipient when a new report supersedes an older one. This workflow does not
-   change frozen scoring records or open a correction mechanism.
+1. Choose **Prepare PDF Preview**, then **Download PDF Preview**. Review the exact PDF the school will get,
+   including the scoring breakdown, any service corrections, and feedback. Choose **Approve PDF and Release Link** when ready.
+2. Choose **Copy Private Link** and send the complete link to the verified school representative through an
+   approved private channel other than email. The link works for 14 days from issuance. Anyone holding it can
+   download the PDF, so keep it out of shared notes and don't use a link shortener.
+3. Use **Revoke Link** to stop future downloads. To replace a link, prepare and review a new preview, then choose
+   **Approve PDF and Replace Link**. The old link stops working and the new one gets its own 14 days. Tell the
+   representative which report to use; neither action recalls a PDF they've already downloaded.
 
-Set `BASE_URL` to the public HTTPS Portal address; links use it even when Gold opens an alias. The grant travels
-in the fragment and is sent to the Portal only in the download POST body. Django marks it sensitive in error
-reports; verify that the HTTPS edge doesn't record those request bodies before rollout. Issue/revoke audit rows
-contain IDs and PDF digests, not the grant. Expiry limits link access, not retention of the approved versions.
+**For the school representative:** Open the complete link and choose **Download Final PDF**. You don't need a
+Portal account. To download it again before it expires, reopen the original link. Please don't forward it.
+
+**Before rollout:** Set `BASE_URL` to the public HTTPS Portal address, even if Gold works from an alias. Verify
+that the HTTPS edge doesn't log download POST bodies. The private grant is in the link fragment, then in the POST
+body; Django's error-report filtering doesn't protect edge logs. Issue and revoke audit records store IDs and PDF
+digests, not the grant. Expiring a link doesn't delete the approved PDF or change the frozen scores.
 
 ## Optional integrations
 
