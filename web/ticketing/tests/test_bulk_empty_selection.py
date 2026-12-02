@@ -76,6 +76,7 @@ REFERER_RE = re.compile(r"""HTTP_REFERER|["']referer["']""", re.IGNORECASE)
 # "file:line" -> why that code reads the Referer
 REFERER_EXCEPTIONS = {
     "web/ticketing/views/list.py:*": "back_to_list, the one way back to the page a POST came from",
+    "web/browser_tests/test_final_reports.py:*": "browser assertion that referrers never contain the grant",
 }
 
 

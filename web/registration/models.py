@@ -1,4 +1,5 @@
 import ipaddress
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
@@ -350,6 +351,29 @@ class EventResult(models.Model):
     def __str__(self) -> str:
         rank = f": #{self.rank}" if self.rank else ""
         return f"{self.school.name} at {self.event.name}{rank}"
+
+
+class FinalReport(models.Model):
+    """One immutable PDF preview; issue at most once, then revoke without reusing its link."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    result = models.ForeignKey(EventResult, on_delete=models.PROTECT, related_name="final_reports")
+    snapshot_digest = models.CharField(max_length=64)
+    pdf = models.BinaryField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    issued_at = models.DateTimeField(null=True)
+    expires_at = models.DateTimeField(null=True)
+    revoked_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["result"], condition=models.Q(issued_at=None), name="one_report_draft"),
+            models.UniqueConstraint(
+                fields=["result"],
+                condition=models.Q(issued_at__isnull=False, revoked_at=None),
+                name="one_unrevoked_report",
+            ),
+        ]
 
 
 class EventArchive(models.Model):

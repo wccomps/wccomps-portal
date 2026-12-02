@@ -7,7 +7,7 @@ from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.http import HttpResponse
 from django.test import Client, RequestFactory
-from django.urls import URLPattern, URLResolver, get_resolver
+from django.urls import URLPattern, URLResolver, get_resolver, reverse_lazy
 
 from core.middleware import AuthentikRequiredMiddleware
 
@@ -35,6 +35,7 @@ MIDDLEWARE_WHITELIST_EXACT = [
     "/livez/",
     "/register/",
     "/auth/login/",
+    reverse_lazy("registration_final_report_download"),  # Signed-out landing; downloading requires a valid grant.
     "/auth/callback/",
     "/auth/logout/",
     "/auth/link",

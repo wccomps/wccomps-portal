@@ -90,7 +90,8 @@ flowchart LR
     G[Discord API]
     Z[Zulip API]
     H[Scoring host: Quotient, archive script]
-    B -- "1 HTTPS, session cookie, CSRF" --> W
+    B -- "1 HTTPS, session cookie and CSRF (including Gold report issuance)" --> W
+    B -- "1 HTTPS, bearer grant in POST body and CSRF for signed-out report download" --> W
     B -- "2 OIDC redirect" --> A
     A -- "2 callback, userinfo with groups" --> W
     D -- "3 slash commands, buttons, thread messages" --> G --> C
@@ -130,6 +131,7 @@ queue Zulip fills with the messages in the streams the bot is subscribed to, so 
 | 1 | Browser to web | E: a role reaches a page or action it lacks | Every view carries `require_permission` (`web/core/auth_utils.py` `require_permission`) or checks itself; the views harness drives every URL as every role and fails on a wrong answer (`web/core/tests/views_harness.py`), and `web/core/tests/test_property_coverage.py` fails on a URL without a row |
 | 1 | Browser to web | I: a team reads another team's ticket, report or attachment | `team_record_or_404` filters to the caller's team, so another team's record is a 404 like a missing one (`web/core/auth_utils.py` `team_record_or_404`); the ticket page and the bot's ticket thread and buttons share one rule (`web/ticketing/access.py` `ticket_open_to`) |
 | 1 | Browser to web | I: someone outside Gold Team reads every team's ticket threads in the close-out archive or an export | The archive download and every export view carry `require_permission("gold_team")` (`web/registration/views.py` `event_archive`; `web/scoring/views/export.py`); team text in the CSVs goes through `safe_cell` against formula injection (`web/core/csv_export.py`) |
+| 1 | Browser to web | I, T: someone releases or downloads the wrong school's PDF | Gold's session and CSRF authorize issue and revoke for the selected frozen event result (`web/registration/final_reports.py`). A separate public route requires a signed, issued, unrevoked, unexpired grant for that PDF. Replacement revokes the old grant. The browser removes the URL fragment and submits it in the POST body; Django marks that field sensitive for error reports. The public response forbids caching and referrers; audit contains IDs and a PDF digest, not the grant. The HTTPS edge must not record POST bodies on this route. Forwarded links work until expiry or revocation; downloaded copies cannot be recalled. |
 | 1 | Browser to web | T: a team member files a ticket as another team | The create ticket form ignores a posted team unless the view passes the teams to pick from, which it does only for gold team, admins and ticketing admins (`web/ticketing/forms.py` `CreateTicketForm`, `web/ticketing/views/create.py` `create_ticket`, `web/ticketing/tests/test_create_ticket_as_ticketing_admin.py`) |
 | 1 | Browser to web | T: cross-site request forgery | `CsrfViewMiddleware` on, no `csrf_exempt` view (`web/core/tests/test_csrf_coverage.py`); views read POST fields through Django forms (`web/core/tests/test_no_raw_post.py`) |
 | 1 | Browser to web | T, E: script injection through stored or reflected text | Templates and cotton attributes escape every value (`web/core/cotton.py`, `web/core/tests/test_cotton_escaping.py`, `web/core/tests/test_list_filter_escaping.py`, `web/core/tests/test_ticket_detail_escaping.py`); scripts are vendored (`web/core/tests/test_no_third_party_scripts.py`); `frame-ancestors 'none'` (`web/core/middleware.py` `SecurityHeadersMiddleware`) |

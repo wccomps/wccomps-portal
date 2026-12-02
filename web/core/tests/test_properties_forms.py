@@ -39,6 +39,7 @@ from orange_team.forms import (
 from orange_team.models import OrangeAssignment, OrangeCheck
 from packets.forms import PacketActionForm, PacketResendForm, PacketUploadForm
 from packets.models import Packet, PacketDistribution
+from registration.final_reports import FinalReportActionForm, FinalReportGrantForm
 from registration.forms import (
     EventForm,
     NewEventFields,
@@ -475,6 +476,14 @@ CASES = [
         use=_new_event_use,
         not_idempotent="a valid Close Out with no open event names a new event; posted back, its name is taken",
     ),
+    FormCase(
+        FinalReportActionForm,
+        hints=lambda w: {
+            "action": st.sampled_from(("prepare", "release", "revoke")),
+            "report_id": st.uuids().map(str),
+        },
+    ),
+    FormCase(FinalReportGrantForm, hints=lambda w: {"grant": st.text(alphabet="a0:-_", min_size=76, max_size=76)}),
     FormCase(
         StartMessageForm,
         examples=({"start_message": "a\r\r\nb"}, {"start_message": "0\r"}),
