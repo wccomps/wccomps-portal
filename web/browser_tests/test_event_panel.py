@@ -79,7 +79,7 @@ def test_played_and_stopped_the_page_checks_unfinished_work(live_server, pw_brow
             page, status, errors = visit_and_capture_errors(context, f"{live_server.url}/ops/admin/competition/")
             panel = page.locator("#event-panel")
             # The close-out check loads after the page and lists the unfinished work in the section below
-            advisory = page.locator("#close-out").get_by_role("link", name=re.compile("no bulk scorecard send", re.I))
+            advisory = page.locator("#close-out").get_by_role("link", name="No bulk scorecard send")
             advisory.wait_for(state="visible")
             assert advisory.get_attribute("href") == reverse("scoring:email_scorecards")
             text = panel.inner_text()
