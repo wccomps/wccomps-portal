@@ -511,7 +511,7 @@ def test_a_different_school_whose_sessions_stay_is_a_warning(client, linked_team
 
     (message,) = list(get_messages(response.wsgi_request))
     assert message.level == constants.WARNING
-    assert "could not end the team's Authentik sessions (Authentik down)" in str(message)
+    assert "could not end the account's Authentik sessions (Authentik down)" in str(message)
 
 
 @pytest.mark.django_db(transaction=True)

@@ -144,7 +144,8 @@ def test_a_transient_count_error_does_not_fail_the_end_step_but_tells_ops(manage
     assert (reset.sessions_found, reset.sessions_error) == (None, None)
     note = QueuedTask.objects.get(task_type="log_to_channel").payload["message"]
     assert note.endswith(
-        "ended the team's Authentik sessions, but could not count them first; signed the team account out of the portal"
+        "ended the account's Authentik sessions, but could not count them first; "
+        "signed the team account out of the portal"
     )
 
 
@@ -209,7 +210,7 @@ def test_reset_team_credentials_audits_and_tells_ops(manager):
     }
     note = QueuedTask.objects.get(task_type="log_to_channel").payload["message"]
     assert note == (
-        "Credentials reset for team 7 by gold-admin: ended the team's Authentik sessions; "
+        "Credentials reset for team 7 by gold-admin: ended the account's Authentik sessions; "
         "signed the team account out of the portal"
     )
     assert AuditLog.objects.get(action=OPS_NOTICE).admin_user == "gold-admin"
@@ -407,7 +408,7 @@ def test_team_page_password_reset_answers_with_the_new_password_and_the_outcome(
     assert body == {
         "success": True,
         "message": (
-            "New password set in Authentik; ended the team's Authentik sessions; "
+            "New password set in Authentik; ended the account's Authentik sessions; "
             "signed the team account out of the portal"
         ),
         "password": "New-Pass-9!",
