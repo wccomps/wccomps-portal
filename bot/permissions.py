@@ -76,17 +76,15 @@ class TeamBinding(NamedTuple):
 SUBMISSION_BINDING = "team_submission_binding"
 
 
-def _binding(link: DiscordLink, seat: Seat) -> TeamBinding:
+def _school_assignment(team: Team) -> tuple[int | None, int | None]:
     event_id = Event.objects.filter(is_active=True).values_list("pk", flat=True).first()
     if event_id is None:
-        school_id = SchoolInfo.objects.filter(team=seat.team).values_list("school_id", flat=True).first()
+        school_id = SchoolInfo.objects.filter(team=team).values_list("school_id", flat=True).first()
     else:
         school_id = (
-            EventTeamAssignment.objects.filter(event_id=event_id, team=seat.team)
-            .values_list("school_id", flat=True)
-            .first()
+            EventTeamAssignment.objects.filter(event_id=event_id, team=team).values_list("school_id", flat=True).first()
         )
-    return TeamBinding(link.pk, seat.team.pk, event_id, school_id)
+    return event_id, school_id
 
 
 def _submission_seat(discord_id: int) -> tuple[DiscordLink, Seat] | str:
@@ -106,7 +104,11 @@ def team_submission(discord_id: int, expected: TeamBinding | None = None) -> Sea
     if isinstance(current, str):
         return current
     link, seat = current
-    if expected is not None and _binding(link, seat) != expected:
+    if expected is not None and (
+        link.pk != expected.link_id
+        or seat.team.pk != expected.team_id
+        or _school_assignment(seat.team) != (expected.event_id, expected.school_id)
+    ):
         return "Your team assignment changed while submitting. Check your team before trying again."
     return seat
 
@@ -115,7 +117,10 @@ def team_submission(discord_id: int, expected: TeamBinding | None = None) -> Sea
 @transaction.atomic
 def _checked_team_binding(discord_id: int) -> TeamBinding | str:
     current = _submission_seat(discord_id)
-    return current if isinstance(current, str) else _binding(*current)
+    if isinstance(current, str):
+        return current
+    link, seat = current
+    return TeamBinding(link.pk, seat.team.pk, *_school_assignment(seat.team))
 
 
 async def check_blue_team(interaction: discord.Interaction) -> bool:
