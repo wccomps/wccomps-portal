@@ -162,6 +162,15 @@ def _delivery_redirect(
     return redirect("scoring:event_scorecard_delivery", event_id)
 
 
+def _refused_delivery(request: HttpRequest, event_id: int | None, team_number: int | None) -> HttpResponse:
+    # The team-and-school page on the submitted form may no longer exist after a rename.
+    if event_id is None or not Event.objects.filter(pk=event_id).exists():
+        return _delivery_redirect()
+    if team_number is not None:
+        messages.info(request, "Reopen the team from Scorecard Delivery to review its current status.")
+    return _delivery_redirect(event_id)
+
+
 @require_permission("gold_team")
 @require_POST
 def queue_scorecard_delivery(request: HttpRequest, team_number: int | None = None) -> HttpResponse:
@@ -179,8 +188,10 @@ def queue_scorecard_delivery(request: HttpRequest, team_number: int | None = Non
         )
     except DispatchConflictError as exc:
         messages.error(request, str(exc))
+        return _refused_delivery(request, form.cleaned_data["event_id"], team_number)
     except ValidationError:
         messages.error(request, "The advisory message contains an unsupported character.")
+        return _refused_delivery(request, form.cleaned_data["event_id"], team_number)
     else:
         if queued:
             messages.success(request, f"Queued scorecard delivery for {queued} team(s).")
@@ -200,14 +211,16 @@ def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpRes
         for errors in form.errors.values():
             for error in errors:
                 messages.error(request, str(error))
-        return _delivery_redirect(event_id, team_number, school_id)
+        return _refused_delivery(request, event_id, team_number)
     try:
         delivery_action(team_number=team_number, actor=request.user.get_username(), **form.cleaned_data)
     except DispatchConflictError as exc:
         messages.error(request, str(exc))
+        return _refused_delivery(request, event_id, team_number)
     except ValidationError as exc:
         for error in exc.messages:
             messages.error(request, error)
+        return _refused_delivery(request, event_id, team_number)
     else:
         action = form.cleaned_data["action"]
         if action in {"send", "resend"}:

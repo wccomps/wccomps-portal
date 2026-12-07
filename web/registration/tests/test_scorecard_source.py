@@ -185,18 +185,31 @@ def test_deliberate_rename_and_reimport_keep_attempts_and_captured_versions(
 ):
     settings.SCORECARD_DELIVERY_ENABLED = True
     client.force_login(gold_team_user)
-    team = _slot(1)
+    former, team = _slot(1), _slot(2)
     event.open()
     primary, secondary, corrected = "coach@example.edu", "alternate@example.edu", "corrected@example.edu"
-    original = set_team_school(team, "Original College", contact_email=primary, secondary_email=secondary).school
+    original = set_team_school(former, "Original College", contact_email=primary).school
     target = School.for_name("Renamed College")
     ScoringTemplate.objects.create(service_max=1000)
+    ServiceScore.objects.create(team=former, service_points=500)
+    _bulk_mail(client, event)
+    former_attempt = ScorecardAttempt.objects.get()
+    ScorecardAttempt.objects.filter(pk=former_attempt.pk).update(status=ScorecardAttempt.Status.ACCEPTED)
+    former_delivery = former_attempt.recipient.delivery
+    ServiceScore.objects.filter(team=former).delete()
+    replacement = School.for_name("Replacement College")
+    replacement_row = SchoolListRow(former.team_number, replacement.name, "new-coach@example.edu")
+    original_row = SchoolListRow(team.team_number, original.name, primary, secondary)
+    import_school_list(event, [replacement_row, original_row], "gold")
+    assert _delivery_page(client, event, former, replacement).context["row"].delivery is None
+    assert _delivery_page(client, event, former, original).context["row"].delivery == former_delivery
+
     ServiceScore.objects.create(team=team, service_points=500)
     saved = _save_result(event, team, original)
     ServiceScore.objects.filter(team=team).delete()  # With only the saved result, Replace is available.
 
     _bulk_mail(client, event)
-    accepted = ScorecardAttempt.objects.get(address=primary)
+    accepted = ScorecardAttempt.objects.get(address=primary, recipient__delivery__team=team)
     unknown = ScorecardAttempt.objects.get(address=secondary)
     ScorecardAttempt.objects.filter(pk=accepted.pk).update(status=ScorecardAttempt.Status.ACCEPTED)
     ScorecardAttempt.objects.filter(pk=unknown.pk).update(status=ScorecardAttempt.Status.UNKNOWN)
@@ -214,7 +227,8 @@ def test_deliberate_rename_and_reimport_keep_attempts_and_captured_versions(
     assert _change_school(client, team, target).status_code == 302
     renamed_assignment = event.team_assignments.get(team=team)
     assert renamed_assignment.school == target
-    import_school_list(event, [SchoolListRow(1, target.name, primary, secondary)], "gold")
+    renamed_row = SchoolListRow(team.team_number, target.name, primary, secondary)
+    import_school_list(event, [replacement_row, renamed_row], "gold")
     assert event.team_assignments.get(team=team).pk != renamed_assignment.pk
 
     page = _delivery_page(client, event, team, target)
@@ -233,6 +247,13 @@ def test_deliberate_rename_and_reimport_keep_attempts_and_captured_versions(
     rebound = saved_scorecard(event, target.pk, team.team_number)
     assert (rebound.pk, rebound.scorecard) == (saved.pk, saved.scorecard)
     assert list(ScorecardPayload.objects.order_by("pk").values()) == captures
+    old_row = _delivery_page(client, event, former, target).context["row"]
+    assert old_row.delivery == former_delivery
+    assert old_row.delivery.team_number == former.team_number
+    assert old_row.delivery.school_name == original.name
+    assert old_row.recipients[0].latest.pk == former_attempt.pk
+    assert _delivery_page(client, event, former, replacement).context["row"].delivery is None
+    assert _delivery_page(client, event, former, original).status_code == 404
 
     if paused:
         client.post(
@@ -245,7 +266,7 @@ def test_deliberate_rename_and_reimport_keep_attempts_and_captured_versions(
         ScorecardAttempt.objects.filter(pk=current.pk).update(status=ScorecardAttempt.Status.ACCEPTED)
 
     _bulk_mail(client, event)
-    assert ScorecardAttempt.objects.count() == 3
+    assert ScorecardAttempt.objects.count() == 4
     _delivery_action(client, event, team, target, "reconcile_failed", secondary)
     unknown.refresh_from_db()
     assert unknown.reconciliation == ScorecardAttempt.Reconciliation.FAILED
@@ -258,21 +279,20 @@ def test_rename_refuses_a_distinct_target_and_preserves_both_school_records(
 ):
     settings.SCORECARD_DELIVERY_ENABLED = True
     client.force_login(gold_team_user)
-    team = _slot(1)
+    former, team = _slot(1), _slot(2)
     event.open()
-    primary = "coach@example.edu"
-    target = _school(team, "Earlier College")
-    original = School.for_name("Current College")
+    target = _school(former, "Earlier College")
     ScoringTemplate.objects.create(service_max=1000)
-    ServiceScore.objects.create(team=team, service_points=500)
+    ServiceScore.objects.create(team=former, service_points=500)
     if collision == "delivery":
         _bulk_mail(client, event)
-        previous = ScorecardAttempt.objects.get(address=primary)
-        ScorecardAttempt.objects.filter(pk=previous.pk).update(status=ScorecardAttempt.Status.ACCEPTED)
+        previous = ScorecardAttempt.objects.get()
     else:
-        target_result = _save_result(event, team, target)
+        target_result = _save_result(event, former, target)
 
-    assert _change_school(client, team, original, change="new_school").status_code == 302
+    remove_team_school(former)
+    original = _school(team, "Current College")
+    ServiceScore.objects.create(team=team, service_points=250)
     assert _delivery_page(client, event, team, original).context["row"].delivery is None
     original_result = _save_result(event, team, original)
     response = _change_school(client, team, target)
@@ -285,7 +305,64 @@ def test_rename_refuses_a_distinct_target_and_preserves_both_school_records(
         previous.refresh_from_db()
         assert previous.recipient.delivery.school == target
     else:
-        assert saved_scorecard(event, target.pk, team.team_number) == target_result
+        assert saved_scorecard(event, target.pk, former.team_number) == target_result
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("status", [ScorecardAttempt.Status.QUEUED, ScorecardAttempt.Status.PAUSED])
+@pytest.mark.parametrize("open_today", [True, False], ids=["next-event-open", "no-open-event"])
+def test_rename_cannot_adopt_a_school_with_outstanding_mail_at_an_earlier_event(
+    event, client, gold_team_user, settings, status, open_today
+):
+    settings.SCORECARD_DELIVERY_ENABLED = True
+    client.force_login(gold_team_user)
+    former, team = _slot(1), _slot(2)
+    event.open()
+    target = _school(former, "Earlier College")
+    original = set_team_school(team, "Current College", contact_email="original-coach@example.edu").school
+    ScoringTemplate.objects.create(service_max=1000)
+    ServiceScore.objects.create(team=former, service_points=500)
+    target_result = _save_result(event, former, target)
+    ServiceScore.objects.filter(team=former).delete()
+    _bulk_mail(client, event)
+    previous = ScorecardAttempt.objects.get()
+    ServiceScore.objects.create(team=team, service_points=250)
+    original_result = _save_result(event, team, original)
+    ServiceScore.objects.filter(team=team).delete()
+    if status == ScorecardAttempt.Status.PAUSED:
+        ScorecardAttempt.objects.filter(pk=previous.pk).update(status=status)
+        ScorecardDispatch.objects.filter(event=event).update(paused_at=timezone.now())
+    event.close()
+    remove_team_school(former)
+    Team.objects.filter(pk=former.pk).update(is_active=False)
+    set_team_school(team, original.name, contact_email=previous.address)
+    if open_today:
+        today = Event.objects.create(
+            season=event.season, name="Next event", event_type="qualifier", event_number=2, date=date(2026, 2, 1)
+        )
+        today.open()
+        _school(team, original.name)
+
+    response = _change_school(client, team, target)
+    assert response.status_code == 200
+    assert "from an earlier event is still outstanding" in str(response.context["form"].non_field_errors())
+    assert SchoolInfo.objects.get(team=team).school == original
+    previous.refresh_from_db()
+    assert previous.status == status
+    assert previous.recipient.delivery.school == target
+    assert saved_scorecard(event, target.pk, former.team_number) == target_result
+
+    if status == ScorecardAttempt.Status.PAUSED:
+        _delivery_action(client, event, former, target, "cancel_paused", previous.address)
+        previous.refresh_from_db()
+        assert previous.status == ScorecardAttempt.Status.CANCELED
+    else:
+        ScorecardAttempt.objects.filter(pk=previous.pk).update(status=ScorecardAttempt.Status.FAILED)
+    assert _change_school(client, team, target).status_code == 302
+    assert SchoolInfo.objects.get(team=team).school == target
+    assert saved_scorecard(event, target.pk, former.team_number) == target_result
+    assert saved_scorecard(event, original.pk, team.team_number) == original_result
+    assert _delivery_page(client, event, former, target).context["row"].delivery == previous.recipient.delivery
 
 
 @pytest.mark.parametrize("activity", ["untouched", "submitted-zero", "checked", "explicit-zero"])
@@ -441,13 +518,48 @@ def test_in_flight_grade_refuses_assignment_then_retry_sees_the_grade(event, wri
         with transaction.atomic():
             write_grade(second)
             assignment = pool.submit(_in_background, lambda: _school(second, "School Two"), assigning_pid)
-            with pytest.raises(ScorecardInputsBusyError, match="Scoring data is being updated"):
+            with pytest.raises(ScorecardInputsBusyError, match="Team data is temporarily busy"):
                 assignment.result(timeout=5)
             assert not event.team_assignments.filter(team=second).exists()
             assert not SchoolInfo.objects.filter(team=second).exists()
         _school(second, "School Two")
 
     assert event.team_assignments.get(team=second).pk not in live_scorecard_assignments(event)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("commit_grade", [True, False], ids=["commit-grade", "roll-back-grade"])
+def test_orange_grader_row_lock_refuses_roster_before_grade_is_written(event, commit_grade):
+    first, second = _slot(1), _slot(2)
+    import_school_list(event, [_row(first, "School One")], "gold")
+    volunteer = User.objects.create_user("orange-volunteer")
+    other_check = OrangeCheck.objects.create(title="Another service check", max_points=10)
+    auto_assign_check(other_check, [volunteer], [second])
+    check = OrangeCheck.objects.create(title="Synthetic service check", max_points=10)
+    OrangeCheckCriterion.objects.create(orange_check=check, label="Synthetic range", points=10, criterion_type="range")
+    auto_assign_check(check, [volunteer], [second])
+    pending = check.assignments.get(team=second)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, transaction.atomic():
+        # Autosave acquires this lock and changes status in memory before writing either grade row.
+        assignment, moved = OrangeAssignment.objects.locked_for("save", pending.pk)
+        assert moved
+        roster = pool.submit(_in_background, lambda: _school(second, "School Two"), Queue())
+        with pytest.raises(ScorecardInputsBusyError) as busy:
+            roster.result(timeout=5)
+        assert str(busy.value) == "Team data is temporarily busy. No schools were changed. Try again."
+        assert not event.team_assignments.filter(team=second).exists()
+        assert not SchoolInfo.objects.filter(team=second).exists()
+        assert not School.objects.filter(name="School Two").exists()
+
+        assert assignment.results.get().record_grade(met=None, points=0)
+        assignment.score = assignment.calculate_score()
+        assignment.save(update_fields=["status", "score"])
+        if not commit_grade:
+            transaction.set_rollback(True)
+
+    _school(second, "School Two")
+    assert (event.team_assignments.get(team=second).pk in live_scorecard_assignments(event)) == (not commit_grade)
 
 
 @pytest.mark.django_db(transaction=True)

@@ -70,7 +70,7 @@ _TEAM_SCORE_SOURCES = (
 )
 
 
-def _lock_scorecard_inputs() -> None:
+def _lock_scorecard_inputs(team_id: int) -> None:
     sources: tuple[type[Model], ...] = (
         *_TEAM_SCORE_SOURCES,
         OrangeAssignment,
@@ -86,18 +86,25 @@ def _lock_scorecard_inputs() -> None:
     try:
         with connection.cursor() as cursor:
             cursor.execute(f"LOCK TABLE {tables} IN SHARE MODE NOWAIT")
+        # Orange grading locks the assignment before writing a grade. The table locks alone allow that row lock.
+        list(
+            OrangeAssignment.objects.filter(team_id=team_id)
+            .select_for_update(nowait=True, no_key=True)
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
     except OperationalError as exc:
         if getattr(exc.__cause__, "pgcode", None) == "55P03":
             raise ScorecardInputsBusyError(
-                "Scoring data is being updated. No schools were changed. Try again."
+                "Team data is temporarily busy. No schools were changed. Try again."
             ) from exc
         raise
 
 
 def _slot_has_scoring_inputs(assignment: EventTeamAssignment) -> bool:
-    # A plain exists() can miss a source row inserted by an uncommitted score transaction.
-    _lock_scorecard_inputs()
     team_id = assignment.team_id
+    # A plain exists() can miss a source row inserted by an uncommitted score transaction.
+    _lock_scorecard_inputs(team_id)
     inputs = Q(Exists(RedTeamScore.objects.filter(affected_teams=team_id))) | Q(
         Exists(ServiceCorrection.objects.filter(batch__event_id=assignment.event_id, team_id=team_id))
     )

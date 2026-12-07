@@ -289,6 +289,35 @@ def test_address_listed_only_for_another_school_is_marked_excluded_on_review(cli
     assert b"Send to alternate@example.edu" in page.content
 
 
+@pytest.mark.parametrize("action", ["bulk", "add"])
+def test_stale_team_submission_after_rename_returns_to_event_without_sending(client, roster, action):
+    event, (old, _, _) = roster
+    _bulk_post(client, event)
+    page = client.get(_team_url(event, old))
+    target = School.for_name("New school name")
+    set_team_school(old.team, target.name, contact_email=old.contact_email, rename=True)
+    count = ScorecardAttempt.objects.count()
+    if action == "bulk":
+        response = client.post(
+            reverse("scoring:queue_team_scorecard_delivery", args=[old.team.team_number]),
+            {
+                "event_id": event.pk,
+                "school_id": old.school_id,
+                "roster_token": page.context["overview"].roster_token,
+                "confirm": "1",
+            },
+        )
+    else:
+        response = _address_post(
+            client, event, old, {"token": page.context["row"].edit_token, "action": "add", "address": "new@example.edu"}
+        )
+    assert response.url == reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    follow = client.get(response.url)
+    assert follow.status_code == 200
+    assert b"Reopen the team from Scorecard Delivery" in follow.content
+    assert ScorecardAttempt.objects.count() == count
+
+
 def test_old_team_link_and_poll_never_expose_replacement_school(client, roster):
     event, (info, _, _) = roster
     _bulk_post(client, event)

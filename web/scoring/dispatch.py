@@ -504,7 +504,7 @@ def dispatch_overview(event_id: int | None = None) -> DispatchOverview:
 
 @contextmanager
 def _capture_transaction() -> Iterator[None]:
-    """Read scores and render every card from one snapshot, without blocking score writers."""
+    """Hold the roster lock and read standings and card details from one PostgreSQL snapshot."""
     try:
         # Wait for roster writers BEFORE the first statement establishes the snapshot.
         with school_list_held(), transaction.atomic(durable=True):
