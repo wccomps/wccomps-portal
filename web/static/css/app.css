@@ -1641,9 +1641,8 @@ td textarea[x-ref="editor"] {
     }
 }
 
-/* Leaderboard (scoring/leaderboard.html): compact rows and a scrollable, semantic table. */
-#content-main.show-schools .team-name,
-#content-main:not(.show-schools) :is(.school-name, [data-school]) {
+#content-main.show-schools [data-show-schools-label],
+#content-main:not(.show-schools) :is([data-hide-schools-label], [data-school]) {
     display: none;
 }
 
@@ -1684,7 +1683,8 @@ td textarea[x-ref="editor"] {
 
 [data-standings] #result_list [data-palette] {
     color: #111827;
-    background-color: color-mix(in srgb, var(--heat-low) calc(100% - var(--heat)), var(--heat-high));
+    background-color: color-mix(in srgb, var(--heat-from, var(--heat-low)) calc(100% - var(--heat)),
+        var(--heat-to, var(--heat-high)));
 }
 
 [data-standings] [data-heat="0"] { --heat: 0%; }
@@ -1695,17 +1695,20 @@ td textarea[x-ref="editor"] {
 [data-standings] [data-palette="services"] { --heat-low: #f4f9ff; --heat-high: #82b5eb; }
 [data-standings] [data-palette="injects"] { --heat-low: #f0faff; --heat-high: #75c2db; }
 [data-standings] [data-palette="orange"] { --heat-low: #fff5dd; --heat-high: #ffb36f; }
-[data-standings] [data-palette="red"] { --heat-low: #e98989; --heat-high: #f7f7f7; }
-[data-standings] [data-palette="red"][data-heat="0"] { --heat: 0%; }
-[data-standings] [data-palette="red"][data-heat="1"] { --heat: 50%; }
-[data-standings] [data-palette="red"][data-heat="2"] { --heat: 100%; }
-[data-standings] [data-palette="red"][data-heat="3"] { --heat: 50%; --heat-low: #f7f7f7; --heat-high: #9dc5ed; }
-[data-standings] [data-palette="red"][data-heat="4"] { --heat-high: #9dc5ed; }
-[data-standings] [data-palette="total"] { --heat-low: #e98989; --heat-high: #ffed9d; font-weight: 700; }
-[data-standings] [data-palette="total"][data-heat="1"] { --heat: 50%; }
-[data-standings] [data-palette="total"][data-heat="2"] { --heat: 100%; }
-[data-standings] [data-palette="total"][data-heat="3"] { --heat: 50%; --heat-low: #ffed9d; --heat-high: #8ac69b; }
-[data-standings] [data-palette="total"][data-heat="4"] { --heat-high: #8ac69b; }
+[data-standings] [data-palette="red"] { --heat-low: #e98989; --heat-mid: #f7f7f7; --heat-high: #9dc5ed; }
+[data-standings] [data-palette="total"] { --heat-low: #e98989; --heat-mid: #ffed9d; --heat-high: #8ac69b; font-weight: 700; }
+[data-standings] [data-heat="1"]:is([data-palette="red"], [data-palette="total"]) {
+    --heat: 50%;
+    --heat-to: var(--heat-mid);
+}
+[data-standings] [data-heat="2"]:is([data-palette="red"], [data-palette="total"]) {
+    --heat: 100%;
+    --heat-to: var(--heat-mid);
+}
+[data-standings] [data-heat="3"]:is([data-palette="red"], [data-palette="total"]) {
+    --heat: 50%;
+    --heat-from: var(--heat-mid);
+}
 
 [data-standings] [data-indicator] span {
     display: inline-flex;

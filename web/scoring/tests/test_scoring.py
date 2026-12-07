@@ -396,7 +396,6 @@ class TestLeaderboardAccess:
         assert "Test University" not in content
 
     def test_leaderboard_keeps_unsigned_orange_points(self, create_user_with_groups) -> None:
-        """The heat cell does not change the point value or add a sign."""
         from scoring.models import OrangeTeamScore, ScoringTemplate
 
         OrangeCheck.objects.create(title="Orange", max_points=20)
