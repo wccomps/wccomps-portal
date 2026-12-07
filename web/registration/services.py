@@ -13,7 +13,7 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 from packets.models import Packet, packets_sent
 from scoring.calculator import Standing, compute_standings
 from scoring.export import CloseOutExport, export_all_zip_bytes
-from scoring.models import QuotientMetadataCache, ScorecardAttempt, ServiceDetail, ServiceScore
+from scoring.models import QuotientMetadataCache, ScorecardAttempt, ScorecardDelivery, ServiceDetail, ServiceScore
 from scoring.scorecard import build_peer_context, build_scorecard_context
 from scoring.service_corrections import correction_problem
 from scoring.snapshot import (
@@ -207,6 +207,8 @@ def set_team_school(
     }
     if expect_free and info is not None and info.school_id != school.pk:
         raise TeamTakenError(f"Team {team.team_number} already has a school: {info.school_name}.")
+    if event is not None and rename and info is not None and info.school_id != school.pk:
+        _rename_scorecard_school(event, team, info.school_id, school)
     held = (info.school_id if info else None) if isinstance(previous_school, Held) else previous_school
     same_holder = info is None or info.school_id == school.pk
     if not rename and held != school.pk:
@@ -268,6 +270,19 @@ def _rename(school: School, name: str, event: Event | None) -> School:
                 registration.school_name = target.name
                 registration.save(update_fields=["school_name"])
     return target
+
+
+def _rename_scorecard_school(event: Event, team: Team, original_id: int, target: School) -> None:
+    deliveries = ScorecardDelivery.objects.filter(dispatch__event=event, team_number=team.team_number)
+    # A target's saved result or existing ledger is not evidence that it belongs to this school.
+    if event.results.filter(school=target).exists() or deliveries.filter(school=target).exists():
+        raise SchoolChangedError(
+            f"Cannot rename this school to {target.name}: the name already has a separate saved result or "
+            "scorecard delivery history for this event. No schools were changed."
+        )
+    # Rebind lookup identity only. The originally recorded names, captured cards, and all attempts are unchanged.
+    deliveries.filter(school_id=original_id).update(school=target)
+    event.results.filter(school_id=original_id).update(school=target)
 
 
 def _clear_old_channels(team: Team) -> None:

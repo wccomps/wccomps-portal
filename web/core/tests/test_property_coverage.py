@@ -209,7 +209,8 @@ def test_every_form_has_property_tests() -> None:
     stale = sorted(set(test_properties_forms.FORM_CASES) - set(found))
     assert not stale, f"FORM_CASES has cases for forms that no longer exist: {stale}"
     for test in FORM_TESTS:
-        cases = [m.args[1] for m in getattr(test, "pytestmark", []) if m.name == "parametrize"]
+        params = [m.args[1] for m in getattr(test, "pytestmark", []) if m.name == "parametrize"]
+        cases = [[getattr(case, "values", (case,))[0] for case in group] for group in params]
         assert cases == [test_properties_forms.CASES], f"{test.__name__} must run every case in FORM_CASES"
 
 

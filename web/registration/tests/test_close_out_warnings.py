@@ -57,6 +57,7 @@ def test_finished_work_emailed_and_unchanged_has_no_warnings(event):
     assert close_out_warnings(event) == []
 
 
+@pytest.mark.django_db(transaction=True)
 def test_one_tracked_send_does_not_complete_the_event_and_changed_cards_still_warn(event):
     from scoring.dispatch import dispatch_overview, queue_unsent
     from scoring.models import ScorecardAttempt
@@ -82,6 +83,7 @@ def test_one_tracked_send_does_not_complete_the_event_and_changed_cards_still_wa
     ]
 
 
+@pytest.mark.django_db(transaction=True)
 def test_delivery_coverage_follows_ranked_school_and_slot_not_old_assignment_row(event):
     from scoring.dispatch import dispatch_overview, queue_unsent
     from scoring.models import ScorecardAttempt

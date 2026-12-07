@@ -15,8 +15,6 @@ from scoring.forms import (
     RedTeamIPPoolForm,
     RedTeamScoreForm,
     SaveInjectFeedbackForm,
-    ScorecardDeliveryActionForm,
-    ScorecardDispatchForm,
     ScorecardResumeForm,
     ScoringTemplateForm,
 )
@@ -230,24 +228,6 @@ CASES = [
         "scoring:event_team_scorecard_delivery",
         GOLD,
         methods=("GET",),
-    ),
-    ViewCase(
-        "scoring:queue_scorecard_delivery",
-        GOLD,
-        methods=("POST",),
-        post=lambda w: form_fields(ScorecardDispatchForm()),
-    ),
-    ViewCase(
-        "scoring:queue_team_scorecard_delivery",
-        GOLD,
-        methods=("POST",),
-        post=lambda w: form_fields(ScorecardDispatchForm()),
-    ),
-    ViewCase(
-        "scoring:scorecard_delivery_action",
-        GOLD,
-        methods=("POST",),
-        post=lambda w: form_fields(ScorecardDeliveryActionForm()),
     ),
     ViewCase(
         "scoring:resume_scorecard_delivery",

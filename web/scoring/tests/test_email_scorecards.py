@@ -15,7 +15,7 @@ from scoring.models import ScorecardAttempt, ScorecardDispatch, ScoringExclusion
 from scoring.scorecard_pdf import render_pdf
 from team.models import SchoolInfo, Team
 
-pytestmark = pytest.mark.django_db
+pytestmark = pytest.mark.django_db(transaction=True)
 
 
 @pytest.fixture

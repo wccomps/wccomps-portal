@@ -1,16 +1,14 @@
 """School identity for scorecard delivery, independent of the reusable scoring team number."""
 
-from django.db import connection
+from django.db import OperationalError, connection
 from django.db.models import Exists, F, Model, Q
-from orange_team.models import OrangeAssignment
+from orange_team.models import OrangeAssignment, OrangeAssignmentResult
 from scoring.models import (
-    AttackType,
     IncidentReport,
     InjectScore,
     OrangeTeamScore,
     RedTeamScore,
     ScoringExclusion,
-    ScoringTemplate,
     ServiceCorrection,
     ServiceCorrectionBatch,
     ServiceDetail,
@@ -23,6 +21,10 @@ from ticketing.models import Ticket
 from .models import Event, EventResult, EventScoreSlot, EventTeamAssignment
 
 LIVE_OWNERSHIP_UNPROVEN = "The ownership of this team's scores cannot be verified for this school."
+
+
+class ScorecardInputsBusyError(Exception):
+    """The roster change can be retried after the score writers finish."""
 
 
 def saved_scorecard(event: Event, school_id: int, team_number: int) -> EventResult | None:
@@ -56,9 +58,8 @@ def claim_live_score_slot(assignment: EventTeamAssignment, *, same_holder: bool)
     slot.save(update_fields=["owner", "owner_school"])
 
 
-# Orange approval updates the assignment before its score; service sync writes details before summaries.
+# These tables can each supply independent evidence that a team number has been used.
 _TEAM_SCORE_SOURCES = (
-    OrangeAssignment,
     Ticket,
     IncidentReport,
     InjectScore,
@@ -69,30 +70,43 @@ _TEAM_SCORE_SOURCES = (
 )
 
 
-def lock_scorecard_inputs(*, for_capture: bool = False) -> None:
-    """Hold score inputs stable through commit, after taking the school-list lock."""
+def _lock_scorecard_inputs() -> None:
     sources: tuple[type[Model], ...] = (
         *_TEAM_SCORE_SOURCES,
+        OrangeAssignment,
+        OrangeAssignmentResult,
         RedTeamScore,
         RedTeamScore.affected_teams.through,
-        ServiceCorrectionBatch,
         ServiceCorrection,
+        ServiceCorrectionBatch,
     )
-    if for_capture:
-        # The first-use check only tests for scores; rendering also reads point scales and attack names.
-        sources = (*sources, ScoringTemplate, AttackType)
     tables = ", ".join(connection.ops.quote_name(model._meta.db_table) for model in sources)
-    with connection.cursor() as cursor:
-        cursor.execute(f"LOCK TABLE {tables} IN SHARE MODE")
+    # Writers can reach these tables in opposite orders (e.g. a finding and its affected-team rows).
+    # Refuse the roster change rather than waiting with some tables locked or recording an unproven owner.
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(f"LOCK TABLE {tables} IN SHARE MODE NOWAIT")
+    except OperationalError as exc:
+        if getattr(exc.__cause__, "pgcode", None) == "55P03":
+            raise ScorecardInputsBusyError(
+                "Scoring data is being updated. No schools were changed. Try again."
+            ) from exc
+        raise
 
 
 def _slot_has_scoring_inputs(assignment: EventTeamAssignment) -> bool:
     # A plain exists() can miss a source row inserted by an uncommitted score transaction.
-    lock_scorecard_inputs()
+    _lock_scorecard_inputs()
     team_id = assignment.team_id
     inputs = Q(Exists(RedTeamScore.objects.filter(affected_teams=team_id))) | Q(
         Exists(ServiceCorrection.objects.filter(batch__event_id=assignment.event_id, team_id=team_id))
     )
+    # Auto-assign creates pending assignments and blank rubric rows; neither is a grade.
+    grades = OrangeAssignment.objects.filter(team_id=team_id).filter(~Q(status="pending") | Q(score__isnull=False))
+    criterion_grades = OrangeAssignmentResult.objects.filter(assignment__team_id=team_id).filter(
+        Q(met=True) | Q(points_awarded__isnull=False)
+    )
+    inputs |= Q(Exists(grades)) | Q(Exists(criterion_grades))
     for model in _TEAM_SCORE_SOURCES:
         inputs |= Q(Exists(model._default_manager.filter(team_id=team_id)))
     return Team.objects.filter(inputs, pk=team_id).exists()

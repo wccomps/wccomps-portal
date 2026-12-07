@@ -490,6 +490,29 @@ async def test_recipient_reassigned_after_envelope_is_not_sent(dispatch, relay):
     assert (await _statuses())[unlisted] == Status.ACCEPTED
 
 
+async def test_same_school_renamed_after_envelope_keeps_the_original_queued_payload(dispatch, relay):
+    await _queue(dispatch, 1, "coach")
+    team = await Team.objects.aget(team_number=1)
+    set_school = sync_to_async(set_team_school)
+    await set_school(team, "Example school 1", contact_email="coach@example.test")
+    target = await sync_to_async(School.for_name)("Renamed school")
+
+    relay.release_354.clear()
+    async with asyncio.TaskGroup() as group:
+        group.create_task(WorkerQueueProcessor().process_pending())
+        try:
+            await asyncio.wait_for(relay.data_arrived.wait(), 5)
+            renamed = await set_school(team, target.name, contact_email="coach@example.test", rename=True)
+            assert renamed.school_id == target.pk
+        finally:
+            relay.release_354.set()
+
+    ((address, body),) = relay.received
+    assert address == "coach@example.test"
+    assert message_from_bytes(body, policy=policy.default)["Subject"] == "Approved Example school 1"
+    assert (await _statuses())[address] == Status.ACCEPTED
+
+
 async def test_worker_heartbeat_advances_between_slow_smtp_phases(dispatch, relay, monkeypatch):
     await _queue(dispatch, 1, "one")
     elapsed = 0

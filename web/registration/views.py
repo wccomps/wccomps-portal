@@ -35,6 +35,7 @@ from .models import (
     TeamRegistration,
     normalize_school_name,
 )
+from .scorecard_source import ScorecardInputsBusyError
 from .services import (
     EventKeptError,
     PacketsSentError,
@@ -586,6 +587,10 @@ def assign_teams(request: HttpRequest, event_id: int) -> HttpResponse:
                 skipped.append(registration.school_name)
             except TeamTakenError:
                 team_taken.append(registration.school_name)
+            except ScorecardInputsBusyError as busy:
+                transaction.set_rollback(True)
+                messages.error(request, str(busy))
+                return redirect("registration_event_detail", event_id=event_id)
             else:
                 assigned += 1
 

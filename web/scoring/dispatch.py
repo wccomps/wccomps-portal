@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections import defaultdict
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from email.errors import HeaderParseError
 from email.headerregistry import Address
@@ -13,18 +14,17 @@ from typing import cast
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import transaction
+from django.db import OperationalError, connection, transaction
 from django.db.models import Prefetch, QuerySet
 from django.template.loader import render_to_string
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils.encoding import punycode
-from registration.locks import school_list_lock
+from registration.locks import school_list_held, school_list_lock
 from registration.models import Event, EventTeamAssignment
 from registration.scorecard_source import (
     LIVE_OWNERSHIP_UNPROVEN,
     live_scorecard_assignments,
-    lock_scorecard_inputs,
     saved_scorecard,
 )
 
@@ -167,7 +167,7 @@ class _EventScores:
     uses_saved_scores: bool
 
     @classmethod
-    def read(cls, event: Event, *, capturing: bool = False) -> _EventScores:
+    def read(cls, event: Event) -> _EventScores:
         saved_ranks = {
             school_id: (number, rank, verified)
             for school_id, number, rank, verified in event.results.values_list(
@@ -175,8 +175,6 @@ class _EventScores:
             )
         }
         uses_saved_scores = event.is_finalized or bool(saved_ranks)
-        if capturing and not uses_saved_scores:
-            lock_scorecard_inputs(for_capture=True)
         standings = [] if uses_saved_scores else compute_standings()
         return cls(
             standings,
@@ -504,9 +502,23 @@ def dispatch_overview(event_id: int | None = None) -> DispatchOverview:
     return _overview(event, dispatch, _EventScores.read(event) if event.is_active else None, contacts)
 
 
+@contextmanager
+def _capture_transaction() -> Iterator[None]:
+    """Read scores and render every card from one snapshot, without blocking score writers."""
+    try:
+        # Wait for roster writers BEFORE the first statement establishes the snapshot.
+        with school_list_held(), transaction.atomic(durable=True):
+            with connection.cursor() as cursor:
+                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            yield
+    except OperationalError as exc:
+        if getattr(exc.__cause__, "pgcode", None) == "40001":
+            raise DispatchConflictError(_REFRESH) from exc
+        raise
+
+
 def _locked_dispatch(event_id: int, *, settling: bool = False) -> tuple[Event, ScorecardDispatch]:
-    # Roster/event writers use this lock. Mail worker transitions serialize on the dispatch row below.
-    school_list_lock()
+    # Callers hold the school-list lock; mail worker transitions serialize on the dispatch row.
     event = Event.objects.filter(pk=event_id).first()
     if event is not None:
         dispatches = ScorecardDispatch.objects.select_for_update()
@@ -637,7 +649,7 @@ def _reject_other_school(address_key: str, school_id: int, owners: dict[str, set
         )
 
 
-@transaction.atomic
+@_capture_transaction()
 def queue_unsent(  # noqa: PLR0913
     *,
     event_id: int,
@@ -651,7 +663,7 @@ def queue_unsent(  # noqa: PLR0913
     validate_jsonb_storable(custom_message)
     event, dispatch = _locked_dispatch(event_id)
     _require_delivery_enabled()
-    scores = _EventScores.read(event, capturing=dispatch.paused_at is None)
+    scores = _EventScores.read(event)
     overview = _overview(event, dispatch, scores, _Contacts.read())
     if not constant_time_compare(roster_token, overview.roster_token):
         raise DispatchConflictError(_REFRESH)
@@ -675,7 +687,7 @@ def queue_unsent(  # noqa: PLR0913
     return queued
 
 
-@transaction.atomic
+@_capture_transaction()
 def delivery_action(  # noqa: PLR0913
     *,
     event_id: int,
@@ -697,7 +709,7 @@ def delivery_action(  # noqa: PLR0913
     if not (editing or settling or action in {"send", "resend", "send_current"}):
         raise DispatchConflictError("Unknown scorecard delivery action.")
     event, dispatch = _locked_dispatch(event_id, settling=settling)
-    scores = _EventScores.read(event, capturing=action in {"send", "send_current"}) if event.is_active else None
+    scores = _EventScores.read(event) if event.is_active else None
     contacts = _Contacts.read()
     overview = _overview(event, dispatch, scores, contacts)
     rows = (*overview.rows, *overview.historical_rows) if settling else overview.rows
@@ -806,6 +818,7 @@ def _replace_recipient(
 @transaction.atomic
 def resume_dispatch(*, event_id: int, revision: int) -> int:
     """Requeue only the definitely unsubmitted work held by this pause; never replay an unknown submission."""
+    school_list_lock()
     _, dispatch = _locked_dispatch(event_id, settling=True)
     _require_delivery_enabled()
     attempts = ScorecardAttempt.objects.filter(recipient__delivery__dispatch=dispatch)

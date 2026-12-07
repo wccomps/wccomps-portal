@@ -16,6 +16,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from registration.forms import ShownSchoolForm
 from registration.locks import school_list_lock
 from registration.models import Event, Season, normalize_school_name
+from registration.scorecard_source import ScorecardInputsBusyError
 from registration.services import (
     ADD_NEEDS_OPEN_EVENT,
     ImportBlockedError,
@@ -292,7 +293,7 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
             )
             try:
                 add_to_school_list(event, [row], updated_by=cast(User, request.user).username)
-            except ImportBlockedError as blocked:
+            except (ImportBlockedError, ScorecardInputsBusyError) as blocked:
                 error = str(blocked).removesuffix(" Upload the file again.")
             else:
                 logger.info(f"School added as Team {team.team_number} by {request.user.username}")
@@ -414,7 +415,7 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
         except SchoolTakenError as taken:
             form.add_error("school_name", str(taken))
             return page(form)
-        except SchoolChangedError as changed:
+        except (SchoolChangedError, ScorecardInputsBusyError) as changed:
             form.add_error(None, str(changed))
             return page(form)
         if new_school or unlinked:
@@ -572,7 +573,7 @@ def _apply_school_info_import(
     mode = IMPORT_MODES[event_form.import_mode]
     try:
         counts = mode.apply(event, rows, authentik_username)
-    except ImportBlockedError as blocked:
+    except (ImportBlockedError, ScorecardInputsBusyError) as blocked:
         return _import_error(str(blocked)), None
     lines = mode.result(event, counts)
     if isinstance(event, NewEvent) and event.season is not None:

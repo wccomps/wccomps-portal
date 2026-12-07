@@ -8,8 +8,20 @@ from django.contrib.auth.models import User
 from django.db import connection, transaction
 from django.test import Client
 from django.urls import reverse
-from orange_team.models import OrangeAssignment, OrangeCheck
-from scoring.models import InjectScore, ServiceScore
+from django.utils import timezone
+from orange_team.models import OrangeAssignment, OrangeAssignmentResult, OrangeCheck, OrangeCheckCriterion
+from orange_team.services import auto_assign_check
+from scoring.calculator import compute_standings, get_standing
+from scoring.models import (
+    InjectScore,
+    ScorecardAttempt,
+    ScorecardDispatch,
+    ScorecardPayload,
+    ScoringTemplate,
+    ServiceScore,
+)
+from scoring.scorecard import build_scorecard_context
+from scoring.snapshot import SNAPSHOT_VERSION, serialize_scorecard
 
 from registration.models import (
     Event,
@@ -21,7 +33,12 @@ from registration.models import (
     Season,
     TeamRegistration,
 )
-from registration.scorecard_source import LIVE_OWNERSHIP_UNPROVEN, live_scorecard_assignments, saved_scorecard
+from registration.scorecard_source import (
+    LIVE_OWNERSHIP_UNPROVEN,
+    ScorecardInputsBusyError,
+    live_scorecard_assignments,
+    saved_scorecard,
+)
 from registration.services import (
     SchoolListRow,
     add_to_school_list,
@@ -30,7 +47,7 @@ from registration.services import (
     set_team_school,
 )
 from registration.tests.shown import close_reviewed_event
-from team.models import Team
+from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
 
@@ -98,6 +115,206 @@ def test_rename_to_an_existing_school_record_keeps_only_established_proof(event,
     assignment = event.team_assignments.get(team=team)
     assert assignment.school_id == renamed_school.pk
     assert live_scorecard_assignments(event) == ({assignment.pk} if verified else set())
+
+
+def _change_school(client, team, target, *, change="rename"):
+    info = SchoolInfo.objects.get(team=team)
+    return client.post(
+        reverse("school_info_edit", args=[team.team_number]),
+        {
+            "shown_school": info.school_id,
+            "shown_key": info.school.name_key,
+            "school_name": target.name,
+            "change": change,
+            "contact_email": info.contact_email,
+            "secondary_email": info.secondary_email,
+        },
+    )
+
+
+def _delivery_page(client, event, team, school):
+    return client.get(reverse("scoring:event_team_scorecard_delivery", args=[event.pk, team.team_number, school.pk]))
+
+
+def _bulk_mail(client, event):
+    url = reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    token = client.get(url).context["overview"].roster_token
+    return client.post(
+        reverse("scoring:queue_scorecard_delivery"), {"event_id": event.pk, "roster_token": token, "confirm": "1"}
+    )
+
+
+def _delivery_action(client, event, team, school, action, source, **extra):
+    row = _delivery_page(client, event, team, school).context["row"]
+    recipient = next(r for r in row.recipients if r.address == source)
+    return client.post(
+        reverse("scoring:scorecard_delivery_action", args=[team.team_number]),
+        {
+            "event_id": event.pk,
+            "school_id": school.pk,
+            "action": action,
+            "token": row.edit_token if action == "edit" else row.token,
+            "recipient_id": recipient.id,
+            "attempt_id": recipient.latest.pk if recipient.latest else "",
+            "source_address": source,
+            "confirm": "1",
+            **extra,
+        },
+    )
+
+
+def _save_result(event, team, school):
+    standings = compute_standings()
+    standing = get_standing(team.team_number, standings)
+    return EventResult.objects.create(
+        event=event,
+        school=school,
+        team_number=team.team_number,
+        rank=standing.rank,
+        total_score=standing.total_score,
+        scorecard=serialize_scorecard(build_scorecard_context(standing, standings)),
+        version=SNAPSHOT_VERSION,
+        email_ownership_verified=True,
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("paused", [False, True], ids=["completed", "paused"])
+def test_deliberate_rename_and_reimport_keep_attempts_and_captured_versions(
+    event, client, gold_team_user, settings, paused
+):
+    settings.SCORECARD_DELIVERY_ENABLED = True
+    client.force_login(gold_team_user)
+    team = _slot(1)
+    event.open()
+    primary, secondary, corrected = "coach@example.edu", "alternate@example.edu", "corrected@example.edu"
+    original = set_team_school(team, "Original College", contact_email=primary, secondary_email=secondary).school
+    target = School.for_name("Renamed College")
+    ScoringTemplate.objects.create(service_max=1000)
+    ServiceScore.objects.create(team=team, service_points=500)
+    saved = _save_result(event, team, original)
+    ServiceScore.objects.filter(team=team).delete()  # With only the saved result, Replace is available.
+
+    _bulk_mail(client, event)
+    accepted = ScorecardAttempt.objects.get(address=primary)
+    unknown = ScorecardAttempt.objects.get(address=secondary)
+    ScorecardAttempt.objects.filter(pk=accepted.pk).update(status=ScorecardAttempt.Status.ACCEPTED)
+    ScorecardAttempt.objects.filter(pk=unknown.pk).update(status=ScorecardAttempt.Status.UNKNOWN)
+    _delivery_action(client, event, team, original, "edit", primary, address=corrected)
+    _delivery_action(client, event, team, original, "send_current", corrected, custom_message="Corrected review")
+    current = ScorecardAttempt.objects.get(address=corrected)
+    assert current.payload_id != accepted.payload_id
+    if paused:
+        ScorecardAttempt.objects.filter(pk=current.pk).update(status=ScorecardAttempt.Status.PAUSED)
+        ScorecardDispatch.objects.filter(event=event).update(paused_at=timezone.now())
+    else:
+        ScorecardAttempt.objects.filter(pk=current.pk).update(status=ScorecardAttempt.Status.ACCEPTED)
+    captures = list(ScorecardPayload.objects.order_by("pk").values())
+
+    assert _change_school(client, team, target).status_code == 302
+    renamed_assignment = event.team_assignments.get(team=team)
+    assert renamed_assignment.school == target
+    import_school_list(event, [SchoolListRow(1, target.name, primary, secondary)], "gold")
+    assert event.team_assignments.get(team=team).pk != renamed_assignment.pk
+
+    page = _delivery_page(client, event, team, target)
+    assert page.status_code == 200
+    row = page.context["row"]
+    assert row.current_saved and row.available
+    assert row.delivery.school_name == "Original College"
+    assert row.delivery.payload_id == current.payload_id
+    recipients = {r.address: r for r in row.recipients}
+    assert not recipients[primary].enabled
+    assert recipients[primary].latest.pk == accepted.pk
+    assert recipients[secondary].latest.pk == unknown.pk
+    assert recipients[secondary].can_reconcile and not recipients[secondary].can_resend
+    assert recipients[corrected].latest.pk == current.pk
+    assert recipients[corrected].can_cancel == paused
+    rebound = saved_scorecard(event, target.pk, team.team_number)
+    assert (rebound.pk, rebound.scorecard) == (saved.pk, saved.scorecard)
+    assert list(ScorecardPayload.objects.order_by("pk").values()) == captures
+
+    if paused:
+        client.post(
+            reverse("scoring:resume_scorecard_delivery"),
+            {"event_id": event.pk, "revision": page.context["overview"].dispatch.revision, "confirm": "1"},
+        )
+        current.refresh_from_db()
+        assert current.status == ScorecardAttempt.Status.QUEUED
+        assert current.payload_id == row.delivery.payload_id
+        ScorecardAttempt.objects.filter(pk=current.pk).update(status=ScorecardAttempt.Status.ACCEPTED)
+
+    _bulk_mail(client, event)
+    assert ScorecardAttempt.objects.count() == 3
+    _delivery_action(client, event, team, target, "reconcile_failed", secondary)
+    unknown.refresh_from_db()
+    assert unknown.reconciliation == ScorecardAttempt.Reconciliation.FAILED
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("collision", ["delivery", "saved-result"])
+def test_rename_refuses_a_distinct_target_and_preserves_both_school_records(
+    event, client, gold_team_user, settings, collision
+):
+    settings.SCORECARD_DELIVERY_ENABLED = True
+    client.force_login(gold_team_user)
+    team = _slot(1)
+    event.open()
+    primary = "coach@example.edu"
+    target = _school(team, "Earlier College")
+    original = School.for_name("Current College")
+    ScoringTemplate.objects.create(service_max=1000)
+    ServiceScore.objects.create(team=team, service_points=500)
+    if collision == "delivery":
+        _bulk_mail(client, event)
+        previous = ScorecardAttempt.objects.get(address=primary)
+        ScorecardAttempt.objects.filter(pk=previous.pk).update(status=ScorecardAttempt.Status.ACCEPTED)
+    else:
+        target_result = _save_result(event, team, target)
+
+    assert _change_school(client, team, original, change="new_school").status_code == 302
+    assert _delivery_page(client, event, team, original).context["row"].delivery is None
+    original_result = _save_result(event, team, original)
+    response = _change_school(client, team, target)
+    assert response.status_code == 200
+    assert "separate saved result or scorecard delivery history" in str(response.context["form"].non_field_errors())
+    assert SchoolInfo.objects.get(team=team).school == original
+    assert event.team_assignments.get(team=team).school == original
+    assert saved_scorecard(event, original.pk, team.team_number) == original_result
+    if collision == "delivery":
+        previous.refresh_from_db()
+        assert previous.recipient.delivery.school == target
+    else:
+        assert saved_scorecard(event, target.pk, team.team_number) == target_result
+
+
+@pytest.mark.parametrize("activity", ["untouched", "submitted-zero", "checked", "explicit-zero"])
+def test_orange_placeholder_is_not_a_grade_but_rubric_and_submitted_scores_are(event, activity):
+    first, second = _slot(1), _slot(2)
+    import_school_list(event, [_row(first, "School One")], "gold")
+    volunteer = User.objects.create_user("orange-volunteer")
+    check = OrangeCheck.objects.create(title="Synthetic service check", max_points=10)
+    criterion = OrangeCheckCriterion.objects.create(
+        orange_check=check,
+        label="Synthetic criterion",
+        points=10,
+        criterion_type="range" if activity == "explicit-zero" else "checkbox",
+    )
+    auto_assign_check(check, [volunteer], [second])
+    assignment = check.assignments.get(team=second)
+    if activity == "submitted-zero":
+        assignment.status = "submitted"
+        assignment.score = 0
+        assignment.save(update_fields=["status", "score"])
+    elif activity == "checked":
+        assignment.results.get(criterion=criterion).record_grade(met=True, points=None)
+    elif activity == "explicit-zero":
+        assignment.results.get(criterion=criterion).record_grade(met=None, points=0)
+
+    add_to_school_list(event, [_row(second, "School Two")], "gold")
+    assert (event.team_assignments.get(team=second).pk in live_scorecard_assignments(event)) == (
+        activity == "untouched"
+    )
 
 
 def test_late_school_on_a_clean_unused_slot_is_not_blocked_by_another_slots_grade(event):
@@ -215,7 +432,7 @@ def _wait_for_roster_to_block_on_our_transaction(assignment, pid):
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("write_grade", [_grade, _orange_grade], ids=["inject", "orange-pregrade"])
-def test_assignment_cannot_miss_a_score_write_that_has_not_committed(event, write_grade):
+def test_in_flight_grade_refuses_assignment_then_retry_sees_the_grade(event, write_grade):
     first, second = _slot(1), _slot(2)
     import_school_list(event, [_row(first, "School One")], "gold")
     assigning_pid: Queue[int] = Queue()
@@ -224,10 +441,33 @@ def test_assignment_cannot_miss_a_score_write_that_has_not_committed(event, writ
         with transaction.atomic():
             write_grade(second)
             assignment = pool.submit(_in_background, lambda: _school(second, "School Two"), assigning_pid)
-            # This write must be seen after it commits, even for an Orange grade not yet approved into a score.
-            _wait_for_roster_to_block_on_our_transaction(assignment, assigning_pid.get(timeout=5))
-        assignment.result(timeout=5)
+            with pytest.raises(ScorecardInputsBusyError, match="Scoring data is being updated"):
+                assignment.result(timeout=5)
+            assert not event.team_assignments.filter(team=second).exists()
+            assert not SchoolInfo.objects.filter(team=second).exists()
+        _school(second, "School Two")
 
+    assert event.team_assignments.get(team=second).pk not in live_scorecard_assignments(event)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_orange_child_grade_writer_can_finish_when_roster_needs_parent_and_child(event):
+    first, second = _slot(1), _slot(2)
+    import_school_list(event, [_row(first, "School One")], "gold")
+    volunteer = User.objects.create_user("orange-volunteer")
+    check = OrangeCheck.objects.create(title="Synthetic service check", max_points=10)
+    OrangeCheckCriterion.objects.create(orange_check=check, label="Synthetic range", points=10, criterion_type="range")
+    auto_assign_check(check, [volunteer], [second])
+    assignment = check.assignments.get(team=second)
+    with ThreadPoolExecutor(max_workers=1) as pool, transaction.atomic():
+        # Autosave writes the result before saving the parent assignment's status and total.
+        OrangeAssignmentResult.objects.filter(assignment=assignment).update(points_awarded=0)
+        result = pool.submit(_in_background, lambda: _school(second, "School Two"), Queue())
+        with pytest.raises(ScorecardInputsBusyError):
+            result.result(timeout=5)
+        OrangeAssignment.objects.filter(pk=assignment.pk).update(status="in_progress", score=0)
+
+    _school(second, "School Two")
     assert event.team_assignments.get(team=second).pk not in live_scorecard_assignments(event)
 
 

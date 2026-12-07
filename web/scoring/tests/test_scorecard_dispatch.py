@@ -1,12 +1,14 @@
 """Durable Gold scorecard actions do not depend on a mail or worker process."""
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
 
 import pytest
-from django.db import OperationalError, connection, transaction
+from django.db import connection, transaction
 from django.utils import timezone
+from orange_team.models import OrangeCheck, OrangeCheckCriterion
 from registration.models import Event, EventResult, Season
 from registration.services import remove_team_school, set_team_school
 
@@ -25,7 +27,10 @@ from scoring.dispatch import (
 )
 from scoring.dispatch_coverage import dispatch_coverage
 from scoring.models import (
+    AttackType,
     InjectScore,
+    OrangeTeamScore,
+    RedTeamScore,
     ScorecardAttempt,
     ScorecardDelivery,
     ScorecardDispatch,
@@ -36,7 +41,7 @@ from scoring.scorecard import build_scorecard_context
 from scoring.snapshot import serialize_scorecard
 from team.models import SchoolInfo, Team
 
-pytestmark = pytest.mark.django_db
+pytestmark = pytest.mark.django_db(transaction=True)
 
 PRIMARY = "coach@example.edu"
 SECONDARY = "alternate@example.edu"
@@ -249,46 +254,107 @@ def test_bulk_skips_transferred_address_without_blocking_other_recipients(event:
     assert set(ScorecardAttempt.objects.values_list("address", flat=True)) == {SECONDARY, unrelated_address}
 
 
-@pytest.mark.django_db(transaction=True)
-def test_live_card_captures_standings_and_details_from_one_score_state(event: Event, monkeypatch) -> None:
+def _commit_in_parallel(write: Callable[[], None]) -> None:
+    def run() -> None:
+        try:
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute("SET LOCAL lock_timeout = '1s'")
+                write()
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(run).result(timeout=5)
+
+
+@pytest.mark.parametrize("rubric", [False, True], ids=["check-max", "rubric-max"])
+def test_live_card_captures_standings_and_details_from_one_score_state(event: Event, monkeypatch, rubric: bool) -> None:
+    team = Team.objects.get(team_number=1)
     inject = InjectScore.objects.create(
-        team=Team.objects.get(team_number=1),
+        team=team,
         inject_id="fixture-memo",
         inject_name="Memo graded during capture",
         points_awarded=Decimal(25),
         is_approved=False,
     )
+    finding = RedTeamScore.objects.create(
+        attack_type=AttackType.objects.create(name="Finding removed during capture"),
+        points_per_team=17,
+        is_approved=True,
+    )
+    finding.affected_teams.add(team)
+    check = OrangeCheck.objects.get(title="Orange")
+    criterion = OrangeCheckCriterion.objects.create(orange_check=check, label="Evidence", points=20) if rubric else None
+    OrangeTeamScore.objects.create(
+        team=team, orange_check=check, description="Check edited during capture", points_awarded=12, is_approved=True
+    )
     roster_token = dispatch_overview().roster_token
 
-    def approve_in_parallel() -> None:
-        try:
-            with transaction.atomic(), connection.cursor() as cursor:
-                cursor.execute("SET LOCAL lock_timeout = '150ms'")
-                InjectScore.objects.filter(pk=inject.pk).update(is_approved=True)
-        except OperationalError as exc:
-            if getattr(exc.__cause__, "pgcode", None) != "55P03":
-                raise
-        finally:
-            connection.close()
+    def update_scores() -> None:
+        RedTeamScore.objects.filter(pk=finding.pk).delete()
+        InjectScore.objects.filter(pk=inject.pk).update(is_approved=True)
+        if criterion is None:
+            OrangeCheck.objects.filter(pk=check.pk).update(max_points=40)
+        else:
+            OrangeCheckCriterion.objects.filter(pk=criterion.pk).update(points=40)
 
-    def standings_during_approval():
+    def standings_during_update():
         standings = compute_standings()
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            pool.submit(approve_in_parallel).result()
+        # The writes must commit before the capture continues to read its breakdowns.
+        _commit_in_parallel(update_scores)
         return standings
 
     with monkeypatch.context() as patch:
-        patch.setattr(dispatch, "compute_standings", standings_during_approval)
+        patch.setattr(dispatch, "compute_standings", standings_during_update)
         assert _bulk(event, roster_token) == 1
 
     old = _settle(ScorecardAttempt.Status.ACCEPTED)
+    assert "Total Score: 395.00" in old.payload.text_body
+    assert "Orange Team Bonuses: 12.00" in old.payload.text_body
+    assert "Red Team Deductions: -17.00" in old.payload.text_body
+    assert "Finding removed during capture" in old.payload.pdf_html
     assert inject.inject_name not in old.payload.pdf_html
-    InjectScore.objects.filter(pk=inject.pk).update(is_approved=True)
+    assert "Check edited during capture" in old.payload.pdf_html
+    assert "12 / 20" in old.payload.pdf_html
     row = _row()
     _act(event, row, _recipient(row), "send_current", confirm=True)
     new = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
+    # Orange's 40-point maximum at 20% sets a 200-point pool; the two 40% categories double (800 + 50),
+    # Orange remains at 12, and the removed finding no longer deducts 17.
+    assert "Total Score: 862.00" in new.payload.text_body
+    assert "Service Points: 800.00" in new.payload.text_body
+    assert "Inject Points: 50.00" in new.payload.text_body
+    assert "Orange Team Bonuses: 12.00" in new.payload.text_body
+    assert "Red Team Deductions: 0\n" in new.payload.text_body
+    assert "Finding removed during capture" not in new.payload.pdf_html
     assert inject.inject_name in new.payload.pdf_html
+    assert "12 / 40" in new.payload.pdf_html
     assert new.payload.fingerprint != old.payload.fingerprint
+
+
+def test_concurrent_dispatch_pause_refuses_capture_without_queuing(event: Event) -> None:
+    ledger = ScorecardDispatch.objects.create(event=event)
+    roster_token = dispatch_overview().roster_token
+
+    def pause() -> None:
+        ScorecardDispatch.objects.filter(pk=ledger.pk).update(paused_at=timezone.now(), revision=ledger.revision + 1)
+
+    def pause_after_snapshot(execute, sql, params, many, context):
+        # The event has been read, but the worker can still update the ledger before capture locks it.
+        if f'FROM "{ScorecardDispatch._meta.db_table}"' in sql and sql.endswith("FOR UPDATE"):
+            _commit_in_parallel(pause)
+        return execute(sql, params, many, context)
+
+    with (
+        connection.execute_wrapper(pause_after_snapshot),
+        pytest.raises(DispatchConflictError, match="Reload the page"),
+    ):
+        _bulk(event, roster_token)
+
+    ledger.refresh_from_db()
+    assert ledger.paused_at is not None
+    assert not ScorecardAttempt.objects.exists()
+    assert not QueuedTask.objects.filter(task_type=SendScorecardTeam.task_type).exists()
 
 
 def test_unranked_school_cannot_send_via_bulk_or_individual_action(event: Event) -> None:

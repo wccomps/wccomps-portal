@@ -63,7 +63,6 @@ class _Job:
     revision: int
     task_id: int
     team_number: int
-    school_id: int
     payload: ScorecardPayload
     attempts: list[ScorecardAttempt]
 
@@ -74,14 +73,14 @@ class _LoginGate:
     revision: int = -1
 
 
-def _lock_target(dispatch_id: int, card_id: int, task_id: int) -> ScorecardDispatch | None:
+def _lock_target(dispatch_id: int, card_id: int, task_id: int) -> tuple[ScorecardDispatch, ScorecardDelivery] | None:
     if not QueuedTask.objects.select_for_update(no_key=True).filter(pk=task_id, status="processing").exists():
         return None
     dispatch = ScorecardDispatch.objects.select_for_update().filter(pk=dispatch_id).first()
     if dispatch is None:
         return None
     card = ScorecardDelivery.objects.select_for_update().filter(pk=card_id, dispatch_id=dispatch_id).first()
-    return dispatch if card is not None and card.task_id == task_id else None
+    return (dispatch, card) if card is not None and card.task_id == task_id else None
 
 
 def _mark_interrupted(attempts: QuerySet[ScorecardAttempt], now: datetime) -> None:
@@ -94,9 +93,10 @@ def _load_job(card_id: int, task_id: int) -> _Job | None:
     card = ScorecardDelivery.objects.filter(pk=card_id, task_id=task_id).first()
     if card is None:
         return None
-    dispatch = _lock_target(card.dispatch_id, card_id, task_id)
-    if dispatch is None:
+    target = _lock_target(card.dispatch_id, card_id, task_id)
+    if target is None:
         return None
+    dispatch, card = target
     attempts = ScorecardAttempt.objects.filter(task_id=task_id, recipient__delivery_id=card_id)
     # A retry after losing the DB write of the final result must never replay a submission.
     _mark_interrupted(attempts, timezone.now())
@@ -111,7 +111,6 @@ def _load_job(card_id: int, task_id: int) -> _Job | None:
         dispatch.revision,
         task_id,
         card.team_number,
-        card.school_id,
         pending[0].payload,
         pending,
     )
@@ -124,10 +123,10 @@ def _still_current(dispatch: ScorecardDispatch, job: _Job) -> bool:
 @sync_to_async
 @transaction.atomic
 def _ready(job: _Job, attempt: ScorecardAttempt) -> bool:
-    dispatch = _lock_target(job.dispatch_id, job.card_id, job.task_id)
+    target = _lock_target(job.dispatch_id, job.card_id, job.task_id)
     return bool(
-        dispatch is not None
-        and _still_current(dispatch, job)
+        target is not None
+        and _still_current(target[0], job)
         and ScorecardAttempt.objects.filter(pk=attempt.pk, task_id=job.task_id, status=Status.QUEUED).exists()
     )
 
@@ -138,11 +137,14 @@ def _begin_body(job: _Job, attempt: ScorecardAttempt) -> ScorecardAttempt.Status
     # SMTP has answered 354 but has no body yet. Serialize the ownership check with roster writes and release both
     # the roster and delivery locks at commit, before any body bytes can leave this process.
     school_list_lock()
-    dispatch = _lock_target(job.dispatch_id, job.card_id, job.task_id)
-    if dispatch is None or not _still_current(dispatch, job):
+    target = _lock_target(job.dispatch_id, job.card_id, job.task_id)
+    if target is None:
+        return None
+    dispatch, card = target
+    if not _still_current(dispatch, job):
         return None
     current = ScorecardAttempt.objects.filter(pk=attempt.pk, task_id=job.task_id, status=Status.QUEUED)
-    if address_held_by_other_school(attempt.address, job.school_id):
+    if address_held_by_other_school(attempt.address, card.school_id):
         failed = current.update(
             status=Status.FAILED,
             detail="The destination is now listed for a different school. The message was not submitted.",
@@ -155,8 +157,11 @@ def _begin_body(job: _Job, attempt: ScorecardAttempt) -> ScorecardAttempt.Status
 @sync_to_async
 @transaction.atomic
 def _finish(job: _Job, attempt: ScorecardAttempt, previous: ScorecardAttempt.Status, outcome: _Outcome) -> None:
-    dispatch = _lock_target(job.dispatch_id, job.card_id, job.task_id)
-    if dispatch is None or (previous == Status.QUEUED and not _still_current(dispatch, job)):
+    target = _lock_target(job.dispatch_id, job.card_id, job.task_id)
+    if target is None:
+        return
+    dispatch, _ = target
+    if previous == Status.QUEUED and not _still_current(dispatch, job):
         return
     current = ScorecardAttempt.objects.filter(pk=attempt.pk, task_id=job.task_id, status=previous)
     now = timezone.now()
@@ -175,8 +180,8 @@ def _finish(job: _Job, attempt: ScorecardAttempt, previous: ScorecardAttempt.Sta
 @sync_to_async
 @transaction.atomic
 def _render_failed(job: _Job) -> None:
-    dispatch = _lock_target(job.dispatch_id, job.card_id, job.task_id)
-    if dispatch is not None and _still_current(dispatch, job):
+    target = _lock_target(job.dispatch_id, job.card_id, job.task_id)
+    if target is not None and _still_current(target[0], job):
         ScorecardAttempt.objects.filter(task_id=job.task_id, status=Status.QUEUED).update(
             status=Status.FAILED, detail="Scorecard PDF rendering failed before submission.", finished_at=timezone.now()
         )

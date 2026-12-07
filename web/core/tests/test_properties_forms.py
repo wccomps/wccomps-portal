@@ -98,6 +98,7 @@ from core.tests.strategies import (
     column,
     datetime_text,
     form_data,
+    isolated_scorecard_ledger,
     long_email,
     request_text,
     resubmission,
@@ -272,6 +273,7 @@ class FormCase:
     # POSTs that once broke the form's use: each runs through the valid-form property before the generated ones
     # (or a function of the world, for a POST that names its rows)
     examples: tuple[Post | Callable[[World], Post], ...] = ()
+    example_scope: Callable[[], contextlib.AbstractContextManager[None]] = rolled_back
 
     @property
     def key(self) -> str:
@@ -670,10 +672,15 @@ CASES = [
     FormCase(
         ApproveInjectFeedbackForm, use=lambda w, f: InjectScore.objects.filter(pk=f.cleaned_data["score_id"]).exists()
     ),
-    FormCase(ScorecardDispatchForm, use=posts_to(lambda w: reverse("scoring:queue_scorecard_delivery"))),
+    FormCase(
+        ScorecardDispatchForm,
+        use=posts_to(lambda w: reverse("scoring:queue_scorecard_delivery")),
+        example_scope=isolated_scorecard_ledger,
+    ),
     FormCase(
         ScorecardDeliveryActionForm,
         use=posts_to(lambda w: reverse("scoring:scorecard_delivery_action", args=[w.teams[0].team_number])),
+        example_scope=isolated_scorecard_ledger,
     ),
     FormCase(ScorecardResumeForm, use=posts_to(lambda w: reverse("scoring:resume_scorecard_delivery"))),
     FormCase(
@@ -812,7 +819,17 @@ def test_any_post_validates_without_raising(case: FormCase, world: World) -> Non
     run()
 
 
-@pytest.mark.parametrize("case", CASES, ids=list(FORM_CASES))
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(
+            case,
+            id=case.key,
+            marks=pytest.mark.django_db(transaction=True) if case.example_scope is isolated_scorecard_ledger else (),
+        )
+        for case in CASES
+    ],
+)
 def test_valid_post_fits_its_fields_is_stored_and_cleans_the_same(case: FormCase, world: World) -> None:
     """A valid form's cleaned data is within its fields' limits, its view's use of it (saves, stores, lookups)
     raises nothing, and posting the cleaned data back gives the same cleaned data. At least one example must
@@ -836,13 +853,13 @@ def test_valid_post_fits_its_fields_is_stored_and_cleans_the_same(case: FormCase
         post = QueryDict(mutable=True)
         for key, value in pinned.items():
             post.setlist(key, value if isinstance(value, list) else [value])
-        with rolled_back():
+        with case.example_scope():
             factory = case.factory(world, None)
             check(factory(post, {}), factory)
 
     @given(data=st.data())
     def run(data: st.DataObject) -> None:
-        with rolled_back():
+        with case.example_scope():
             form, factory = _draw_form(case, world, data, toward_valid=True)
             check(form, factory)
 
