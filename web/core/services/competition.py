@@ -12,6 +12,8 @@ from typing import ClassVar
 from django.conf import settings
 from django.db import DEFAULT_DB_ALIAS, connections, transaction
 from django.db.models import Q
+from registration.locks import school_list_lock
+from registration.models import Event
 
 from core.authentik_utils import set_team_account_active
 from core.heartbeat import beat
@@ -20,8 +22,6 @@ from core.queued_tasks import BroadcastMessage, CompetitionStatusChanged, SyncQu
 from core.services.ops import notify_ops
 from core.team_accounts import accounts_by_team, blueteam_kinds, team_folder
 from core.utils import BlockingSteps, advisory_lock, format_competition_time
-from registration.locks import school_list_lock
-from registration.models import Event
 from team.models import MAX_TEAMS, active_team_numbers, team_username
 
 logger = logging.getLogger(__name__)
@@ -358,8 +358,8 @@ def _run(
             result.error = "No controlled applications configured"
             return result
         if enable:
-            if event is not None and (problem := _freeze_roster(event, config.applications_enabled)):
-                return CompetitionRunResult(enable=enable, error=problem, refused=True)
+            if event is not None and (roster_problem := _freeze_roster(event, config.applications_enabled)):
+                return CompetitionRunResult(enable=enable, error=roster_problem, refused=True)
             numbers = active_team_numbers()
         else:
             # Stop also disables any accounts left enabled for inactive teams.

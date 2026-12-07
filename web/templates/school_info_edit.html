@@ -12,37 +12,37 @@
             <p>Team numbers are locked for this event. Only contact details and notes can change.</p>
         {% endif %}
         {% if school_info or not roster_locked %}
-        <c-form>
-            {% csrf_token %}
-            <c-module>
-                <c-form_errors :form="form" />
-                {{ form.shown_school }}
-                {{ form.shown_key }}
-                <c-fieldset aligned="true">
-                    {{ form.school_name.as_field_group }}
-                    {% if school_info and not roster_locked %}{{ form.change.as_field_group }}{% endif %}
-                    {{ form.contact_email.as_field_group }}
-                    {{ form.secondary_email.as_field_group }}
-                    {{ form.notes.as_field_group }}
-                </c-fieldset>
-                <c-button_row class="justify-end">
-                    {% if school_info and not roster_locked %}
-                        <c-link href="{% url 'school_info_remove' team.team_number %}"
-                                variant="danger">Remove</c-link>
+            <c-form>
+                {% csrf_token %}
+                <c-module>
+                    <c-form_errors :form="form" />
+                    {{ form.shown_school }}
+                    {{ form.shown_key }}
+                    <c-fieldset aligned="true">
+                        {{ form.school_name.as_field_group }}
+                        {% if school_info and not roster_locked %}{{ form.change.as_field_group }}{% endif %}
+                        {{ form.contact_email.as_field_group }}
+                        {{ form.secondary_email.as_field_group }}
+                        {{ form.notes.as_field_group }}
+                    </c-fieldset>
+                    <c-button_row class="justify-end">
+                        {% if school_info and not roster_locked %}
+                            <c-link href="{% url 'school_info_remove' team.team_number %}"
+                                    variant="danger">Remove</c-link>
+                        {% endif %}
+                        <c-link href="{% url 'school_info' %}" variant="cancel">Cancel</c-link>
+                        <c-button type="submit" variant="primary">
+                            Save School Information
+                        </c-button>
+                    </c-button_row>
+                    {% if school_info %}
+                        <p class="mt-20 text-muted text-sm">
+                            Last updated {{ school_info.updated_at|timesince }} ago
+                            {% if school_info.updated_by %}by {{ school_info.updated_by }}{% endif %}
+                        </p>
                     {% endif %}
-                    <c-link href="{% url 'school_info' %}" variant="cancel">Cancel</c-link>
-                    <c-button type="submit" variant="primary">
-                        Save School Information
-                    </c-button>
-                </c-button_row>
-                {% if school_info %}
-                    <p class="mt-20 text-muted text-sm">
-                        Last updated {{ school_info.updated_at|timesince }} ago
-                        {% if school_info.updated_by %}by {{ school_info.updated_by }}{% endif %}
-                    </p>
-                {% endif %}
-            </c-module>
-        </c-form>
+                </c-module>
+            </c-form>
         {% endif %}
     </div>
 {% endblock admin_content %}

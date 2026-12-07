@@ -22,15 +22,15 @@ def _latest() -> list[tuple[str, str]]:
 def test_reversing_with_a_key_longer_than_255_stops_and_names_the_school() -> None:
     latest = _latest()
     try:
-        School = _migrate([AFTER]).apps.get_model("registration", "School")
+        schools = _migrate([AFTER]).apps.get_model("registration", "School").objects
         name, key = "ß" * 200, "ss" * 200
-        school = School.objects.create(name=name, name_key=key)
+        school = schools.create(name=name, name_key=key)
         try:
             with pytest.raises(RuntimeError, match=rf"longer than 255.*{name}"):
                 _migrate([BEFORE])
-            assert School.objects.get(pk=school.pk).name_key == key
+            assert schools.get(pk=school.pk).name_key == key
         finally:
-            School.objects.filter(pk=school.pk).delete()
+            schools.filter(pk=school.pk).delete()
     finally:
         _migrate(latest)
 
@@ -38,8 +38,8 @@ def test_reversing_with_a_key_longer_than_255_stops_and_names_the_school() -> No
 def test_reversing_with_short_keys_goes_back_and_forward() -> None:
     latest = _latest()
     try:
-        School = _migrate([AFTER]).apps.get_model("registration", "School")
-        school = School.objects.create(name="Short", name_key="short")
+        schools = _migrate([AFTER]).apps.get_model("registration", "School").objects
+        school = schools.create(name="Short", name_key="short")
         old_school = _migrate([BEFORE]).apps.get_model("registration", "School")
         assert old_school.objects.get(pk=school.pk).name_key == "short"
         new_school = _migrate([AFTER]).apps.get_model("registration", "School")

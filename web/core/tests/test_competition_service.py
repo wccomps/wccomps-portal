@@ -7,6 +7,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from django.utils import timezone
+from registration.locks import school_list_lock, try_school_list_read_lock
+from registration.models import Event, School, Season
+from scoring.models import ServiceCorrectionBatch, ServiceScore
 
 from core.authentik_manager import AuthentikAPIError
 from core.models import AuditLog, CompetitionConfig, QueuedTask
@@ -24,9 +27,6 @@ from core.services.competition import (
 )
 from core.team_accounts import TeamAccounts
 from core.utils import Stepped, drain
-from registration.locks import school_list_lock, try_school_list_read_lock
-from registration.models import Event, School, Season
-from scoring.models import ServiceCorrectionBatch, ServiceScore
 from team.models import MAX_TEAMS, Team, team_username
 
 pytestmark = pytest.mark.django_db
@@ -145,11 +145,12 @@ def test_start_without_an_event_does_not_capture_the_next_imported_roster(authen
     from concurrent.futures import ThreadPoolExecutor
 
     from django.db import connection
-
     from registration.services import ImportBlockedError, SchoolListRow, import_school_list
 
     season = Season.objects.create(name="Test season", year=2026, is_active=True)
-    upcoming = Event.objects.create(season=season, name="Upcoming", event_type="invitational", date=timezone.localdate())
+    upcoming = Event.objects.create(
+        season=season, name="Upcoming", event_type="invitational", date=timezone.localdate()
+    )
     rows = [SchoolListRow(1, "Example School", "captain@example.test")]
 
     def import_during_start() -> None:

@@ -26,8 +26,8 @@ from .locks import school_list_lock
 from .models import (
     Event,
     EventArchive,
-    EventTeamAssignment,
     EventRosterLockedError,
+    EventTeamAssignment,
     RegistrationEventEnrollment,
     RegistrationOpen,
     RegistrationRateLimit,

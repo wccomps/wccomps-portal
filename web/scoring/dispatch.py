@@ -189,8 +189,10 @@ class _EventScores:
         if event.roster_state == Event.RosterState.SETUP:
             return False, None, "Live scorecard mail is available after the event starts."
         if event.roster_state == Event.RosterState.LEGACY:
-            return False, None, (
-                "The school roster for earlier scores is unverified. Only saved school scorecards can be sent."
+            return (
+                False,
+                None,
+                "The school roster for earlier scores is unverified. Only saved school scorecards can be sent.",
             )
         live = self.live.get(assignment.team_id)
         return False, live.rank if live is not None else None, ""
