@@ -3,7 +3,7 @@ from decimal import Decimal
 from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
-from registration.locks import school_list_lock
+from registration.locks import try_school_list_read_lock
 from registration.models import Event
 
 from core.admin_views.places import SetupSection, setup_url
@@ -50,15 +50,16 @@ def leaderboard(request: HttpRequest) -> HttpResponse:
         request.GET.get("schools", "").lower() in ("1", "true", "yes")
         or request.GET.get("names", "").lower() in ("school", "schools")
     )
+    schools = {}
+    schools_available = False
     if is_admin:
-        # Close Out and roster changes can reuse a scored slot for another school.
         with transaction.atomic():
-            school_list_lock()
+            schools_available = try_school_list_read_lock()
             scores = get_leaderboard()
-            schools = _school_names(scores) if scores else {}
+            if schools_available and scores:
+                schools = _school_names(scores)
     else:
         scores = get_leaderboard()
-        schools = {}
     heat = (
         {
             field: _heat_levels([getattr(score, field) for score in scores], diverging=field == "red_deductions")
@@ -81,6 +82,7 @@ def leaderboard(request: HttpRequest) -> HttpResponse:
         {
             "rows": rows,
             "show_schools": show_schools,
+            "schools_available": schools_available,
             "is_admin": is_admin,
             "scoring_engine_url": setup_url(SetupSection.SCORING_ENGINE),
         },

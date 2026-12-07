@@ -26,6 +26,9 @@
         <c-page_header title="Leaderboard" />
         <c-module>
             {% if rows %}
+                {% if is_admin and not schools_available %}
+                    <p data-school>School names are temporarily unavailable. Reload after the roster update finishes.</p>
+                {% endif %}
                 <c-table id="result_list"
                          data-standings
                          role="region"

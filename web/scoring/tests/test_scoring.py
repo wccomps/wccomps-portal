@@ -347,6 +347,11 @@ class TestLeaderboardAccess:
         assert "Team 1" in content
 
     def test_school_column_uses_open_event_assignment_not_reused_slot_metadata(self, admin_user, current_event) -> None:
+        from django.db import connection
+        from registration.locks import SCHOOL_LIST_LOCK_ID
+
+        from core.utils import advisory_lock
+
         assigned = Team.objects.create(team_number=1, team_name="Team 1")
         unassigned = Team.objects.create(team_number=2, team_name="Team 2")
         for team in (assigned, unassigned):
@@ -358,7 +363,20 @@ class TestLeaderboardAccess:
         client = Client()
         client.force_login(admin_user)
 
-        response = client.get(reverse("leaderboard_page") + "?schools=1")
+        url = reverse("leaderboard_page") + "?schools=1"
+        writer = connection.copy()
+        try:
+            with advisory_lock(SCHOOL_LIST_LOCK_ID, conn=writer) as held:
+                assert held
+                contended = client.get(url)
+                assertContains(contended, "School names are temporarily unavailable.")
+                assert b"Current School" not in contended.content
+                assert b"Previous School" not in contended.content
+                assert reverse("leaderboard_scorecard", args=[assigned.team_number]).encode() in contended.content
+        finally:
+            writer.close()
+
+        response = client.get(url)
         assert response.status_code == 200
         content = response.content.decode()
         assert "Current School" in content
