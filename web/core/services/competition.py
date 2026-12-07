@@ -335,12 +335,12 @@ def _freeze_roster(event: Event, running: bool) -> str:
                 "Some teams with scores or pending scoring have no school in this event. "
                 "Reconcile those slots before starting."
             )
-        # These tickets can still become charges: unapproved tickets can be resolved or reopened,
-        # and a ticketing admin can adjust an approved resolved ticket even when it has zero points.
-        billable = Ticket.objects.filter(team=OuterRef("team_id")).filter(
-            Q(is_approved=False) | Q(status=Ticket.STATUS_RESOLVED)
-        )
-        assignments.filter(Q(team_id__in=earlier.values("pk")) | Exists(billable)).update(prestart_score_evidence=True)
+        if not event.results.exists():
+            # Admin can turn any existing ticket into a charge, regardless of its current status or points.
+            tickets = Ticket.objects.filter(team=OuterRef("team_id"))
+            assignments.filter(Q(team_id__in=earlier.values("pk")) | Exists(tickets)).update(
+                prestart_score_evidence=True
+            )
         event.roster_state = Event.RosterState.FROZEN
     event.save(update_fields=["roster_state", "updated_at"])
     return ""
@@ -392,10 +392,14 @@ def _run(
                 unassigned = set(numbers).difference(event.team_assignments.values_list("team__team_number", flat=True))
                 if unassigned:
                     missing = ", ".join(f"{number:02d}" for number in sorted(unassigned))
+                    remedy = (
+                        "Deactivate those slots before restarting this event."
+                        if event.roster_is_locked
+                        else "Assign a school or deactivate those slots before Start."
+                    )
                     return CompetitionRunResult(
                         enable=enable,
-                        error=f"Active team slots have no school: {missing}. "
-                        "Assign a school or deactivate those slots before Start.",
+                        error=f"Active team slots have no school: {missing}. {remedy}",
                         refused=True,
                     )
             if event is not None and event.roster_state == Event.RosterState.SETUP:

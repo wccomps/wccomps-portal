@@ -150,24 +150,39 @@ def test_opening_an_event_drops_announcements_queued_for_the_last_one(season):
 
 
 def test_re_importing_the_list_keeps_a_teams_channels_and_files_while_its_school_stays(season):
-    """Only a team given another school has its Discord role and category removed and its Nextcloud account reset."""
+    """Replacing the list keeps an unchanged school's channels, files and local sessions."""
+    from django.test import Client
+    from django.urls import reverse
+
     from core.models import QueuedTask
+    from core.tests.roles import make_user
 
     event = _event(season, "Open", active=True)
     rows = _rows()
     Team.objects.create(team_number=2, team_name="Team 02")
     rows.append(SchoolListRow(team_number=2, school_name="Other College", contact_email="c@example.edu"))
+    Team.objects.create(team_number=3, team_name="Team 03")
+    rows.append(SchoolListRow(team_number=3, school_name="Leaving College", contact_email="c@example.edu"))
     import_school_list(event, rows, "gold")
     QueuedTask.objects.update(status="completed")  # the first schools' resets
     Team.objects.update(discord_role_id=5, discord_category_id=6)
+    sessions = {}
+    for team in Team.objects.all():
+        account = Client()
+        account.force_login(make_user(f"team{team.team_number:02d}", [team.authentik_group]))
+        sessions[team.team_number] = account
 
     rows[1] = SchoolListRow(team_number=2, school_name="Third College", contact_email="c@example.edu")
+    rows.pop()
     import_school_list(event, rows, "gold")
 
     marked = Team.objects.filter(channels_need_clearing=True).values_list("team_number", flat=True)
     assert list(marked) == [2]
     queued = QueuedTask.objects.filter(status="pending").order_by("pk").values_list("task_type", "payload__team_number")
     assert list(queued) == [("clear_team_channels", 2), ("reset_nextcloud_team", 2)]
+    assert sessions[1].get(reverse("home")).url == reverse("ticket_list")
+    assert sessions[2].get(reverse("home")).status_code == 403
+    assert sessions[3].get(reverse("home")).status_code == 403
 
 
 def test_re_importing_the_list_drops_the_announcements_queued_for_a_team_given_another_school(season):

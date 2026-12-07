@@ -4,6 +4,7 @@ from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
+from registration.models import Event
 
 from core.admin import PortalModelAdmin, PortalTabularInline
 from team.models import Team
@@ -93,12 +94,19 @@ class _TicketAdminForm(forms.ModelForm[Ticket]):
         except Ticket.DoesNotExist:
             raise forms.ValidationError("This ticket was removed while you were editing it.") from None
         team = cleaned.get("team")
+        if not isinstance(team, Team):
+            return cleaned
+        if (
+            team.pk != self.instance.team_id
+            and Event.objects.filter(is_active=True).exclude(roster_state=Event.RosterState.SETUP).exists()
+        ):
+            self.add_error("team", "This ticket's team cannot be changed after the event roster is locked.")
+            return cleaned
         points = cleaned.get("points_charged")
         if (
             self.instance.is_approved
-            and isinstance(team, Team)
             and points
-            and (team.pk != self.instance.team_id or points != self.instance.points_charged)
+            and points != self.instance.points_charged
             and (problem := unassigned_charge_problem(team.pk, self.instance.ticket_number))
         ):
             raise forms.ValidationError(problem)

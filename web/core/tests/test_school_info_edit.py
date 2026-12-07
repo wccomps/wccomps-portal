@@ -307,10 +307,28 @@ def test_a_different_school_unlinks_the_members_and_clears_the_channels(client, 
     assert queued == ["clear_team_channels", "reset_nextcloud_team", "sync_member_roles"]
 
 
-def test_a_different_school_says_when_the_password_reset_failed(client, linked_team):
+@pytest.mark.django_db(transaction=True)
+def test_a_different_school_ends_the_portal_session_before_the_password_reset(client, linked_team, settings):
+    from django.db import connection
+
+    from core.tests.roles import make_user
     from core.views import RESET_TEAM_INSTEAD
 
-    with patch("core.views.reset_team_credentials", return_value=_reset(password=None, error="Authentik down")):
+    settings.TEAM_ACCOUNT_PATTERN = "team.{number}"
+    account = Client()
+    account.force_login(make_user("team.04", [linked_team.authentik_group]))
+    other = Client()
+    other.force_login(make_user("teamx04", [linked_team.authentik_group]))
+    assert account.get(reverse("home")).url == reverse("ticket_list")
+
+    def reset_fails(*args, **kwargs):
+        assert not connection.in_atomic_block
+        assert SchoolInfo.objects.get(team=linked_team).school_name == "Other College"
+        assert account.post(reverse("create_ticket")).status_code == 403
+        assert other.get(reverse("home")).url == reverse("ticket_list")
+        return _reset(password=None, error="Authentik down")
+
+    with patch("core.views.reset_team_credentials", side_effect=reset_fails):
         response = _edit(client, 4, "Other College", change="new_school")
 
     shown = [str(m) for m in get_messages(response.wsgi_request)]
@@ -318,6 +336,21 @@ def test_a_different_school_says_when_the_password_reset_failed(client, linked_t
         "Team 4 now holds Other College: 1 Discord member(s) unlinked, but the password reset failed: Authentik down. "
         + RESET_TEAM_INSTEAD
     ]
+
+
+@pytest.mark.parametrize("name", ["Example University", "Example State University"])
+def test_editing_contacts_or_renaming_keeps_the_team_session(client, linked_team, name):
+    from core.tests.roles import make_user
+
+    SchoolInfo.objects.filter(team=linked_team).update(contact_email="previous@example.edu")
+    account = Client()
+    account.force_login(make_user("team04", [linked_team.authentik_group]))
+
+    response = _edit(client, 4, name)
+
+    assert response.status_code == 302
+    assert SchoolInfo.objects.get(team=linked_team).contact_email == "coach@example.edu"
+    assert account.get(reverse("home")).url == reverse("ticket_list")
 
 
 def test_a_different_school_with_several_accounts_ends_their_portal_sessions(client, linked_team, settings):
@@ -475,24 +508,29 @@ def test_a_different_school_whose_sessions_stay_is_a_warning(client, linked_team
 def test_a_different_school_and_an_import_at_once_both_finish(client, event):
     """The edit takes the school list lock before the team row's, as the import does, so the two can't deadlock."""
     import threading
-    import time
 
     from django.db import connection
+    from registration import services
     from registration.services import SchoolListRow, import_school_list, set_team_school
-
-    import core.views
 
     team = Team.objects.create(team_number=4, team_name="Team 04")
     set_team_school(team, "Example University", contact_email="coach@example.edu")
-    real_unlink = core.views.unlink_teams
+    real_unlink = services.unlink_teams
+    real_lock = services.school_list_lock
     unlinked = threading.Event()
+    importing = threading.Event()
     errors: list[Exception] = []
 
     def unlink_then_wait(*args, **kwargs):
         count = real_unlink(*args, **kwargs)
         unlinked.set()
-        time.sleep(2)
+        assert importing.wait(10)
         return count
+
+    def take_school_list_lock():
+        if unlinked.is_set():
+            importing.set()
+        real_lock()
 
     def edit():
         try:
@@ -503,8 +541,8 @@ def test_a_different_school_and_an_import_at_once_both_finish(client, event):
             connection.close()
 
     def import_list():
-        unlinked.wait(10)
         try:
+            assert unlinked.wait(10)
             row = SchoolListRow(team_number=4, school_name="Third College", contact_email="c@example.edu")
             import_school_list(event, [row], "gold")
         except Exception as e:  # noqa: BLE001
@@ -513,7 +551,8 @@ def test_a_different_school_and_an_import_at_once_both_finish(client, event):
             connection.close()
 
     with (
-        patch("core.views.unlink_teams", unlink_then_wait),
+        patch("registration.services.unlink_teams", unlink_then_wait),
+        patch("registration.services.school_list_lock", take_school_list_lock),
         patch("core.views.reset_team_credentials", return_value=_reset()),
     ):
         threads = [threading.Thread(target=edit), threading.Thread(target=import_list)]
@@ -522,6 +561,7 @@ def test_a_different_school_and_an_import_at_once_both_finish(client, event):
         for thread in threads:
             thread.join(30)
 
+    assert not any(thread.is_alive() for thread in threads)
     assert errors == []
     assert SchoolInfo.objects.get(team=team).school_name == "Third College"
 

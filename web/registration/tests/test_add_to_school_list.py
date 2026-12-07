@@ -311,15 +311,22 @@ def test_clearing_the_school_list_is_refused_while_a_team_has_linked_members(eve
 
 @pytest.mark.parametrize("change", ["remove", "clear"])
 def test_a_member_unlinked_before_does_not_hold_back_removing_or_clearing_the_school(event, teams, change):
-    """An unlink keeps the link row, inactive: the team has no linked members left."""
+    """An inactive link does not hold back removal, and the outgoing school's local session ends."""
     from django.contrib.auth.models import User
+    from django.test import Client
+    from django.urls import reverse
 
+    from core.tests.roles import make_user
     from registration.services import clear_school_list, remove_team_school
     from team.models import DiscordLink
 
     set_team_school(teams[0], "School One", contact_email="a@example.com")
+    Team.objects.filter(pk=teams[0].pk).update(is_active=True)
     user = User.objects.create(username="member01")
     DiscordLink.objects.create(discord_id=11, discord_username="m", user=user, team=teams[0], is_active=False)
+    account = Client()
+    account.force_login(make_user("team01", [teams[0].authentik_group]))
+    assert account.get(reverse("home")).url == reverse("ticket_list")
 
     match change:
         case "remove":
@@ -329,3 +336,4 @@ def test_a_member_unlinked_before_does_not_hold_back_removing_or_clearing_the_sc
 
     assert not SchoolInfo.objects.exists()
     assert not event.team_assignments.exists()
+    assert account.get(reverse("home")).status_code == 403

@@ -292,7 +292,7 @@ def test_legacy_start_keeps_refusing_an_active_unassigned_slot_until_deactivatio
     for _ in range(2):
         result = run_competition_to_completion(True, "web:admin")
         assert result.outcome is RunOutcome.REFUSED
-        assert "Active team slots have no school: 04." in result.summary()
+        assert "Active team slots have no school: 04. Deactivate those slots" in result.summary()
     authentik.team_account.assert_not_called()
     authentik.set_application_enabled.assert_not_called()
 
@@ -310,6 +310,7 @@ def test_start_keeps_official_results_school_and_slot_bound(authentik, config, o
 
     school = open_event.team_assignments.get(team__team_number=1).school
     open_event.results.create(school=school, team_number=saved_team_number, total_score=5, scorecard={})
+    Ticket.objects.create(team=Team.objects.get(team_number=2), title="Prior support", ticket_number="T002-001")
 
     assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
     assert not open_event.team_assignments.filter(prestart_score_evidence=True).exists()
@@ -346,8 +347,11 @@ def test_start_marks_only_the_slot_with_earlier_play(authentik, config, open_eve
     assert list(open_event.team_assignments.filter(prestart_score_evidence=True)) == [assignment]
 
 
-@pytest.mark.parametrize("status", ["open", "claimed", "resolved", "cancelled"])
-def test_school_replacement_with_a_billable_ticket_only_blocks_that_slot(authentik, config, open_event, status):
+@pytest.mark.parametrize(
+    ("status", "approved"),
+    [("open", False), ("claimed", False), ("resolved", False), ("cancelled", False), ("cancelled", True)],
+)
+def test_existing_ticket_at_first_start_only_blocks_its_slot(authentik, config, open_event, status, approved):
     from registration.services import set_team_school
 
     first = open_event.team_assignments.get(team__team_number=1)
@@ -357,6 +361,7 @@ def test_school_replacement_with_a_billable_ticket_only_blocks_that_slot(authent
         title="School A support",
         ticket_number="T001-001",
         status=status,
+        is_approved=approved,
     )
     set_team_school(first.team, "Replacement School", contact_email="captain@example.test")
 
@@ -408,8 +413,13 @@ def test_approved_zero_ticket_charged_after_handover_cannot_enter_a_live_scoreca
     assert other.ranked
 
 
-@pytest.mark.parametrize("points", [0, 5])
-def test_withdrawn_ticket_blocks_start_only_if_already_scored(authentik, config, open_event, points):
+@pytest.mark.parametrize(
+    ("points", "approved", "saved_results"),
+    [(0, False, False), (0, True, False), (5, False, False), (5, True, False), (5, True, True)],
+)
+def test_withdrawn_ticket_blocks_start_only_if_already_scored(
+    authentik, config, open_event, points, approved, saved_results
+):
     from registration.services import remove_team_school
 
     team = Team.objects.get(team_number=1)
@@ -418,15 +428,18 @@ def test_withdrawn_ticket_blocks_start_only_if_already_scored(authentik, config,
         title="Support before withdrawal",
         ticket_number="T001-001",
         status=Ticket.STATUS_RESOLVED,
-        is_approved=bool(points),
+        is_approved=approved,
         points_charged=points,
     )
     remove_team_school(team)
     Team.objects.filter(pk=team.pk).set_active(False)
+    if saved_results:
+        school = open_event.team_assignments.get(team__team_number=2).school
+        open_event.results.create(school=school, team_number=2, total_score=5, scorecard={})
 
     result = run_competition_to_completion(True, "web:admin")
 
-    if points:
+    if approved and points:
         assert result.outcome is RunOutcome.REFUSED
         assert "Reconcile those slots before starting." in result.summary()
         authentik.team_account.assert_not_called()

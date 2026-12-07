@@ -8,7 +8,7 @@ from django.contrib.messages import get_messages
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
-from registration.models import Event
+from registration.models import Event, School
 from registration.services import set_team_school
 from registration.stage import scored_teams
 
@@ -138,6 +138,22 @@ def test_withdrawn_ticket_charges_are_refused_without_blocking_assigned_approval
     assert list(scored_teams()) == [assigned]
 
 
+def _ticket_admin_edit_data(client: Client, url: str, ticket: Ticket) -> dict[str, int | str]:
+    page = client.get(url)
+    data = {
+        "team": ticket.team_id,
+        "status": ticket.status,
+        "title": ticket.title,
+        "points_charged": ticket.points_charged,
+        "_save": "1",
+    }
+    for inline in page.context["inline_admin_formsets"]:
+        formset = inline.formset
+        data[f"{formset.prefix}-TOTAL_FORMS"] = formset.total_form_count()
+        data[f"{formset.prefix}-INITIAL_FORMS"] = formset.initial_form_count()
+    return data
+
+
 def test_django_admin_cannot_add_an_unassigned_charge_but_can_edit_ticket_text(
     current_event, setup_resolved_tickets, admin_user
 ):
@@ -148,18 +164,7 @@ def test_django_admin_cannot_add_an_unassigned_charge_but_can_edit_ticket_text(
     client = Client()
     client.force_login(admin_user)
     url = reverse("admin:ticketing_ticket_change", args=[ticket.pk])
-    page = client.get(url)
-    data = {
-        "team": withdrawn.pk,
-        "status": ticket.status,
-        "title": "Updated wording",
-        "points_charged": 5,
-        "_save": "1",
-    }
-    for inline in page.context["inline_admin_formsets"]:
-        formset = inline.formset
-        data[f"{formset.prefix}-TOTAL_FORMS"] = formset.total_form_count()
-        data[f"{formset.prefix}-INITIAL_FORMS"] = formset.initial_form_count()
+    data = {**_ticket_admin_edit_data(client, url, ticket), "title": "Updated wording", "points_charged": 5}
 
     response = client.post(url, data)
     assert "no school in the locked event roster" in response.context["adminform"].form.non_field_errors()[0]
@@ -170,6 +175,72 @@ def test_django_admin_cannot_add_an_unassigned_charge_but_can_edit_ticket_text(
     assert response.status_code == 302
     ticket.refresh_from_db()
     assert ticket.is_approved and ticket.points_charged == 0 and ticket.title == "Updated wording"
+
+
+@pytest.mark.parametrize(
+    ("roster_state", "assigned_slots", "can_move"),
+    [
+        (Event.RosterState.SETUP, [1, 2], True),
+        (Event.RosterState.FROZEN, [1, 2], False),
+        (Event.RosterState.FROZEN, [2], False),
+        (Event.RosterState.LEGACY, [1], False),
+    ],
+)
+def test_django_admin_can_only_move_existing_tickets_before_roster_lock(
+    current_event, setup_teams, admin_user, client, roster_state, assigned_slots, can_move
+):
+    source, target = setup_teams
+    for team in setup_teams:
+        if team.team_number in assigned_slots:
+            current_event.team_assignments.create(team=team, school=School.for_name(f"School {team.team_number}"))
+    Event.objects.filter(pk=current_event.pk).update(roster_state=roster_state)
+    ticket = Ticket.objects.create(
+        team=source, ticket_number="T001-004", title="Earlier support", status=Ticket.STATUS_CANCELLED, is_approved=True
+    )
+    client.force_login(admin_user)
+    url = reverse("admin:ticketing_ticket_change", args=[ticket.pk])
+    data = _ticket_admin_edit_data(client, url, ticket)
+
+    response = client.post(url, {**data, "team": target.pk})
+
+    ticket.refresh_from_db()
+    if can_move:
+        assert response.status_code == 302
+        assert ticket.team_id == target.pk
+    else:
+        assert "team cannot be changed" in response.context["adminform"].form.errors["team"][0]
+        assert ticket.team_id == source.pk
+
+
+@pytest.mark.django_db(transaction=True)
+def test_django_admin_cannot_move_a_ticket_during_roster_freeze(current_event, setup_teams, admin_user, client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from django.db import connection, transaction
+    from registration.locks import SCHOOL_LIST_BUSY, school_list_lock
+
+    source, target = setup_teams
+    ticket = Ticket.objects.create(team=source, ticket_number="T001-004", title="Earlier support")
+    client.force_login(admin_user)
+    url = reverse("admin:ticketing_ticket_change", args=[ticket.pk])
+    data = {**_ticket_admin_edit_data(client, url, ticket), "team": target.pk}
+
+    def post_during_freeze() -> str:
+        try:
+            response = client.post(url, data)
+            return response.context["adminform"].form.non_field_errors()[0]
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(1) as pool, transaction.atomic():
+        school_list_lock()
+        Event.objects.filter(pk=current_event.pk).update(roster_state=Event.RosterState.FROZEN)
+        assert pool.submit(post_during_freeze).result(timeout=3) == SCHOOL_LIST_BUSY
+
+    response = client.post(url, data)
+    assert "team cannot be changed" in response.context["adminform"].form.errors["team"][0]
+    ticket.refresh_from_db()
+    assert ticket.team_id == source.pk
 
 
 @pytest.fixture
