@@ -308,13 +308,15 @@ def test_a_different_school_unlinks_the_members_and_clears_the_channels(client, 
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_different_school_ends_the_portal_session_before_the_password_reset(client, linked_team, settings):
+@pytest.mark.parametrize("folder", [False, True])
+def test_a_different_school_ends_the_portal_session_before_the_password_reset(client, linked_team, settings, folder):
     from django.db import connection
 
     from core.tests.roles import make_user
     from core.views import RESET_TEAM_INSTEAD
 
     settings.TEAM_ACCOUNT_PATTERN = "team.{number}"
+    settings.TEAM_ACCOUNT_PATH = "teams" if folder else ""
     account = Client()
     account.force_login(make_user("team.04", [linked_team.authentik_group]))
     other = Client()
@@ -327,7 +329,10 @@ def test_a_different_school_ends_the_portal_session_before_the_password_reset(cl
         response = account.post(reverse("create_ticket"))
         assert response.status_code == 302
         assert not response.wsgi_request.user.is_authenticated
-        assert other.get(reverse("home")).url == reverse("ticket_list")
+        other_home = other.get(reverse("home"))
+        assert other_home.wsgi_request.user.is_authenticated is not folder
+        if not folder:
+            assert other_home.url == reverse("ticket_list")
         return _reset(password=None, error="Authentik down")
 
     with patch("core.views.reset_team_credentials", side_effect=reset_fails):

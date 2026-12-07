@@ -339,3 +339,8 @@ def test_a_member_unlinked_before_does_not_hold_back_removing_or_clearing_the_sc
     response = account.get(reverse("home"))
     assert response.status_code == 302
     assert not response.wsgi_request.user.is_authenticated
+
+    # An external sign-in while the slot is vacant must not authorize a session for the next school.
+    account.force_login(User.objects.get(username="team01"))
+    add_to_school_list(event, [_row(1, "New School")], "gold")
+    assert not account.get(reverse("home")).wsgi_request.user.is_authenticated

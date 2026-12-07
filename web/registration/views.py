@@ -48,6 +48,7 @@ from .services import (
     delete_season,
     event_delete_problem,
     free_teams,
+    lock_team_accounts,
     remove_team_school,
     roster_edit_problem,
     school_clashes,
@@ -576,6 +577,7 @@ def assign_teams(request: HttpRequest, event_id: int) -> HttpResponse:
             return redirect("registration_event_detail", event_id=event_id)
 
         random.shuffle(available_teams)
+        lock_team_accounts(available_teams[: len(registrations_to_assign)])
 
         assigned = 0
         for team, (registration, contact_email) in zip(available_teams, registrations_to_assign, strict=False):
