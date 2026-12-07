@@ -336,4 +336,6 @@ def test_a_member_unlinked_before_does_not_hold_back_removing_or_clearing_the_sc
 
     assert not SchoolInfo.objects.exists()
     assert not event.team_assignments.exists()
-    assert account.get(reverse("home")).status_code == 403
+    response = account.get(reverse("home"))
+    assert response.status_code == 302
+    assert not response.wsgi_request.user.is_authenticated

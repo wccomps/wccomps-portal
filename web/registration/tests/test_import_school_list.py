@@ -181,8 +181,10 @@ def test_re_importing_the_list_keeps_a_teams_channels_and_files_while_its_school
     queued = QueuedTask.objects.filter(status="pending").order_by("pk").values_list("task_type", "payload__team_number")
     assert list(queued) == [("clear_team_channels", 2), ("reset_nextcloud_team", 2)]
     assert sessions[1].get(reverse("home")).url == reverse("ticket_list")
-    assert sessions[2].get(reverse("home")).status_code == 403
-    assert sessions[3].get(reverse("home")).status_code == 403
+    for slot in (2, 3):
+        response = sessions[slot].get(reverse("home"))
+        assert response.status_code == 302
+        assert not response.wsgi_request.user.is_authenticated
 
 
 def test_re_importing_the_list_drops_the_announcements_queued_for_a_team_given_another_school(season):

@@ -324,7 +324,9 @@ def test_a_different_school_ends_the_portal_session_before_the_password_reset(cl
     def reset_fails(*args, **kwargs):
         assert not connection.in_atomic_block
         assert SchoolInfo.objects.get(team=linked_team).school_name == "Other College"
-        assert account.post(reverse("create_ticket")).status_code == 403
+        response = account.post(reverse("create_ticket"))
+        assert response.status_code == 302
+        assert not response.wsgi_request.user.is_authenticated
         assert other.get(reverse("home")).url == reverse("ticket_list")
         return _reset(password=None, error="Authentik down")
 
