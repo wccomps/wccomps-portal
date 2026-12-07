@@ -21,7 +21,8 @@ from django.contrib.auth.models import User
 from django.test import Client, TestCase
 from django.urls import reverse
 from orange_team.models import OrangeCheck
-from registration.models import School
+from pytest_django.asserts import assertContains
+from registration.models import EventTeamAssignment, School
 
 from core.models import UserGroups
 from scoring.calculator import (
@@ -341,9 +342,28 @@ class TestLeaderboardAccess:
         content = response.content.decode()
         assert "toggle-names-btn" in content
         assert "Show School Names" in content
-        assert "Show Player Names" in content
+        assert "Hide School Names" in content
         assert "Test University" in content
         assert "Team 1" in content
+
+    def test_school_column_uses_open_event_assignment_not_reused_slot_metadata(self, admin_user, current_event) -> None:
+        assigned = Team.objects.create(team_number=1, team_name="Team 1")
+        unassigned = Team.objects.create(team_number=2, team_name="Team 2")
+        for team in (assigned, unassigned):
+            SchoolInfo.objects.create(
+                team=team, school=School.for_name(f"Previous School {team.team_number}"), contact_email=""
+            )
+            ServiceScore.objects.create(team=team, service_points=100)
+        EventTeamAssignment.objects.create(event=current_event, team=assigned, school=School.for_name("Current School"))
+        client = Client()
+        client.force_login(admin_user)
+
+        response = client.get(reverse("leaderboard_page") + "?schools=1")
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert "Current School" in content
+        assert "Previous School" not in content
+        assert reverse("leaderboard_scorecard", args=[unassigned.team_number]) in content
 
     def test_discord_admin_schools_query_param(self, create_user_with_groups) -> None:
         """Discord admin with ?schools=1 loads with show_schools active."""
@@ -375,8 +395,8 @@ class TestLeaderboardAccess:
         assert "Show School Names" not in content
         assert "Test University" not in content
 
-    def test_leaderboard_orange_points_plain_white(self, create_user_with_groups) -> None:
-        """Orange team points should render as plain text, not green with +."""
+    def test_leaderboard_keeps_unsigned_orange_points(self, create_user_with_groups) -> None:
+        """The heat cell does not change the point value or add a sign."""
         from scoring.models import OrangeTeamScore, ScoringTemplate
 
         OrangeCheck.objects.create(title="Orange", max_points=20)
@@ -391,8 +411,7 @@ class TestLeaderboardAccess:
         response = client.get(reverse("leaderboard_page"))
         assert response.status_code == 200
         content = response.content.decode()
-        # Should render 25 as plain text in the table cell, not wrapped in score-positive or signed +
-        assert '<td class="text-right">25</td>' in content
+        assertContains(response, '<td class="text-right" data-palette="orange" data-heat="2">25</td>', html=True)
         assert "+25" not in content
 
     def test_leaderboard_buttons_primary_styling(self, create_user_with_groups) -> None:

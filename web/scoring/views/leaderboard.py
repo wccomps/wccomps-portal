@@ -1,12 +1,36 @@
+from decimal import Decimal
+
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import render
+from registration.models import Event
 
 from core.admin_views.places import SetupSection, setup_url
 from core.auth_utils import has_permission, require_permission
 
-from ..calculator import compute_standings, get_leaderboard, get_standing
+from ..calculator import Standing, compute_standings, get_leaderboard, get_standing
 from ..scorecard import build_scorecard_context
 from .export import render_scorecard_pdf
+
+
+def _heat_levels(values: list[Decimal], *, diverging: bool = False) -> list[int]:
+    low, high = min(values), max(values)
+    if diverging:
+        # Zero is neutral, including when every team has the same penalty.
+        extent = max(abs(low), abs(high))
+        return [round(2 + 2 * value / extent) if extent else 2 for value in values]
+    if low == high:
+        return [2] * len(values)
+    return [round(4 * (value - low) / (high - low)) for value in values]
+
+
+def _school_names(scores: list[Standing]) -> dict[int, str]:
+    if event := Event.objects.open():
+        return dict(
+            event.team_assignments.filter(team_id__in=[score.team.pk for score in scores]).values_list(
+                "team_id", "school__name"
+            )
+        )
+    return {score.team.pk: score.school_name for score in scores}
 
 
 @require_permission(
@@ -24,11 +48,29 @@ def leaderboard(request: HttpRequest) -> HttpResponse:
         request.GET.get("schools", "").lower() in ("1", "true", "yes")
         or request.GET.get("names", "").lower() in ("school", "schools")
     )
+    scores = get_leaderboard()
+    schools = _school_names(scores) if is_admin and scores else {}
+    heat = (
+        {
+            field: _heat_levels([getattr(score, field) for score in scores], diverging=field == "red_deductions")
+            for field in ("service_points", "inject_points", "orange_points", "red_deductions", "total_score")
+        }
+        if scores
+        else {}
+    )
+    rows = [
+        {
+            "score": score,
+            "school": schools.get(score.team.pk),
+            "heat": {field: levels[i] for field, levels in heat.items()},
+        }
+        for i, score in enumerate(scores)
+    ]
     return render(
         request,
         "scoring/leaderboard.html",
         {
-            "scores": get_leaderboard(),
+            "rows": rows,
             "show_schools": show_schools,
             "is_admin": is_admin,
             "scoring_engine_url": setup_url(SetupSection.SCORING_ENGINE),

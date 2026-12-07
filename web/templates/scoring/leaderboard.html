@@ -9,7 +9,7 @@
         function registerLeaderboardNames() {
             Alpine.data('leaderboardNames', () => ({
                 showSchools: {% if show_schools %}true{% else %}false{% endif %},
-                get namesClass() { return this.showSchools ? 'show-schools' : ''; },
+                get namesClass() { return { 'show-schools': this.showSchools }; },
                 toggle() { this.showSchools = !this.showSchools; },
             }));
         }
@@ -25,23 +25,26 @@
          {% if is_admin %}x-data="leaderboardNames" :class="namesClass"{% endif %}>
         <c-page_header title="Leaderboard" />
         <c-module>
-            {% if scores %}
-                <c-table id="result_list" aria_label="Score leaderboard">
+            {% if rows %}
+                <c-table id="result_list"
+                         data-standings
+                         role="region"
+                         aria-label="Score leaderboard"
+                         tabindex="0">
                     <c-slot name="headers">
                         <tr>
-                            <c-table_header sortable="false">
+                            <c-table_header sortable="false" class="text-right">
                                 Rank
                             </c-table_header>
                             <c-table_header sortable="false">
-                                {% if is_admin %}
-                                    <span class="team-name">Team</span>
-                                    <span class="school-name">School</span>
-                                {% else %}
-                                    Team
-                                {% endif %}
+                                Team
                             </c-table_header>
+                            {% if is_admin %}
+                                <c-table_header sortable="false" data-school>School</c-table_header>
+                            {% endif %}
                             <c-table_header sortable="false"
                                             class="text-right"
+                                            data-divider
                                             tooltip="Points from service uptime monitoring">
                                 Services
                             </c-table_header>
@@ -56,11 +59,13 @@
                                 Orange Checks
                             </c-table_header>
                             <c-table_header sortable="false"
+                                            data-divider
                                             class="text-right"
                                             tooltip="Deductions from red team findings">
                                 Red
                             </c-table_header>
                             <c-table_header sortable="false"
+                                            data-divider
                                             class="text-right"
                                             tooltip="Points recovered by filing incident reports">
                                 Recovery
@@ -75,52 +80,59 @@
                                             tooltip="Ticket and manual point adjustments">
                                 Adjustments
                             </c-table_header>
-                            <c-table_header sortable="false" class="text-right">
+                            <c-table_header sortable="false" class="text-right" data-divider>
                                 Total
                             </c-table_header>
                         </tr>
                     </c-slot>
-                    {% for score in scores %}
+                    {% for row in rows %}
+                        {% with score=row.score heat=row.heat %}
                         <tr>
-                            <td>
+                            <td class="text-right">
                                 <strong>{{ score.rank }}</strong>
                             </td>
                             <td>
                                 <a href="{% url 'leaderboard_scorecard' score.team.team_number %}"
                                    title="View scorecard">
-                                    {% if is_admin %}
-                                        <span class="team-name">Team {{ score.team.team_number }}</span>
-                                        <span class="school-name">
-                                            {% if score.school_name %}
-                                                {{ score.school_name }}
-                                            {% else %}
-                                                Team {{ score.team.team_number }}
-                                            {% endif %}
-                                        </span>
-                                    {% else %}
-                                        Team {{ score.team.team_number }}
-                                    {% endif %}
+                                    Team {{ score.team.team_number }}
                                 </a>
                             </td>
-                            <td class="text-right">{{ score.service_points|floatformat:0 }}</td>
-                            <td class="text-right">{{ score.inject_points|floatformat:0 }}</td>
-                            <td class="text-right">{{ score.orange_points|floatformat:0 }}</td>
-                            <td class="text-right">
-                                <c-score_value :value="score.red_deductions" />
+                            {% if is_admin %}
+                                <td data-school>
+                                    {% if row.school %}
+                                        <a href="{% url 'leaderboard_scorecard' score.team.team_number %}"
+                                           title="View scorecard">{{ row.school }}</a>
+                                    {% else %}
+                                        —
+                                    {% endif %}
+                                </td>
+                            {% endif %}
+                            <td class="text-right" data-palette="services" data-heat="{{ heat.service_points }}" data-divider>
+                                {{ score.service_points|floatformat:0 }}
                             </td>
-                            <td class="text-right">
+                            <td class="text-right" data-palette="injects" data-heat="{{ heat.inject_points }}">
+                                {{ score.inject_points|floatformat:0 }}
+                            </td>
+                            <td class="text-right" data-palette="orange" data-heat="{{ heat.orange_points }}">
+                                {{ score.orange_points|floatformat:0 }}
+                            </td>
+                            <td class="text-right" data-palette="red" data-heat="{{ heat.red_deductions }}" data-divider>
+                                {{ score.red_deductions|floatformat:0 }}
+                            </td>
+                            <td class="text-right" data-indicator data-divider>
                                 <c-score_value :value="score.incident_recovery_points" format="signed" />
                             </td>
-                            <td class="text-right">
-                                <c-score_value :value="score.sla_penalties" />
+                            <td class="text-right" data-indicator>
+                                <c-score_value :value="score.sla_penalties" format="signed" />
                             </td>
-                            <td class="text-right">
-                                <c-score_value :value="score.point_adjustments" />
+                            <td class="text-right" data-indicator>
+                                <c-score_value :value="score.point_adjustments" format="signed" />
                             </td>
-                            <td class="text-right">
+                            <td class="text-right" data-palette="total" data-heat="{{ heat.total_score }}" data-divider>
                                 <strong>{{ score.total_score|floatformat:0 }}</strong>
                             </td>
                         </tr>
+                        {% endwith %}
                     {% endfor %}
                 </c-table>
             {% else %}
@@ -160,10 +172,10 @@
                               variant="default"
                               id="toggle-names-btn"
                               class="no-print"
-                              aria-label="Toggle player and school names"
+                              aria-label="Toggle school names"
                               @click="toggle">
                         <span class="team-name">Show School Names</span>
-                        <span class="school-name">Show Player Names</span>
+                        <span class="school-name">Hide School Names</span>
                     </c-button>
                 {% endif %}
             </c-button_row>
