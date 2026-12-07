@@ -1,450 +1,200 @@
-"""Tests for email scorecard views."""
+"""Gold scorecard delivery views enqueue work and expose event-scoped history without sending mail."""
 
-import json
+from datetime import date
 from decimal import Decimal
-from unittest.mock import MagicMock, patch
 
 import pytest
-from django.contrib.auth.models import User
-from django.test import Client
 from django.urls import reverse
-from orange_team.models import OrangeCheck
-from registration.models import School
+from django.utils import timezone
+from registration.models import Event, EventTeamAssignment, School, Season
+from registration.stage import ScorecardsEmailed
 
-from core.models import AuditLog, UserGroups
-from scoring.models import ScoringTemplate, ServiceScore
+from core.tests.roles import role_user
+from scoring.models import ScorecardAttempt, ScorecardDispatch, ScoringTemplate, ServiceScore
+from scoring.views.export import _deny_external_urls
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture
-def gold_user():
-    user = User.objects.create_user(username="gold", password="testpass123")
-    UserGroups.objects.create(user=user, authentik_id="gold-uid", groups=["WCComps_GoldTeam"])
-    return user
+def roster(client):
+    client.force_login(role_user("gold_team"))
+    season = Season.objects.create(name="Example season", year=2026, is_active=True)
+    event = Event.objects.create(
+        season=season, name="Invitational", event_type="invitational", date=date(2026, 1, 10), is_active=True
+    )
+    ScoringTemplate.objects.create(service_max=Decimal("1000"))
+    infos = []
+    for number, name, emails in (
+        (1, "School One", ("coach@example.edu", "alternate@example.edu")),
+        (2, "School Two", ("coach@example.org", "")),
+        (3, "School Three", ("", "")),
+    ):
+        team = Team.objects.create(team_number=number, team_name=f"Team {number:02d}", is_active=True)
+        school = School.for_name(name)
+        EventTeamAssignment.objects.create(event=event, team=team, school=school)
+        infos.append(
+            SchoolInfo.objects.create(team=team, school=school, contact_email=emails[0], secondary_email=emails[1])
+        )
+        ServiceScore.objects.create(team=team, service_points=Decimal(500 - number * 10))
+    return event, infos
 
 
-@pytest.fixture
-def red_user():
-    user = User.objects.create_user(username="red", password="testpass123")
-    UserGroups.objects.create(user=user, authentik_id="red-uid", groups=["WCComps_RedTeam"])
-    return user
+def _team_url(event, info, name="event_team_scorecard_delivery"):
+    return reverse(f"scoring:{name}", args=[event.pk, info.team.team_number, info.school_id])
 
 
-@pytest.fixture
-def teams():
-    return [
-        Team.objects.create(team_number=1, team_name="Team 01", is_active=True),
-        Team.objects.create(team_number=2, team_name="Team 02", is_active=True),
-    ]
-
-
-@pytest.fixture
-def school_infos(teams):
-    return [
-        SchoolInfo.objects.create(
-            team=teams[0],
-            school=School.for_name("Alpha High"),
-            contact_email="alpha@example.edu",
-            secondary_email="alpha2@example.edu",
-        ),
-        SchoolInfo.objects.create(
-            team=teams[1],
-            school=School.for_name("Beta Academy"),
-            contact_email="beta@example.edu",
-        ),
-    ]
-
-
-@pytest.fixture
-def scoring_template():
-    OrangeCheck.objects.create(title="Orange", max_points=100)
-    return ScoringTemplate.objects.create(
-        service_weight=Decimal("40"),
-        inject_weight=Decimal("40"),
-        orange_weight=Decimal("20"),
-        service_max=Decimal("1000"),
-        inject_max=Decimal("500"),
+def _address_post(client, event, info, data):
+    return client.post(
+        reverse("scoring:scorecard_delivery_action", args=[info.team.team_number]),
+        {"event_id": event.pk, "school_id": info.school_id, "confirm": "1", **data},
     )
 
 
-@pytest.fixture
-def final_scores(teams, scoring_template):
-    """Service points give both teams scoring activity: team 1 ranks first, team 2 second."""
-    return [
-        ServiceScore.objects.create(team=teams[0], service_points=Decimal("500")),
-        ServiceScore.objects.create(team=teams[1], service_points=Decimal("400")),
-    ]
-
-
-class TestEmailScorecardsPermissions:
-    """Test that only gold team can access email scorecard views."""
-
-    def test_non_gold_user_cannot_access_bulk_email(self, red_user, final_scores):
-        client = Client()
-        client.force_login(red_user)
-        response = client.get(reverse("scoring:email_scorecards"))
-        assert response.status_code == 403
-
-    def test_non_gold_user_cannot_access_single_email(self, red_user, final_scores):
-        client = Client()
-        client.force_login(red_user)
-        response = client.get(reverse("scoring:email_scorecard", args=[1]))
-        assert response.status_code == 403
-
-    def test_gold_user_can_access_bulk_email(self, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.get(reverse("scoring:email_scorecards"))
-        assert response.status_code == 200
-
-    def test_gold_user_can_access_single_email(self, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.get(reverse("scoring:email_scorecard", args=[1]))
-        assert response.status_code == 200
-
-
-class TestBulkEmailScorecardsGET:
-    """Test the bulk email confirmation page."""
-
-    def test_shows_teams_with_emails(self, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.get(reverse("scoring:email_scorecards"))
-        content = response.content.decode()
-        assert "alpha@example.edu" in content
-        assert "beta@example.edu" in content
-
-    def test_shows_teams_without_school_info(self, gold_user, teams, final_scores):
-        """Teams without SchoolInfo should show 'No email'."""
-        client = Client()
-        client.force_login(gold_user)
-        response = client.get(reverse("scoring:email_scorecards"))
-        content = response.content.decode()
-        assert "No email" in content
-
-    def test_shows_advisory_message_field(self, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.get(reverse("scoring:email_scorecards"))
-        content = response.content.decode()
-        assert 'name="custom_message"' in content
-        assert "Advisory Message" in content
-        assert "Be careful when hardening your systems" not in content
-
-    def test_redirects_when_no_scores(self, gold_user, teams):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.get(reverse("scoring:email_scorecards"))
-        assert response.status_code == 302
-
-
-@pytest.mark.django_db
-class TestStreamEmailScorecards:
-    """Test the streaming bulk email endpoint."""
-
-    def _parse_ndjson(self, response):
-        """Parse NDJSON streaming response into list of dicts."""
-        content = b"".join(response.streaming_content).decode()
-        return [json.loads(line) for line in content.strip().split("\n") if line.strip()]
-
-    @patch("scoring.views.export._send_scorecard_email", return_value=True)
-    def test_get_sends_nothing(self, mock_send, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.get(reverse("scoring:stream_email_scorecards"))
-        assert response.status_code == 405
-        mock_send.assert_not_called()
-
-    @patch("scoring.views.export._send_scorecard_email", return_value=True)
-    def test_streams_progress_for_each_team(self, mock_send, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.post(reverse("scoring:stream_email_scorecards"))
-        assert response["Content-Type"] == "application/x-ndjson"
-
-        messages = self._parse_ndjson(response)
-        # 2 progress messages + 1 done message
-        assert len(messages) == 3
-        assert messages[0]["current"] == 1
-        assert messages[1]["current"] == 2
-        assert messages[2]["done"] is True
-        assert messages[2]["success"] is True
-        assert mock_send.call_count == 2
-
-    @patch("scoring.views.export._send_scorecard_email", return_value=True)
-    def test_streams_progress_with_custom_message(self, mock_send, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.post(
-            reverse("scoring:stream_email_scorecards"),
-            {"custom_message": "Custom blast message"},
-        )
-        assert response["Content-Type"] == "application/x-ndjson"
-        messages = self._parse_ndjson(response)
-        assert len(messages) == 3
-        assert mock_send.call_count == 2
-        for call in mock_send.call_args_list:
-            email_ctx = call[0][1]
-            assert email_ctx["custom_message"] == "Custom blast message"
-
-    @patch("scoring.views.export._send_scorecard_email", return_value=True)
-    def test_skips_teams_without_school_info(self, mock_send, gold_user, teams, final_scores):
-        """Teams without SchoolInfo should be skipped."""
-        client = Client()
-        client.force_login(gold_user)
-        response = client.post(reverse("scoring:stream_email_scorecards"))
-
-        messages = self._parse_ndjson(response)
-        assert len(messages) == 1
-        assert messages[0]["done"] is True
-        assert messages[0]["success"] is True
-        assert mock_send.call_count == 0
-
-    @patch("scoring.views.export._send_scorecard_email", return_value=False)
-    def test_reports_failures_in_stream(self, mock_send, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.post(reverse("scoring:stream_email_scorecards"))
-
-        messages = self._parse_ndjson(response)
-        progress_msgs = [m for m in messages if not m.get("done")]
-        done_msg = [m for m in messages if m.get("done")][0]
-
-        assert all(not m["ok"] for m in progress_msgs)
-        assert done_msg["success"] is False
-        assert "failed" in done_msg["message"].lower()
-
-    @patch("scoring.views.export._send_scorecard_email", return_value=True)
-    def test_a_send_records_the_scorecards_it_sent(self, mock_send, gold_user, final_scores, school_infos):
-        """Close Out Event warns when the scorecards weren't emailed, or changed after the last send."""
-        from datetime import date
-
-        from registration.close_out_checks import scorecards_fingerprint
-        from registration.models import Event, Season
-
-        season = Season.objects.create(name="2026", year=2026, is_active=True)
-        event = Event.objects.create(
-            season=season, name="Inv", event_type="invitational", date=date(2026, 10, 3), is_active=True
-        )
-        for info in school_infos:
-            event.team_assignments.create(team=info.team, school=info.school)
-        client = Client()
-        client.force_login(gold_user)
-
-        emailed = scorecards_fingerprint(event)
-
-        def a_grade_lands_while_sending(*args):
-            ServiceScore.objects.filter(team__team_number=2).update(service_points=Decimal("450"))
-            return True
-
-        mock_send.side_effect = a_grade_lands_while_sending
-        self._parse_ndjson(client.post(reverse("scoring:stream_email_scorecards")))
-
-        log = AuditLog.objects.get(action="scorecards_emailed")
-        assert log.admin_user == "gold"
-        assert log.target_id == event.pk
-        # The hash is of the scorecards the emails carried, not of the scores after them
-        assert log.details == {"event": event.pk, "teams": 2, "failed": 0, "scorecards_hash": emailed}
-        assert emailed != scorecards_fingerprint(event)
-
-    @patch("scoring.views.export._send_scorecard_email", return_value=False)
-    def test_a_send_that_reached_nobody_records_nothing(self, mock_send, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-
-        self._parse_ndjson(client.post(reverse("scoring:stream_email_scorecards")))
-
-        assert not AuditLog.objects.filter(action="scorecards_emailed").exists()
-
-    def test_non_gold_user_cannot_stream(self, red_user, final_scores):
-        client = Client()
-        client.force_login(red_user)
-        response = client.post(reverse("scoring:stream_email_scorecards"))
-        assert response.status_code == 403
-
-
-class TestSendScorecardEmail:
-    """Test the _send_scorecard_email helper directly."""
-
-    @patch("django.core.mail.EmailMultiAlternatives")
-    def test_sends_email_with_correct_recipients(self, mock_email_cls):
-        from scoring.views.export import _send_scorecard_email
-
-        mock_email = MagicMock()
-        mock_email_cls.return_value = mock_email
-
-        ctx = {"school_name": "Test School"}
-        result = _send_scorecard_email(["a@test.com", "b@test.com"], ctx, 1, b"pdf-bytes")
-
-        assert result is True
-        mock_email_cls.assert_called_once()
-        assert mock_email_cls.call_args[1]["to"] == ["a@test.com", "b@test.com"]
-        mock_email.attach_alternative.assert_called_once()
-        mock_email.attach.assert_called_once_with("team-01-scorecard.pdf", b"pdf-bytes", "application/pdf")
-        mock_email.send.assert_called_once_with(fail_silently=False)
-
-    @patch("django.core.mail.EmailMultiAlternatives")
-    def test_sends_email_with_custom_message(self, mock_email_cls):
-        from scoring.views.export import _send_scorecard_email
-
-        mock_email = MagicMock()
-        mock_email_cls.return_value = mock_email
-
-        ctx = {"school_name": "Test School", "custom_message": "Hardening warning message"}
-        result = _send_scorecard_email(["a@test.com"], ctx, 1, b"pdf-bytes")
-
-        assert result is True
-        body = mock_email_cls.call_args[1]["body"]
-        assert "Hardening warning message" in body
-        html_content = mock_email.attach_alternative.call_args[0][0]
-        assert "Hardening warning message" in html_content
-        assert 'class="advisory"' in html_content
-
-    @pytest.mark.parametrize(("org", "expected"), [(None, "WCComps"), ("Example", "Example")])
-    @patch("django.core.mail.EmailMultiAlternatives")
-    def test_subject_and_footer_name_the_organization(self, mock_email_cls, settings, org, expected):
-        from scoring.views.export import _send_scorecard_email
-
-        if org:
-            settings.ORG_SHORT_NAME = org
-        _send_scorecard_email(["a@test.com"], {"school_name": "Test School"}, 1, b"pdf-bytes")
-
-        assert mock_email_cls.call_args[1]["subject"] == f"{expected} Score Card - Test School"
-        assert f"{expected} Competition" in mock_email_cls.call_args[1]["body"]
-        assert f"<p>{expected} Competition</p>" in mock_email_cls.return_value.attach_alternative.call_args[0][0]
-
-    @patch("django.core.mail.EmailMultiAlternatives")
-    def test_returns_false_on_send_failure(self, mock_email_cls):
-        from scoring.views.export import _send_scorecard_email
-
-        mock_email = MagicMock()
-        mock_email.send.side_effect = Exception("SMTP error")
-        mock_email_cls.return_value = mock_email
-
-        ctx = {"school_name": "Test School"}
-        result = _send_scorecard_email(["a@test.com"], ctx, 1, b"pdf-bytes")
-
-        assert result is False
-
-    @patch("django.core.mail.EmailMultiAlternatives")
-    def test_renders_signed_deductions_and_point_adjustments(self, mock_email_cls, teams, red_user, final_scores):
-        from scoring.calculator import compute_standings
-        from scoring.models import AttackType, RedTeamScore
-        from scoring.views.export import _build_email_context, _deny_external_urls, _send_scorecard_email
-        from ticketing.models import Ticket
-
-        ServiceScore.objects.filter(team=teams[0]).update(sla_violations=Decimal("-10.00"))
-        finding = RedTeamScore.objects.create(
-            attack_type=AttackType.objects.get_or_create(name="Default Credentials")[0],
-            source_ip="10.0.0.5",
-            points_per_team=Decimal("50.00"),
-            submitted_by=red_user,
-            is_approved=True,
-        )
-        finding.affected_teams.add(teams[0])
-        Ticket.objects.create(
-            ticket_number="T001-001",
-            team=teams[0],
-            title="Reset",
-            status="resolved",
-            points_charged=25,
-            is_approved=True,
-        )
-        standings = compute_standings()
-        score = next(s for s in standings if s.team == teams[0])
-        ctx = _build_email_context(score, len(standings))
-
-        mock_email = MagicMock()
-        mock_email_cls.return_value = mock_email
-        assert _send_scorecard_email(["a@test.com"], ctx, 1, b"pdf-bytes") is True
-
-        body = mock_email_cls.call_args[1]["body"]
-        html_content = mock_email.attach_alternative.call_args[0][0]
-        assert "- Point Adjustments: -25" in body
-        assert "--50" not in html_content
-        assert "--10" not in html_content
-        assert '<td class="negative">-50.00</td>' in html_content
-        assert '<td class="negative">-10.00</td>' in html_content
-        assert '<td class="negative">-25</td>' in html_content
-
-        with pytest.raises(ValueError, match="External URL fetching is disabled"):
-            _deny_external_urls("file:///etc/passwd")
-
-
-class TestSingleEmailScorecardGET:
-    """Test the single team email confirmation page."""
-
-    def test_shows_team_and_email_info(self, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.get(reverse("scoring:email_scorecard", args=[1]))
-        content = response.content.decode()
-        assert "alpha@example.edu" in content
-        assert "Alpha High" in content
-
-    def test_shows_advisory_message_field(self, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.get(reverse("scoring:email_scorecard", args=[1]))
-        content = response.content.decode()
-        assert 'name="custom_message"' in content
-        assert "Advisory Message" in content
-        assert "Be careful when hardening your systems" not in content
-
-    def test_redirects_when_no_school_info(self, gold_user, teams, final_scores):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.get(reverse("scoring:email_scorecard", args=[1]))
-        assert response.status_code == 302
-
-
-class TestSingleEmailScorecardPOST:
-    """Test the single team email POST action."""
-
-    @patch("scoring.views.export._send_scorecard_email", return_value=True)
-    def test_sends_email_with_pdf(self, mock_send, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.post(reverse("scoring:email_scorecard", args=[1]))
-        assert response.status_code == 302
-        assert mock_send.call_count == 1
-
-        call_args = mock_send.call_args[0]
-        assert call_args[0] == ["alpha@example.edu", "alpha2@example.edu"]
-        assert call_args[2] == 1  # team_number
-
-    @patch("scoring.views.export._send_scorecard_email", return_value=True)
-    def test_one_teams_scorecard_email_is_not_a_scorecards_send(self, mock_send, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-
-        client.post(reverse("scoring:email_scorecard", args=[1]))
-
-        assert mock_send.call_count == 1
-        assert not AuditLog.objects.filter(action="scorecards_emailed").exists()
-
-    @patch("scoring.views.export._send_scorecard_email", return_value=True)
-    def test_sends_email_with_custom_message(self, mock_send, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.post(
-            reverse("scoring:email_scorecard", args=[1]),
-            {"custom_message": "Remember to submit PCRs!"},
-        )
-        assert response.status_code == 302
-        assert mock_send.call_count == 1
-
-        call_args = mock_send.call_args[0]
-        email_ctx = call_args[1]
-        assert email_ctx["custom_message"] == "Remember to submit PCRs!"
-
-    @patch("scoring.views.export._send_scorecard_email", return_value=False)
-    def test_reports_failure(self, mock_send, gold_user, final_scores, school_infos):
-        client = Client()
-        client.force_login(gold_user)
-        response = client.post(reverse("scoring:email_scorecard", args=[1]), follow=True)
-        content = response.content.decode()
-        assert "Failed" in content
+def _bulk_post(client, event, **data):
+    url = reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    token = client.get(url).context["overview"].roster_token
+    return client.post(
+        reverse("scoring:queue_scorecard_delivery"),
+        {"event_id": event.pk, "roster_token": token, "confirm": "1", **data},
+    )
+
+
+def test_bulk_queues_only_school_contacts_and_captures_school_content(client, roster, mailoutbox, settings):
+    event, (first, _, _) = roster
+    settings.ORG_SHORT_NAME = "Example"
+    ServiceScore.objects.filter(team=first.team).update(sla_violations=Decimal("-10.00"))
+    response = _bulk_post(client, event, custom_message="Review <this> together.")
+    assert response.url == reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    attempts = list(ScorecardAttempt.objects.select_related("payload", "recipient__delivery"))
+    assert {attempt.address for attempt in attempts} == {
+        "coach@example.edu",
+        "alternate@example.edu",
+        "coach@example.org",
+    }
+    assert len({attempt.task_id for attempt in attempts}) == 2
+    for attempt in attempts:
+        name = attempt.recipient.delivery.school_name
+        assert name in attempt.payload.text_body
+        assert name in attempt.payload.pdf_html
+        assert "Review <this> together." in attempt.payload.text_body
+        assert "Review &lt;this&gt; together." in attempt.payload.html_body
+        assert "Example Competition" in attempt.payload.text_body
+        if attempt.address == first.contact_email:
+            assert "--10" not in attempt.payload.html_body
+            assert '<td class="negative">-10.00</td>' in attempt.payload.html_body
+    assert not mailoutbox
+    _bulk_post(client, event)
+    assert ScorecardAttempt.objects.count() == 3
+
+
+def test_school_without_addresses_can_add_one_without_sending_or_editing_school_contacts(client, roster):
+    event, (_, _, info) = roster
+    response = client.get(_team_url(event, info))
+    assert b"No contact addresses for this school" in response.content
+    row = response.context["row"]
+    response = _address_post(
+        client, event, info, {"token": row.edit_token, "action": "add", "address": "new@example.edu"}
+    )
+    assert response.url == _team_url(event, info)
+    page = client.get(response.url)
+    assert b"Send to new@example.edu" in page.content
+    assert not ScorecardAttempt.objects.exists()
+    info.refresh_from_db()
+    assert info.contact_email == ""
+    _bulk_post(client, event)
+    assert not ScorecardAttempt.objects.filter(address="new@example.edu").exists()
+
+
+def test_legacy_receipt_is_not_address_evidence_or_permission_to_bulk_resend(client, roster):
+    event, (info, _, _) = roster
+    ScorecardsEmailed(event.pk, 2, 0, "old-receipt").record("operator")
+    page = client.get(_team_url(event, info))
+    assert b"No per-address record" in page.content
+    assert b"Resend to coach@example.edu" in page.content
+    assert b"Accepted by mail relay" not in page.content
+    _bulk_post(client, event)
+    assert not ScorecardAttempt.objects.exists()
+
+
+def test_unknown_attempt_needs_exact_audited_reconciliation(client, roster):
+    event, (info, _, _) = roster
+    _bulk_post(client, event)
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
+    attempt = ScorecardAttempt.objects.get(address=info.contact_email)
+    attempt.status = ScorecardAttempt.Status.UNKNOWN
+    attempt.save(update_fields=["status"])
+    url = _team_url(event, info)
+    page = client.get(url)
+    assert b"Record Not Submitted" in page.content
+    assert b"Resend to coach@example.edu" not in page.content
+    data = {
+        "token": page.context["row"].token,
+        "action": "reconcile_failed",
+        "recipient_id": attempt.recipient_id,
+    }
+    _address_post(client, event, info, {**data, "attempt_id": attempt.pk + 1})
+    attempt.refresh_from_db()
+    assert not attempt.reconciled_at
+    _address_post(client, event, info, {**data, "attempt_id": attempt.pk})
+    attempt.refresh_from_db()
+    assert attempt.reconciliation == ScorecardAttempt.Reconciliation.FAILED
+    assert attempt.reconciled_at is not None
+    assert attempt.reconciled_by == attempt.requested_by
+    assert ScorecardAttempt.objects.count() == 3
+    assert b"Confirmed not submitted" in client.get(url).content
+
+
+def test_settled_auth_pause_stops_polling_and_resume_never_requeues_unknown(client, roster):
+    event, _ = roster
+    _bulk_post(client, event)
+    dispatch = ScorecardDispatch.objects.get(event=event)
+    dispatch.paused_at = timezone.now()
+    dispatch.revision = 1
+    dispatch.save(update_fields=["paused_at", "revision"])
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
+    unknown = ScorecardAttempt.objects.get(address="coach@example.org")
+    unknown.status = ScorecardAttempt.Status.UNKNOWN
+    unknown.save(update_fields=["status"])
+    status = client.get(reverse("scoring:scorecard_delivery_status", args=[event.pk]))
+    assert b"Resume Delivery" in status.content
+    assert b"hx-trigger" not in status.content
+    response = client.post(
+        reverse("scoring:resume_scorecard_delivery"), {"event_id": event.pk, "revision": 1, "confirm": "1"}
+    )
+    assert response.url == reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    unknown.refresh_from_db()
+    assert unknown.status == ScorecardAttempt.Status.UNKNOWN
+    assert ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).count() == 2
+
+
+def test_old_team_link_and_poll_never_expose_replacement_school(client, roster):
+    event, (info, _, _) = roster
+    _bulk_post(client, event)
+    old_url, old_poll = _team_url(event, info), _team_url(event, info, "scorecard_team_delivery_status")
+    replacement = School.for_name("Replacement School")
+    EventTeamAssignment.objects.filter(event=event, team=info.team).update(school=replacement)
+    SchoolInfo.objects.filter(pk=info.pk).update(school=replacement, contact_email="replacement@example.edu")
+    history = client.get(old_url)
+    assert b"coach@example.edu" in history.content
+    assert b"replacement@example.edu" not in history.content
+    assert b"Add Address" not in history.content
+    assert b"assignment changed" in client.get(old_poll).content
+    event.is_active = False
+    event.is_finalized = True
+    event.save(update_fields=["is_active", "is_finalized"])
+    assert b"coach@example.edu" in client.get(old_url).content
+
+
+def test_status_and_mutations_require_gold(client, roster):
+    event, (info, _, _) = roster
+    client.force_login(role_user("red_team"))
+    assert client.get(_team_url(event, info)).status_code == 403
+    assert client.get(_team_url(event, info, "scorecard_team_delivery_status")).status_code == 403
+    assert _address_post(client, event, info, {"action": "add", "address": "invalid@example.edu"}).status_code == 403
+
+
+def test_scorecard_pdf_blocks_file_urls():
+    with pytest.raises(ValueError, match="External URL fetching is disabled"):
+        _deny_external_urls("file:///etc/passwd")

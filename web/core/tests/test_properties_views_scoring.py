@@ -15,7 +15,9 @@ from scoring.forms import (
     RedTeamIPPoolForm,
     RedTeamScoreForm,
     SaveInjectFeedbackForm,
-    ScorecardEmailForm,
+    ScorecardDeliveryActionForm,
+    ScorecardDispatchForm,
+    ScorecardResumeForm,
     ScoringTemplateForm,
 )
 from scoring.models import IncidentReport, InjectScore, OrangeTeamScore, RedTeamScore, ScoringTemplate
@@ -215,9 +217,44 @@ CASES = [
     ViewCase("scoring:export_all", GOLD, methods=("GET",)),
     *EXPORTS,
     ViewCase("scoring:export_scorecards", GOLD, methods=("GET",)),
-    ViewCase("scoring:email_scorecards", GOLD),
-    ViewCase("scoring:stream_email_scorecards", GOLD, post=lambda w: form_fields(ScorecardEmailForm())),
-    ViewCase("scoring:email_scorecard", GOLD, post=lambda w: form_fields(ScorecardEmailForm())),
+    ViewCase("scoring:email_scorecards", GOLD, methods=("GET",)),
+    ViewCase("scoring:event_scorecard_delivery", GOLD, methods=("GET",)),
+    ViewCase("scoring:scorecard_delivery_status", GOLD, methods=("GET",)),
+    ViewCase(
+        "scoring:scorecard_team_delivery_status",
+        GOLD,
+        methods=("GET",),
+    ),
+    ViewCase("scoring:email_scorecard", GOLD, methods=("GET",)),
+    ViewCase(
+        "scoring:event_team_scorecard_delivery",
+        GOLD,
+        methods=("GET",),
+    ),
+    ViewCase(
+        "scoring:queue_scorecard_delivery",
+        GOLD,
+        methods=("POST",),
+        post=lambda w: form_fields(ScorecardDispatchForm()),
+    ),
+    ViewCase(
+        "scoring:queue_team_scorecard_delivery",
+        GOLD,
+        methods=("POST",),
+        post=lambda w: form_fields(ScorecardDispatchForm()),
+    ),
+    ViewCase(
+        "scoring:scorecard_delivery_action",
+        GOLD,
+        methods=("POST",),
+        post=lambda w: form_fields(ScorecardDeliveryActionForm()),
+    ),
+    ViewCase(
+        "scoring:resume_scorecard_delivery",
+        GOLD,
+        methods=("POST",),
+        post=lambda w: form_fields(ScorecardResumeForm()),
+    ),
 ]
 
 

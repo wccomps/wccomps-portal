@@ -1,0 +1,13 @@
+{% if recipient.latest %}
+    {% if recipient.latest.reconciliation %}
+        {{ recipient.latest.get_reconciliation_display }}
+    {% else %}
+        {{ recipient.latest.get_status_display }}
+    {% endif %}
+    {% if recipient.latest.finished_at %}· {{ recipient.latest.finished_at }}{% endif %}
+{% elif recipient.legacy_untracked %}
+    No per-address record
+{% else %}
+    Not sent
+{% endif %}
+{% if not recipient.enabled %}· Inactive address{% endif %}

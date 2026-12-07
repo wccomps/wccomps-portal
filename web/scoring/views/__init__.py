@@ -9,7 +9,11 @@ from .export import (
     export_dataset,
     export_index,
     export_scorecards,
-    stream_email_scorecards,
+    queue_scorecard_delivery,
+    resume_scorecard_delivery,
+    scorecard_delivery_action,
+    scorecard_delivery_status,
+    scorecard_team_delivery_status,
 )
 from .incidents import (
     bulk_approve_incidents,
@@ -93,6 +97,10 @@ __all__ = [
     "export_scorecards",
     "email_scorecard",
     "email_scorecards",
-    "stream_email_scorecards",
+    "queue_scorecard_delivery",
+    "resume_scorecard_delivery",
+    "scorecard_delivery_action",
+    "scorecard_delivery_status",
+    "scorecard_team_delivery_status",
     "api_scores",
 ]

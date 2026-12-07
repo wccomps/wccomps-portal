@@ -443,7 +443,7 @@ class TestLeaderboardAccess:
         content = response.content.decode()
         assert "Download All PDFs" in content
         assert "JSON" in content
-        assert "Email All Scorecards" in content
+        assert "Scorecard Delivery" in content
         assert "Sync Service Scores" in content
         # Links and buttons should have the 'button default' class
         assert 'class="button default "' in content

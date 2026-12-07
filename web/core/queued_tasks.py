@@ -173,6 +173,13 @@ class SyncQuotientMetadata:
     requested_by: str
 
 
+@dataclass(frozen=True, kw_only=True)
+class SendScorecardTeam:
+    task_type: ClassVar = "send_scorecard_team"
+    label: ClassVar = "Send Team Scorecard"
+    card_id: int
+
+
 # Every configured chat backend gets its own row of these
 type ChatNotice = (
     PostComment | BroadcastMessage | LogToChannel | PostTicketUpdate | TicketCreated | CompetitionStatusChanged
@@ -184,7 +191,7 @@ type DiscordOnly = (
 )
 
 # The worker handles these, whatever chat systems are configured
-type WorkerTask = ReconcileNextcloud | ResetNextcloudTeam | SyncQuotientMetadata
+type WorkerTask = ReconcileNextcloud | ResetNextcloudTeam | SyncQuotientMetadata | SendScorecardTeam
 
 type TaskPayload = ChatNotice | DiscordOnly | WorkerTask
 

@@ -57,6 +57,31 @@ def test_finished_work_emailed_and_unchanged_has_no_warnings(event):
     assert close_out_warnings(event) == []
 
 
+def test_one_tracked_send_does_not_complete_the_event_and_changed_cards_still_warn(event):
+    from scoring.dispatch import dispatch_overview, queue_unsent
+    from scoring.models import ScorecardAttempt
+
+    from registration.stage import event_stage
+
+    def queue(team_number):
+        return queue_unsent(
+            event_id=event.pk, roster_token=dispatch_overview().roster_token, actor="gold", team_number=team_number
+        )
+
+    assert queue(1) == 1
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED)
+    assert not event_stage().scorecards_emailed
+    assert close_out_warnings(event)
+    assert queue(None) == 1
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED)
+    assert event_stage().scorecards_emailed
+    assert close_out_warnings(event) == []
+    ServiceScore.objects.filter(team=_team()).update(service_points=Decimal(500))
+    assert close_out_warnings(event) == [
+        CloseOutWarning("An accepted scorecard differs from the card being closed out.", EMAIL)
+    ]
+
+
 def test_each_kind_of_unfinished_work_is_counted_with_the_page_that_finishes_it(event):
     user = User.objects.create_user("grader")
     for inject in ("1", "2", "3"):

@@ -396,6 +396,8 @@ DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "")
 # Packet emails carry this Reply-To when it is set
 DEFAULT_REPLY_TO_EMAIL = os.environ.get("DEFAULT_REPLY_TO_EMAIL", "")
 SERVER_EMAIL = os.environ.get("SERVER_EMAIL", DEFAULT_FROM_EMAIL or "root@localhost")
+SCORECARD_SEND_CONCURRENCY = max(1, min(10, int(os.environ.get("SCORECARD_SEND_CONCURRENCY", "3"))))
+SCORECARD_SMTP_TIMEOUT = max(1, int(os.environ.get("SCORECARD_SMTP_TIMEOUT", "20")))
 
 # AUTHENTIK_URL, DEFAULT_FROM_EMAIL, ORG_NAME and ORG_SHORT_NAME are required to serve (portal.required)
 ORG_NAME = os.environ.get("ORG_NAME", "")

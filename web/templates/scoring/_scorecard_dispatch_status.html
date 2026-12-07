@@ -1,0 +1,48 @@
+{% load cotton %}
+<div id="scorecard-delivery-status"
+     {% if overview.live and overview.working and not overview.can_resume %}hx-get="{% url 'scoring:scorecard_delivery_status' overview.event.pk %}" hx-trigger="load delay:2s" hx-swap="outerHTML"{% endif %}>
+    {% if overview.live and overview.dispatch.paused_at %}
+        <c-alert variant="warning">
+            Scorecard delivery is paused because mail authentication failed. Fix the mail configuration before resuming.
+            Messages with an unknown submission outcome will not be retried.
+        </c-alert>
+        {% if overview.can_resume %}
+            <c-form action="{% url 'scoring:resume_scorecard_delivery' %}"
+                    data-confirm="Resume queued deliveries? Only addresses safe to retry will be submitted.">
+                {% csrf_token %}
+                <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
+                <input type="hidden" name="revision" value="{{ overview.dispatch.revision }}">
+                <input type="hidden" name="confirm" value="1">
+                <c-button type="submit" variant="primary">Resume Delivery</c-button>
+            </c-form>
+        {% endif %}
+    {% elif overview.working %}
+        <p role="status">Scorecard delivery in progress. You can leave this page and return to check the results.</p>
+    {% endif %}
+    {% if overview.legacy or overview.legacy_receipt %}
+        <c-alert variant="info">
+            Earlier bulk mail did not track individual addresses. “No per-address record” does not mean an email was never sent.
+        </c-alert>
+    {% endif %}
+    {% if overview.rows or overview.historical_rows %}
+        <c-table id="email_preview" aria_label="Scorecard delivery by team">
+            <c-slot name="headers">
+                <tr>
+                    <c-table_header sortable="false">Team</c-table_header>
+                    <c-table_header sortable="false">School</c-table_header>
+                    <c-table_header sortable="false">Delivery Status</c-table_header>
+                    <c-table_header sortable="false">Actions</c-table_header>
+                </tr>
+            </c-slot>
+            {% for row in overview.rows %}
+                {% include "scoring/_scorecard_dispatch_row.html" %}
+            {% endfor %}
+            {% for row in overview.historical_rows %}
+                {% include "scoring/_scorecard_dispatch_row.html" with historical=True %}
+            {% endfor %}
+        </c-table>
+    {% else %}
+        <p>No schools are assigned for scorecard delivery yet.</p>
+    {% endif %}
+    {% include "scoring/_scorecard_queue_controls.html" %}
+</div>

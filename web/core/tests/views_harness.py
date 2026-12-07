@@ -371,6 +371,11 @@ def build_world() -> World:
         "final_result_id": [result.pk],
         "final_report_id": [report.pk],
         "event_assignment_id": list(EventTeamAssignment.objects.values_list("pk", flat=True)),
+        "school_id": list(
+            EventTeamAssignment.objects.filter(event=event)
+            .order_by("team__team_number")
+            .values_list("school_id", flat=True)
+        ),
         "link_token": [link_token.token],
         "app_label": sorted({model._meta.app_label for model in admin.site._registry}),
         "pk:contenttypes.ContentType": list(ContentType.objects.values_list("pk", flat=True)),

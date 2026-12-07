@@ -1,0 +1,63 @@
+{% load cotton %}
+<div id="scorecard-delivery-status"
+     {% if overview.live and row.working and not overview.can_resume %}hx-get="{% url 'scoring:scorecard_team_delivery_status' overview.event.pk row.team_number row.school_id %}" hx-trigger="load delay:2s" hx-swap="outerHTML"{% endif %}>
+    {% if overview.live and row.working and not overview.can_resume %}
+        <p role="status">Delivery in progress. You can leave this page and return to check the results.</p>
+    {% endif %}
+    {% if overview.live and overview.dispatch.paused_at %}
+        <c-alert variant="warning">
+            Delivery is paused. See <a href="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">Scorecard Delivery</a> for the event's resume controls.
+        </c-alert>
+    {% endif %}
+    {% if not overview.live %}
+        <p>This event is closed for delivery. Its submission history is read-only.</p>
+    {% elif not row.available %}
+        <p>This school is not currently assigned to this team. Its delivery history is read-only.</p>
+    {% elif not row.ranked %}
+        <p>This team is not ranked. Scorecards cannot be prepared yet.</p>
+    {% endif %}
+    {% if row.recipients %}
+        <c-table id="scorecard-addresses" aria_label="Scorecard delivery by address">
+            <c-slot name="headers">
+                <tr>
+                    <c-table_header sortable="false">Address</c-table_header>
+                    <c-table_header sortable="false">Delivery Status</c-table_header>
+                    <c-table_header sortable="false">History</c-table_header>
+                    <c-table_header sortable="false">Actions</c-table_header>
+                </tr>
+            </c-slot>
+            {% for recipient in row.recipients %}
+                <tr>
+                    <td>{{ recipient.address }}</td>
+                    <td>{% include "scoring/_scorecard_recipient_status.html" %}</td>
+                    <td>
+                        {% if recipient.attempts %}
+                            <details>
+                                <summary>Submission history</summary>
+                                <ul>
+                                    {% for attempt in recipient.attempts %}
+                                        <li>
+                                            {{ attempt.requested_at }}: {{ attempt.get_status_display }} (requested by {{ attempt.requested_by }}).
+                                            {% if attempt.started_at %}Submission started {{ attempt.started_at }}.{% endif %}
+                                            {% if attempt.finished_at %}Finished {{ attempt.finished_at }}.{% endif %}
+                                            {% if attempt.reconciled_at %}
+                                                {% if attempt.reconciliation == 'accepted' %}Confirmed accepted{% else %}Confirmed not submitted{% endif %}
+                                                by {{ attempt.reconciled_by }} on {{ attempt.reconciled_at }}
+                                            {% endif %}
+                                        </li>
+                                    {% endfor %}
+                                </ul>
+                            </details>
+                        {% else %}
+                            No attempts
+                        {% endif %}
+                    </td>
+                    <td>{% include "scoring/_scorecard_recipient_actions.html" %}</td>
+                </tr>
+            {% endfor %}
+        </c-table>
+    {% else %}
+        <p>No contact addresses for this school.</p>
+    {% endif %}
+    {% include "scoring/_scorecard_queue_controls.html" with can_queue=row.can_bulk_send can_queue_legacy=row.can_bulk_send_legacy %}
+</div>

@@ -58,7 +58,9 @@ from scoring.forms import (
     RedTeamIPPoolForm,
     RedTeamScoreForm,
     SaveInjectFeedbackForm,
-    ScorecardEmailForm,
+    ScorecardDeliveryActionForm,
+    ScorecardDispatchForm,
+    ScorecardResumeForm,
     ScoringTemplateForm,
 )
 from scoring.models import (
@@ -668,7 +670,12 @@ CASES = [
     FormCase(
         ApproveInjectFeedbackForm, use=lambda w, f: InjectScore.objects.filter(pk=f.cleaned_data["score_id"]).exists()
     ),
-    FormCase(ScorecardEmailForm, use=lambda w, f: assert_str(f.get_custom_message())),
+    FormCase(ScorecardDispatchForm, use=posts_to(lambda w: reverse("scoring:queue_scorecard_delivery"))),
+    FormCase(
+        ScorecardDeliveryActionForm,
+        use=posts_to(lambda w: reverse("scoring:scorecard_delivery_action", args=[w.teams[0].team_number])),
+    ),
+    FormCase(ScorecardResumeForm, use=posts_to(lambda w: reverse("scoring:resume_scorecard_delivery"))),
     FormCase(
         CSVUploadForm,
         hints=lambda w: {"csv_file": st.just(SimpleUploadedFile("s.csv", b"school_name,contact_email\nA,a@b.co\n"))},

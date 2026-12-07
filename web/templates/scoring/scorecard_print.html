@@ -113,6 +113,7 @@
     <body>
         <div class="header">
             <h1>Team {{ team.team_number|stringformat:"02d" }} Scorecard</h1>
+            {% if delivery_school %}<p class="subtitle">{{ delivery_school }}</p>{% endif %}
         </div>
         <div class="rank-hero">
             {% if score.rank %}#{{ score.rank }} of {{ stats.team_count }} teams:{% endif %}

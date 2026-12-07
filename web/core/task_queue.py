@@ -119,6 +119,7 @@ class QueueProcessor[P: TaskPayload](ABC):
     MAX_BACKOFF_SECONDS = 300
     # A task left in "processing" by a dead process is retried if younger than this, failed if older.
     STRANDED_TASK_MAX_AGE = timedelta(hours=1)
+    REPLAYABLE_AFTER_RESTART: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, *, on_start: Callable[[str], None] = _nothing, on_pass: Callable[[], None] = _nothing) -> None:
         self.on_start = on_start
@@ -175,8 +176,9 @@ class QueueProcessor[P: TaskPayload](ABC):
         @sync_to_async
         def recover() -> tuple[int, int]:
             stranded = QueuedTask.objects.filter(backend=backend, status="processing")
-            requeued = stranded.filter(created_at__gte=cutoff).update(status="pending", next_retry_at=None)
-            failed = stranded.filter(created_at__lt=cutoff).update(
+            recent_or_replayable = Q(created_at__gte=cutoff) | Q(task_type__in=self.REPLAYABLE_AFTER_RESTART)
+            requeued = stranded.filter(recent_or_replayable).update(status="pending", next_retry_at=None)
+            failed = stranded.exclude(recent_or_replayable).update(
                 status="failed", error_message="Left in processing by a restart; too old to retry"
             )
             return requeued, failed
@@ -198,7 +200,9 @@ class QueueProcessor[P: TaskPayload](ABC):
                 .order_by("created_at")[:batch]
             )
 
-        tasks = await get_pending_tasks()
+        await self._process_batch(await get_pending_tasks())
+
+    async def _process_batch(self, tasks: list[QueuedTask]) -> None:
         self.on_pass()
 
         for task in tasks:

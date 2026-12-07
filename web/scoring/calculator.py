@@ -162,10 +162,6 @@ class Standing:
         except ObjectDoesNotExist:
             return ""
 
-    @property
-    def school_emails(self) -> list[str]:
-        return self.team.school_emails
-
 
 def _standing(  # noqa: PLR0913
     team: Team,

@@ -168,7 +168,7 @@ def test_no_step_name_is_a_link_and_where_links_only_other_pages(client, stage):
     assert wheres[0] == f'<a href="{reverse("school_info_import")}">Import School Information from CSV</a>'
     assert wheres[1] == f'<a href="{reverse("packets_list")}">Packets</a>'
     assert wheres[2:4] == ["On this page", "On this page"]
-    assert wheres[4] == f'<a href="{reverse("scoring:email_scorecards")}">Email All Scorecards</a>'
+    assert wheres[4] == f'<a href="{reverse("scoring:email_scorecards")}">Scorecard Delivery</a>'
     assert wheres[5] == "On this page"
 
 

@@ -431,11 +431,44 @@ class ApproveInjectFeedbackForm(forms.Form):
     score_id = forms.IntegerField()
 
 
-class ScorecardEmailForm(forms.Form):
-    custom_message = forms.CharField(required=False, widget=forms.Textarea)
+class ScorecardDispatchForm(forms.Form):
+    roster_token = forms.CharField(widget=forms.HiddenInput)
+    confirm_legacy = forms.BooleanField(required=False)
+    event_id = forms.IntegerField(min_value=1, widget=forms.HiddenInput)
+    school_id = forms.IntegerField(required=False, min_value=1, widget=forms.HiddenInput)
+    confirm = forms.BooleanField(required=True, widget=forms.HiddenInput)
+    custom_message = forms.CharField(
+        label="Advisory message",
+        required=False,
+        widget=forms.Textarea(attrs={"rows": 4}),
+        help_text="Optional message to include in the scorecard email.",
+    )
 
-    def get_custom_message(self) -> str:
-        """Return stripped custom message if form is valid, else empty string."""
-        if self.is_valid():
-            return str(self.cleaned_data.get("custom_message", "")).strip()
-        return ""
+
+class ScorecardDeliveryActionForm(forms.Form):
+    event_id = forms.IntegerField(min_value=1)
+    school_id = forms.IntegerField(required=False, min_value=1)
+    confirm = forms.BooleanField()
+    custom_message = forms.CharField(required=False)
+    token = forms.CharField(widget=forms.HiddenInput)
+    action = forms.ChoiceField(
+        choices=[
+            ("add", "Add"),
+            ("edit", "Edit"),
+            ("remove", "Remove"),
+            ("send", "Send"),
+            ("resend", "Resend"),
+            ("reconcile_accepted", "Confirm accepted"),
+            ("reconcile_failed", "Confirm not submitted"),
+        ]
+    )
+    recipient_id = forms.IntegerField(required=False, min_value=1, widget=forms.HiddenInput)
+    attempt_id = forms.IntegerField(required=False, min_value=1, widget=forms.HiddenInput)
+    source_address = forms.EmailField(required=False, max_length=254, widget=forms.HiddenInput)
+    address = forms.EmailField(required=False, max_length=254)
+
+
+class ScorecardResumeForm(forms.Form):
+    event_id = forms.IntegerField(min_value=1, widget=forms.HiddenInput)
+    revision = forms.IntegerField(min_value=0, widget=forms.HiddenInput)
+    confirm = forms.BooleanField()

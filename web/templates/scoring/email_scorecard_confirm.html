@@ -1,36 +1,66 @@
 {% extends "admin/base_site.html" %}
 {% load cotton %}
 {% block title %}
-    Email Scorecard - Team {{ team.team_number|stringformat:"02d" }}
+    Scorecard Delivery for Team {{ row.team_number|stringformat:"02d" }}
 {% endblock title %}
 {% block content %}
-    <div id="content-main">
-        <c-page_header title="Email Scorecard"
-                       parent_url="{% url 'leaderboard_page' %}"
-                       parent_label="Leaderboard" />
+    <div id="content-main" x-data="{ advisory: '' }">
+        <c-page_header title="Team {{ row.team_number|stringformat:'02d' }} Scorecard Delivery"
+                       parent_url="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}"
+                       parent_label="Scorecard Delivery" />
         <c-module>
-            <c-alert variant="warning">
-                Email the scorecard PDF for Team {{ team.team_number }} ({{ school_name }}) to:
-                <strong>{{ emails|join:", " }}</strong>
-            </c-alert>
-            <c-form>
-                {% csrf_token %}
-                <c-form_field label="Advisory Message"
-                              id="id_custom_message"
-                              help_text="Optional message to include in the email body. Leave blank to omit.">
-                    <textarea name="custom_message"
-                              id="id_custom_message"
-                              class="vLargeTextField"
-                              rows="5"></textarea>
-                </c-form_field>
-                <c-button_row class="mt-20 justify-end">
-                    <c-link href="{% url 'leaderboard_scorecard' team.team_number %}"
-                            variant="cancel">Cancel</c-link>
-                    <c-button type="submit" variant="primary">
-                        Send Email
-                    </c-button>
-                </c-button_row>
-            </c-form>
+            <h2>{{ row.school_name }} · {{ overview.event.name }}</h2>
+            {% if overview.live and row.available %}
+                <p><a href="{% url 'leaderboard_scorecard' row.team_number %}">View Team {{ row.team_number }} scorecard</a></p>
+                <c-form id="scorecard-dispatch-form" action="{% url 'scoring:queue_team_scorecard_delivery' row.team_number %}">
+                    {% csrf_token %}
+                    {% if not row.delivery.payload_id %}
+                        <c-form_field label="Advisory message"
+                                      id="id_custom_message"
+                                      help_text="Optional message to include in the original scorecard email.">
+                            <textarea name="custom_message" id="id_custom_message" rows="4" x-model="advisory"></textarea>
+                        </c-form_field>
+                    {% else %}
+                        <p>Further messages for this team use the original scorecard and advisory.</p>
+                    {% endif %}
+                </c-form>
+            {% endif %}
+            {% include "scoring/_scorecard_team_status.html" %}
         </c-module>
+        {% if overview.live and row.available %}
+            <c-module title="Edit delivery addresses">
+                <p>Changes apply only to scorecard delivery for this school at this event. They do not send mail or change the school's registration contacts.</p>
+                {% for recipient in row.recipients %}
+                    {% if recipient.enabled %}
+                        <div class="d-flex gap-10 items-center mb-10">
+                            <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}">
+                                {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
+                                <c-form_field label="Delivery address {{ forloop.counter }}" id="address-{{ forloop.counter }}">
+                                    <input type="email"
+                                           id="address-{{ forloop.counter }}"
+                                           name="address"
+                                           value="{{ recipient.address }}"
+                                           maxlength="254"
+                                           required>
+                                </c-form_field>
+                                <c-button type="submit" name="action" value="edit">Save Address</c-button>
+                            </c-form>
+                            <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}"
+                                    data-confirm="Remove {{ recipient.address }} from future scorecard mail? Its history will be kept.">
+                                {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
+                                <c-button type="submit" name="action" value="remove">Remove {{ recipient.address }}</c-button>
+                            </c-form>
+                        </div>
+                    {% endif %}
+                {% endfor %}
+                <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}">
+                    {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
+                    <c-form_field label="New delivery address" id="new-address">
+                        <input type="email" id="new-address" name="address" maxlength="254" required>
+                    </c-form_field>
+                    <c-button type="submit" variant="primary" name="action" value="add">Add Address</c-button>
+                </c-form>
+            </c-module>
+        {% endif %}
     </div>
 {% endblock content %}

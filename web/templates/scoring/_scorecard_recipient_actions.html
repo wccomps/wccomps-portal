@@ -1,0 +1,41 @@
+{% load cotton %}
+{% if recipient.can_reconcile %}
+    <p>Check the mail provider's records before recording an outcome. This will not send mail.</p>
+    <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}">
+        {% include "scoring/_scorecard_action_fields.html" with token=row.token %}
+        <input type="hidden" name="attempt_id" value="{{ recipient.latest.pk }}">
+        <c-button type="submit"
+                  name="action"
+                  value="reconcile_accepted"
+                  data-confirm="Do the provider records confirm that this submission to {{ recipient.address }} was accepted?">
+            Record Accepted
+        </c-button>
+        <c-button type="submit"
+                  name="action"
+                  value="reconcile_failed"
+                  data-confirm="Do the provider records confirm that this message to {{ recipient.address }} was not submitted?">
+            Record Not Submitted
+        </c-button>
+    </c-form>
+{% endif %}
+{% if recipient.can_send %}
+    <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}"
+            data-confirm="Queue a new scorecard email to {{ recipient.address }}?">
+        {% include "scoring/_scorecard_action_fields.html" with token=row.token %}
+        {% if recipient.latest %}<input type="hidden" name="attempt_id" value="{{ recipient.latest.pk }}">{% endif %}
+        {% if not row.delivery.payload_id %}<input type="hidden" name="custom_message" :value="advisory">{% endif %}
+        <c-button type="submit" name="action" value="send">Send to {{ recipient.address }}</c-button>
+    </c-form>
+{% endif %}
+{% if recipient.can_resend %}
+    <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}"
+            data-confirm="Queue a resend to {{ recipient.address }}? This may send a duplicate email.">
+        {% include "scoring/_scorecard_action_fields.html" with token=row.token %}
+        {% if recipient.latest %}
+            <input type="hidden" name="attempt_id" value="{{ recipient.latest.pk }}">
+        {% elif not row.delivery.payload_id %}
+            <input type="hidden" name="custom_message" :value="advisory">
+        {% endif %}
+        <c-button type="submit" name="action" value="resend">Resend to {{ recipient.address }}</c-button>
+    </c-form>
+{% endif %}

@@ -440,6 +440,20 @@ set. The backend is SMTP with the `EMAIL_*` settings unless `EMAIL_BACKEND` name
 `django.core.mail.backends.console.EmailBackend` prints each message to the log instead and sends nothing; packets
 carry team passwords, so use it only for testing.
 
+Scorecard delivery runs in the **worker**, not in the browser request. Give the worker the SMTP settings, sender
+address and network access required by the relay. If the relay restricts senders by IP, check the worker's egress.
+Use one worker replica with the Recreate deployment strategy: its queue recovers unfinished work on startup.
+`SCORECARD_SEND_CONCURRENCY` limits simultaneous team jobs within that worker (default 3); `SCORECARD_SMTP_TIMEOUT`
+limits a socket operation in seconds (default 20). Use authenticated SMTP for production; a console or file backend
+is not proof of relay acceptance.
+
+Gold can leave the scorecard delivery page and return to see each address's status. Correcting an address there
+does not change school registration or packet contacts. **Accepted** means the relay acknowledged the message,
+not that it arrived in an inbox. If a send is interrupted after submission may have started, check the relay's
+records for that address before reconciling it. Do not resend an entire event to recover one uncertain address.
+Earlier bulk totals are not per-address records. After an authentication failure, fix the worker's SMTP
+configuration or relay policy before resuming.
+
 ### Error alerts
 
 `DISCORD_ERROR_WEBHOOK_URL`, a Discord channel webhook (https only), gets an alert for each server error and each

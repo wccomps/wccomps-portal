@@ -230,6 +230,11 @@ class EventStage:
 def _scorecards_emailed(event: Event | None) -> bool:
     """Whether Email Scorecards ran for the live scores: for the open event, or with none open, since the live data
     was last cleared."""
+    if event is not None:
+        from scoring.dispatch_coverage import dispatch_coverage
+
+        if (coverage := dispatch_coverage(event)) is not None:
+            return coverage.complete
     sends = ScorecardsEmailed.sends(event)
     if event is not None:
         return sends.exists()

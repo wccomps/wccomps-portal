@@ -1,22 +1,31 @@
-"""The worker's queue: tasks no chat system takes part in, today the Nextcloud account resets and the Quotient metadata
-sync a competition start queues."""
+"""The worker's queue: Nextcloud resets, Quotient metadata sync and school scorecard delivery."""
 
 import asyncio
 import logging
 from collections.abc import Callable, Mapping
+from functools import cached_property
+from itertools import groupby
 from typing import TypedDict, assert_never
 
 from asgiref.sync import sync_to_async
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.db import transaction
 from registration.services import teardown_problem
 from registration.stage import event_stage
+from scoring.dispatch_worker import ScorecardSender
 from scoring.quotient_sync import sync_quotient_metadata
 
 from core.heartbeat import QUEUE_WORKER
 from core.models import AuditLog, QueuedTask
 from core.nextcloud import NextcloudManager, nextcloud_configured
-from core.queued_tasks import ReconcileNextcloud, ResetNextcloudTeam, SyncQuotientMetadata, WorkerTask
+from core.queued_tasks import (
+    ReconcileNextcloud,
+    ResetNextcloudTeam,
+    SendScorecardTeam,
+    SyncQuotientMetadata,
+    WorkerTask,
+)
 from core.services.ops import notify_ops
 from core.task_backends import TaskBackend
 from core.task_queue import QueueProcessor, TaskProgress, _target
@@ -39,6 +48,36 @@ class ReconcileState(TypedDict, total=False):
 class WorkerQueueProcessor(QueueProcessor[WorkerTask]):
     backend = TaskBackend.WORKER
     heartbeat_name = QUEUE_WORKER
+    REPLAYABLE_AFTER_RESTART = (SendScorecardTeam.task_type,)
+
+    @cached_property
+    def scorecards(self) -> ScorecardSender:
+        return ScorecardSender()
+
+    async def recover_stranded(self) -> None:
+        await self.scorecards.recover_interrupted()
+        await super().recover_stranded()
+
+    async def _process_batch(self, tasks: list[QueuedTask]) -> None:
+        self.on_pass()
+        slots = asyncio.Semaphore(settings.SCORECARD_SEND_CONCURRENCY)
+
+        async def send(task: QueuedTask) -> None:
+            async with slots:
+                await self._process_task(task)
+                self.on_pass()
+
+        for scorecards, group in groupby(tasks, key=lambda task: task.task_type == SendScorecardTeam.task_type):
+            if scorecards:
+                # Wait for every claimed job even if writing one queue row's outcome fails.
+                outcomes = await asyncio.gather(*(send(task) for task in group), return_exceptions=True)
+                for outcome in outcomes:
+                    if isinstance(outcome, BaseException):
+                        raise outcome
+            else:
+                for task in group:
+                    await self._process_task(task)
+                    self.on_pass()
 
     async def dispatch(self, payload: WorkerTask, task: QueuedTask) -> Mapping[str, object] | None:
         match payload:
@@ -48,6 +87,12 @@ class WorkerQueueProcessor(QueueProcessor[WorkerTask]):
                 await self._reset_nextcloud_team(payload)
             case SyncQuotientMetadata():
                 await self._sync_quotient_metadata(payload)
+            case SendScorecardTeam(card_id=card_id):
+                try:
+                    await self.scorecards.send(card_id, task.pk)
+                except Exception:
+                    # The generic queue reports final exception messages to ops. Never pass delivery data to it.
+                    raise RuntimeError("Could not process team scorecard delivery") from None
             case _:
                 assert_never(payload)
         return None
