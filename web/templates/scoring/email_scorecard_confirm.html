@@ -4,12 +4,7 @@
     Scorecard Delivery for Team {{ row.team_number|stringformat:"02d" }}
 {% endblock title %}
 {% block content %}
-    <script>
-    document.addEventListener('alpine:init', () => {
-        Alpine.data('scorecardDelivery', () => ({ advisory: '', newAddress: '' }));
-    });
-    </script>
-    <div id="content-main" x-data="scorecardDelivery">
+    <div id="content-main">
         <c-page_header title="Team {{ row.team_number|stringformat:'02d' }} Scorecard Delivery"
                        parent_url="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}"
                        parent_label="Scorecard Delivery" />
@@ -18,4 +13,11 @@
             {% include "scoring/_scorecard_team_status.html" %}
         </c-module>
     </div>
+    <script>
+        document.addEventListener('formdata', (event) => {
+            if (event.target.dataset.scorecardAdvisory === 'true') {
+                event.formData.set('custom_message', document.getElementById('id_custom_message').value);
+            }
+        }, true);
+    </script>
 {% endblock content %}

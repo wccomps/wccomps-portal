@@ -6,11 +6,14 @@ import ssl
 import sys
 from datetime import date, timedelta
 from email import message_from_bytes, policy
+from io import DEFAULT_BUFFER_SIZE
+from socket import socketpair
 
 import pytest
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.core.mail.backends.smtp import EmailBackend
+from django.db import OperationalError
 from django.test import override_settings
 from django.utils import timezone
 from registration.models import Event, EventTeamAssignment, School, Season
@@ -178,7 +181,7 @@ def _queue(dispatch, team_number, *names):
     card.payload = payload
     card.save(update_fields=["task", "payload"])
     for name in names:
-        address = f"{name}@example.test"
+        address = name if "@" in name else f"{name}@example.test"
         contact = ScorecardRecipient.objects.create(delivery=card, address=address, address_key=address)
         ScorecardAttempt.objects.create(
             recipient=contact, payload=payload, task=task, address=address, address_key=address, requested_by="fixture"
@@ -324,6 +327,75 @@ async def test_queue_retry_after_smtp_acceptance_does_not_submit_again(dispatch,
     assert await _statuses() == {"uncertain@example.test": Status.UNKNOWN, "next-address@example.test": Status.ACCEPTED}
 
 
+async def test_lost_outcome_and_retry_writes_recover_only_own_claim_after_batch_drains(dispatch, relay, monkeypatch):
+    lost = await _queue(dispatch, 1, "uncertain", "untouched")
+    await _queue(dispatch, 2, "sibling")
+    other = await _queue(dispatch, 3, "other-claim")
+    await QueuedTask.objects.filter(pk=other.pk).aupdate(status="processing")
+    await ScorecardAttempt.objects.filter(task_id=other.pk).aupdate(status=Status.SENDING, started_at=timezone.now())
+    processor = WorkerQueueProcessor()
+    finish = dispatch_worker._finish
+    record = processor._record
+    retry_failed = asyncio.Event()
+    release_sibling = asyncio.Event()
+
+    async def finish_after_outage(job, attempt, previous, outcome):
+        if attempt.address == "uncertain@example.test":
+            raise OperationalError("fixture lost the outcome write")
+        if attempt.address == "sibling@example.test":
+            await release_sibling.wait()
+        await finish(job, attempt, previous, outcome)
+
+    async def record_after_outage(task, **outcome):
+        if task.pk == lost.pk and outcome["status"] == "pending":
+            retry_failed.set()
+            raise OperationalError("fixture lost the retry write")
+        return await record(task, **outcome)
+
+    async def process():
+        with pytest.raises(OperationalError, match="lost the retry write"):
+            await processor.process_pending()
+
+    monkeypatch.setattr(dispatch_worker, "_finish", finish_after_outage)
+    monkeypatch.setattr(processor, "_record", record_after_outage)
+    relay.release_data.clear()
+    async with asyncio.TaskGroup() as group:
+        batch = group.create_task(process())
+        try:
+            await asyncio.wait_for(relay.two_in_data.wait(), 5)
+            relay.release_data.set()
+            await asyncio.wait_for(retry_failed.wait(), 5)
+            await lost.arefresh_from_db()
+            assert lost.status == "processing"
+            assert await _statuses() == {
+                "uncertain@example.test": Status.SENDING,
+                "untouched@example.test": Status.QUEUED,
+                "sibling@example.test": Status.SENDING,
+                "other-claim@example.test": Status.SENDING,
+            }
+            assert not batch.done()
+        finally:
+            relay.release_data.set()
+            release_sibling.set()
+
+    await processor.process_pending()
+    await lost.arefresh_from_db()
+    await other.arefresh_from_db()
+    assert lost.status == "completed"
+    assert other.status == "processing"
+    assert await _statuses() == {
+        "uncertain@example.test": Status.UNKNOWN,
+        "untouched@example.test": Status.ACCEPTED,
+        "sibling@example.test": Status.ACCEPTED,
+        "other-claim@example.test": Status.SENDING,
+    }
+    assert sorted(address for address, _ in relay.received) == [
+        "sibling@example.test",
+        "uncertain@example.test",
+        "untouched@example.test",
+    ]
+
+
 async def test_relay_without_auth_pauses_all_queued_addresses(dispatch, relay):
     await _queue(dispatch, 1, "one", "two")
     relay.advertise_auth = False
@@ -389,11 +461,13 @@ async def test_paused_then_resumed_while_stale_job_waits_to_send_body(dispatch, 
 
 
 async def test_recipient_reassigned_after_envelope_is_not_sent(dispatch, relay):
-    await _queue(dispatch, 1, "transferred", "unlisted-override")
+    transferred = "transferred@例え.test"
+    unlisted = "Override@例え.test"
+    await _queue(dispatch, 1, transferred, unlisted)
     old_team = await Team.objects.aget(team_number=1)
     new_team = await Team.objects.acreate(team_number=2, team_name="Example slot 2")
     set_school = sync_to_async(set_team_school)
-    await set_school(old_team, "Example school 1", contact_email="transferred@example.test")
+    await set_school(old_team, "Example school 1", contact_email=transferred)
     await set_school(new_team, "Example school 2", contact_email="initial@example.test")
 
     relay.release_354.clear()
@@ -402,16 +476,18 @@ async def test_recipient_reassigned_after_envelope_is_not_sent(dispatch, relay):
         try:
             await asyncio.wait_for(relay.data_arrived.wait(), 5)
             await set_school(old_team, "Example school 1", contact_email="replacement@example.test")
-            await set_school(new_team, "Example school 2", contact_email="transferred@example.test")
+            await set_school(new_team, "Example school 2", contact_email="transferred@xn--r8jz45g.test")
         finally:
             relay.release_354.set()
 
-    rejected = await ScorecardAttempt.objects.aget(address="transferred@example.test")
+    rejected = await ScorecardAttempt.objects.aget(address=transferred)
     assert rejected.status == Status.FAILED
     assert rejected.started_at is None
     assert "different school" in rejected.detail
-    assert [address for address, _ in relay.received] == ["unlisted-override@example.test"]
-    assert (await _statuses())["unlisted-override@example.test"] == Status.ACCEPTED
+    ((address, body),) = relay.received
+    assert address == "Override@xn--r8jz45g.test"
+    assert message_from_bytes(body, policy=policy.default)["To"] == address
+    assert (await _statuses())[unlisted] == Status.ACCEPTED
 
 
 async def test_worker_heartbeat_advances_between_slow_smtp_phases(dispatch, relay, monkeypatch):
@@ -452,6 +528,25 @@ async def test_worker_heartbeat_advances_between_slow_smtp_phases(dispatch, rela
             relay.release_354.set()
             relay.release_data.set()
     assert (await _statuses())["one@example.test"] == Status.ACCEPTED
+
+
+@pytest.mark.parametrize(("reply_time", "expected"), [(0.5, Status.ACCEPTED), (1.1, Status.UNKNOWN)])
+def test_complete_multiline_smtp_ack_must_arrive_before_deadline(settings, monkeypatch, reply_time, expected):
+    settings.SCORECARD_SMTP_TIMEOUT = 1
+    ticks = iter((0.0, 0.1))
+    monkeypatch.setattr(dispatch_worker, "monotonic", lambda: next(ticks, reply_time))
+    smtp = dispatch_worker._ProgressSMTP(lambda: None, implicit_tls=None, loopback_only=True)
+    line = b"250-continued\r\n"
+    reply = line * (DEFAULT_BUFFER_SIZE // len(line) + 1) + b"250 accepted\r\n"
+    client, server = socketpair()
+    with client, server:
+        smtp.sock = client
+        try:
+            server.sendall(reply)
+            outcome = dispatch_worker._send_body(smtp, b"body\r\n.\r\n")
+            assert outcome.status == expected
+        finally:
+            smtp.close()
 
 
 @pytest.mark.parametrize("after_body", [False, True])

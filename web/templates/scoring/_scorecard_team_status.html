@@ -20,7 +20,7 @@
         <p>This school is unavailable for new delivery. Review any existing attempts below.</p>
         {% if row.source_error %}<p>{{ row.source_error }}</p>{% endif %}
     {% elif not row.ranked %}
-        <p>Only ranked teams can receive scorecards. This team is not ranked.</p>
+        <p>New deliveries can be queued only for ranked teams. This team is not ranked.</p>
     {% else %}
         {% if row.current_saved %}
             <p>Current scorecards use this school's saved event result, not the live leaderboard.</p>
@@ -33,7 +33,7 @@
                 <c-form_field label="Advisory message"
                               id="id_custom_message"
                               help_text="Optional message when capturing a scorecard. Resending a captured card keeps its saved advisory.">
-                    <textarea name="custom_message" id="id_custom_message" rows="4" x-model="advisory"></textarea>
+                    <textarea name="custom_message" id="id_custom_message" rows="4" hx-preserve></textarea>
                 </c-form_field>
             </c-form>
             {% if row.has_capture %}
@@ -68,7 +68,7 @@
                                     {% for attempt in recipient.attempts %}
                                         <li>
                                             {{ attempt.requested_at }}: {{ attempt.get_status_display }} (requested by {{ attempt.requested_by }}).
-                                            {% if attempt.started_at %}Worker started processing {{ attempt.started_at }}.{% endif %}
+                                            {% if attempt.started_at %}Began SMTP submission {{ attempt.started_at }}.{% endif %}
                                             {% if attempt.finished_at %}Finished {{ attempt.finished_at }}.{% endif %}
                                             {% if attempt.detail and attempt.pk != recipient.latest.pk %}{{ attempt.detail }}{% endif %}
                                             {% if attempt.reconciled_at %}
@@ -130,7 +130,7 @@
         <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}">
             {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
             <c-form_field label="New delivery address" id="new-address">
-                <input type="email" id="new-address" name="address" maxlength="254" required x-model="newAddress">
+                <input type="email" id="new-address" name="address" maxlength="254" required hx-preserve>
             </c-form_field>
             {% if row.can_edit %}
                 <c-button type="submit" variant="primary" name="action" value="add">Add Address</c-button>

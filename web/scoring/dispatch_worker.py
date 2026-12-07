@@ -7,10 +7,13 @@ import ssl
 from contextlib import suppress
 from contextvars import copy_context
 from dataclasses import dataclass, field
+from datetime import datetime
 from email import policy
 from functools import partial
+from io import BufferedReader, RawIOBase
 from ipaddress import ip_address
 from socket import create_connection
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from asgiref.sync import sync_to_async
@@ -19,18 +22,20 @@ from django.core import mail
 from django.core.mail.backends.smtp import EmailBackend
 from django.core.mail.utils import DNS_NAME
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 from registration.locks import school_list_lock
 
 from core.models import QueuedTask
-from scoring.dispatch import address_held_by_other_school
+from scoring.dispatch import address_held_by_other_school, scorecard_wire_address
 from scoring.models import ScorecardAttempt, ScorecardDelivery, ScorecardDispatch, ScorecardPayload
 from scoring.scorecard_pdf import render_pdf
 
 if TYPE_CHECKING:
     from collections.abc import Buffer, Callable
     from socket import socket
+
+    from _typeshed import WriteableBuffer
 
 Status = ScorecardAttempt.Status
 
@@ -79,6 +84,10 @@ def _lock_target(dispatch_id: int, card_id: int, task_id: int) -> ScorecardDispa
     return dispatch if card is not None and card.task_id == task_id else None
 
 
+def _mark_interrupted(attempts: QuerySet[ScorecardAttempt], now: datetime) -> None:
+    attempts.filter(status=Status.SENDING).update(status=Status.UNKNOWN, detail=_INTERRUPTED, finished_at=now)
+
+
 @sync_to_async
 @transaction.atomic
 def _load_job(card_id: int, task_id: int) -> _Job | None:
@@ -90,9 +99,7 @@ def _load_job(card_id: int, task_id: int) -> _Job | None:
         return None
     attempts = ScorecardAttempt.objects.filter(task_id=task_id, recipient__delivery_id=card_id)
     # A retry after losing the DB write of the final result must never replay a submission.
-    attempts.filter(status=Status.SENDING).update(
-        status=Status.UNKNOWN, detail=_INTERRUPTED, finished_at=timezone.now()
-    )
+    _mark_interrupted(attempts, timezone.now())
     if dispatch.paused_at is not None:
         return None
     pending = list(attempts.filter(status=Status.QUEUED).order_by("pk"))
@@ -135,7 +142,7 @@ def _begin_body(job: _Job, attempt: ScorecardAttempt) -> ScorecardAttempt.Status
     if dispatch is None or not _still_current(dispatch, job):
         return None
     current = ScorecardAttempt.objects.filter(pk=attempt.pk, task_id=job.task_id, status=Status.QUEUED)
-    if address_held_by_other_school(attempt.address_key, job.school_id):
+    if address_held_by_other_school(attempt.address, job.school_id):
         failed = current.update(
             status=Status.FAILED,
             detail="The destination is now listed for a different school. The message was not submitted.",
@@ -184,8 +191,28 @@ def _loopback(host: str) -> bool:
         return False
 
 
+class _ReplyReader(RawIOBase):
+    """Apply a whole-reply deadline to each socket read, including partial lines."""
+
+    def __init__(self, sock: socket) -> None:
+        self.sock = sock
+        self.deadline = 0.0
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: WriteableBuffer) -> int:
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("SMTP reply timed out")
+        self.sock.settimeout(remaining)
+        return self.sock.recv_into(buffer)
+
+
 class _ProgressSMTP(smtplib.SMTP):
     """Record completed network steps, not elapsed time during a blocked operation."""
+
+    _reply_reader: _ReplyReader
 
     def __init__(self, progress: Callable[[], None], *, implicit_tls: ssl.SSLContext | None, loopback_only: bool):
         self._progress = progress
@@ -213,7 +240,21 @@ class _ProgressSMTP(smtplib.SMTP):
         self._progress()
 
     def getreply(self) -> tuple[int, bytes]:
-        reply = super().getreply()
+        sock = self.sock
+        if sock is None:
+            raise smtplib.SMTPServerDisconnected("Not connected")
+        # SMTP resets its buffer after STARTTLS. Keep its parser and line limit,
+        # but don't allow an unending reply to renew the timeout with every read.
+        if self.file is None:
+            self._reply_reader = _ReplyReader(sock)
+            self.file = BufferedReader(self._reply_reader)
+        timeout = sock.gettimeout()
+        self._reply_reader.deadline = monotonic() + settings.SCORECARD_SMTP_TIMEOUT
+        try:
+            reply = super().getreply()
+        finally:
+            if self.sock is sock:
+                sock.settimeout(timeout)
         self._progress()
         return reply
 
@@ -221,7 +262,6 @@ class _ProgressSMTP(smtplib.SMTP):
 @dataclass(frozen=True)
 class _Relay:
     smtp: _ProgressSMTP
-    backend: EmailBackend
     sender: str
     envelope_sender: str
 
@@ -272,7 +312,7 @@ def _open_connection(progress: Callable[[], None]) -> _Relay | _Outcome:
     finally:
         if not keep_open:
             smtp.close()
-    return _Relay(smtp, backend, sender, envelope_sender)
+    return _Relay(smtp, sender, envelope_sender)
 
 
 def _refusal(code: int) -> _Outcome:
@@ -283,14 +323,14 @@ def _prepare_submission(relay: _Relay, job: _Job, address: str, pdf: bytes) -> b
     smtp = relay.smtp
     try:
         payload = job.payload
+        recipient = scorecard_wire_address(address)
         message = mail.EmailMultiAlternatives(
-            subject=payload.subject, body=payload.text_body, from_email=relay.sender, to=[address]
+            subject=payload.subject, body=payload.text_body, from_email=relay.sender, to=[recipient]
         )
         message.attach_alternative(payload.html_body, "text/html")
         message.attach(f"team-{job.team_number:02d}-scorecard.pdf", pdf, "application/pdf")
         data = re.sub(rb"(?m)^\.", b"..", message.message(policy=policy.SMTP).as_bytes())
         data += b".\r\n" if data.endswith(b"\r\n") else b"\r\n.\r\n"
-        recipient = relay.backend.prep_address(address)
         code, _ = smtp.mail(relay.envelope_sender)
         if code != 250:
             return _refusal(code)
@@ -347,10 +387,19 @@ class ScorecardSender:
         )
 
     @staticmethod
+    @sync_to_async
+    @transaction.atomic
+    def recover_claims(task_ids: set[int]) -> None:
+        claims = QueuedTask.objects.filter(pk__in=task_ids, status="processing")
+        ids = list(claims.select_for_update(no_key=True).order_by("pk").values_list("pk", flat=True))
+        _mark_interrupted(ScorecardAttempt.objects.filter(task_id__in=ids), timezone.now())
+        claims.filter(pk__in=ids).update(status="pending", next_retry_at=None)
+
+    @staticmethod
     def task_failed(task_id: int) -> None:
         attempts = ScorecardAttempt.objects.filter(task_id=task_id)
         now = timezone.now()
-        attempts.filter(status=Status.SENDING).update(status=Status.UNKNOWN, detail=_INTERRUPTED, finished_at=now)
+        _mark_interrupted(attempts, now)
         attempts.filter(status=Status.QUEUED).update(status=Status.FAILED, detail=_TASK_FAILED, finished_at=now)
 
     async def _connect(self, job: _Job, attempt: ScorecardAttempt, gate: _LoginGate) -> _Relay | None:

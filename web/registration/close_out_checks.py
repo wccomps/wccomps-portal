@@ -139,8 +139,6 @@ def _scorecard_warnings(event: Event | None, capture: CloseOutCapture | None) ->
         else {(school, score.team_number) for school, (score, _) in capture.cards.items() if score.rank is not None}
     )
     if (coverage := dispatch_coverage(event, ranked=cohort)) is not None:
-        from .services import close_out_capture
-
         warnings = []
         if coverage.outstanding:
             warnings.append(
@@ -173,16 +171,12 @@ def _scorecard_warnings(event: Event | None, capture: CloseOutCapture | None) ->
                     link,
                 )
             )
-        frozen = capture if capture is not None else close_out_capture(event)
-        current = {
-            school: card_fingerprint(score.team_number, card)
-            for school, (score, card) in frozen.cards.items()
-            if score.rank is not None
-        }
-        if any(versions != {current.get(school)} for school, versions in coverage.accepted.items()):
+        if capture is not None and any(
+            versions != {card_fingerprint(score.team_number, card)}
+            for school, (score, card) in capture.cards.items()
+            if score.rank is not None and (versions := coverage.accepted.get(school))
+        ):
             warnings.append(CloseOutWarning("An accepted scorecard differs from the card being closed out.", link))
-        if set(current) - coverage.accepted.keys() and coverage.complete:
-            warnings.append(CloseOutWarning("A ranked school has no recorded scorecard acceptance.", link))
         return warnings
     saved = capture.saved if capture is not None else event.results.exists()
     emailed = ScorecardsEmailed.latest(event)

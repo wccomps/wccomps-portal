@@ -91,7 +91,13 @@ def test_admin_searches_by_school_name():
 
 def test_admin_cannot_add_school_info():
     """A team's school is set on the School Info page or by the import, which keep the event's record with it."""
-    assert _admin_client().get("/admin/team/schoolinfo/add/").status_code == 403
+    client = _admin_client()
+    assert client.get(reverse("admin:team_schoolinfo_add")).status_code == 403
+    response = client.post(
+        reverse("admin:team_schoolinfo_add"), {"contact_email": "new@example.edu", "secondary_email": ""}
+    )
+    assert response.status_code == 403
+    assert not SchoolInfo.objects.exists()
 
 
 @pytest.mark.django_db
@@ -118,6 +124,7 @@ def test_admin_cannot_delete_school_info():
     changelist = client.get(reverse("admin:team_schoolinfo_changelist")).content.decode()
 
     assert delete_page.status_code == 403
+    assert client.post(reverse("admin:team_schoolinfo_delete", args=[info.pk]), {"post": "yes"}).status_code == 403
     assert 'value="delete_selected"' not in changelist
     assert SchoolInfo.objects.filter(pk=info.pk).exists()
 
@@ -138,7 +145,7 @@ def test_admin_cannot_move_school_info_to_another_team():
     assert info.team == team
 
 
-def test_admin_save_writes_only_the_contact_fields():
+def test_admin_save_serializes_contact_edits_and_writes_only_contact_fields():
     from django.db import connection
     from django.test.utils import CaptureQueriesContext
 
@@ -150,7 +157,11 @@ def test_admin_save_writes_only_the_contact_fields():
     with CaptureQueriesContext(connection) as queries:
         client.post(url, {"contact_email": "new@e.com", "secondary_email": "", "notes": "late"})
 
-    updates = [q["sql"] for q in queries.captured_queries if q["sql"].startswith('UPDATE "team_schoolinfo"')]
+    sql = [q["sql"] for q in queries.captured_queries]
+    lock = next(i for i, q in enumerate(sql) if "pg_advisory_xact_lock" in q)
+    read = next(i for i, q in enumerate(sql) if 'FROM "team_schoolinfo"' in q)
+    assert lock < read
+    updates = [q for q in sql if q.startswith('UPDATE "team_schoolinfo"')]
     assert len(updates) == 1
     for column in ('"password"', '"school_id"', '"team_id"'):
         assert column not in updates[0]

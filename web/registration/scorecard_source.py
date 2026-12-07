@@ -1,13 +1,16 @@
 """School identity for scorecard delivery, independent of the reusable scoring team number."""
 
 from django.db import connection
-from django.db.models import Exists, F, Q
+from django.db.models import Exists, F, Model, Q
+from orange_team.models import OrangeAssignment
 from scoring.models import (
+    AttackType,
     IncidentReport,
     InjectScore,
     OrangeTeamScore,
     RedTeamScore,
     ScoringExclusion,
+    ScoringTemplate,
     ServiceCorrection,
     ServiceCorrectionBatch,
     ServiceDetail,
@@ -53,22 +56,43 @@ def claim_live_score_slot(assignment: EventTeamAssignment, *, same_holder: bool)
     slot.save(update_fields=["owner", "owner_school"])
 
 
-def _slot_has_scoring_inputs(assignment: EventTeamAssignment) -> bool:
-    # Serialize the empty-slot test with score writes, including unapproved rows that can affect the next card.
-    # A plain exists() misses a source row inserted by a score transaction that hasn't committed yet. SHARE allows
-    # readers but holds back new writes through roster commit. Most roster edits never need this first-use check.
-    team_sources = (Ticket, IncidentReport, InjectScore, OrangeTeamScore, ServiceDetail, ServiceScore, ScoringExclusion)
-    red_teams = RedTeamScore.affected_teams.through
-    tables = ", ".join(
-        connection.ops.quote_name(model._meta.db_table)
-        for model in (*team_sources, RedTeamScore, red_teams, ServiceCorrectionBatch, ServiceCorrection)
+# Orange approval updates the assignment before its score; service sync writes details before summaries.
+_TEAM_SCORE_SOURCES = (
+    OrangeAssignment,
+    Ticket,
+    IncidentReport,
+    InjectScore,
+    OrangeTeamScore,
+    ServiceDetail,
+    ServiceScore,
+    ScoringExclusion,
+)
+
+
+def lock_scorecard_inputs(*, for_capture: bool = False) -> None:
+    """Hold score inputs stable through commit, after taking the school-list lock."""
+    sources: tuple[type[Model], ...] = (
+        *_TEAM_SCORE_SOURCES,
+        RedTeamScore,
+        RedTeamScore.affected_teams.through,
+        ServiceCorrectionBatch,
+        ServiceCorrection,
     )
+    if for_capture:
+        # The first-use check only tests for scores; rendering also reads point scales and attack names.
+        sources = (*sources, ScoringTemplate, AttackType)
+    tables = ", ".join(connection.ops.quote_name(model._meta.db_table) for model in sources)
     with connection.cursor() as cursor:
         cursor.execute(f"LOCK TABLE {tables} IN SHARE MODE")
+
+
+def _slot_has_scoring_inputs(assignment: EventTeamAssignment) -> bool:
+    # A plain exists() can miss a source row inserted by an uncommitted score transaction.
+    lock_scorecard_inputs()
     team_id = assignment.team_id
     inputs = Q(Exists(RedTeamScore.objects.filter(affected_teams=team_id))) | Q(
         Exists(ServiceCorrection.objects.filter(batch__event_id=assignment.event_id, team_id=team_id))
     )
-    for model in team_sources:
+    for model in _TEAM_SCORE_SOURCES:
         inputs |= Q(Exists(model._default_manager.filter(team_id=team_id)))
     return Team.objects.filter(inputs, pk=team_id).exists()

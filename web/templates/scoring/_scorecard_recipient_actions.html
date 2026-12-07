@@ -30,9 +30,9 @@
 {% endif %}
 {% if recipient.can_send %}
     <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}"
+            data-scorecard-advisory="{% if not row.has_capture %}true{% endif %}"
             data-confirm="Queue this scorecard for delivery to {{ recipient.address }}?">
         {% include "scoring/_scorecard_action_fields.html" with token=row.token %}
-        {% if not row.has_capture %}<input type="hidden" name="custom_message" :value="advisory">{% endif %}
         <c-button type="submit" name="action" value="send">
             {% if row.has_capture %}Send Captured Scorecard to{% else %}Send to{% endif %} {{ recipient.address }}
         </c-button>
@@ -50,12 +50,12 @@
 {% endif %}
 {% if recipient.can_send_current %}
     <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}"
+            data-scorecard-advisory="true"
             data-confirm="Capture the current scorecard with the advisory entered here and send it to {{ recipient.address }}? This may send a new version or duplicate an earlier email.">
         {% include "scoring/_scorecard_action_fields.html" with token=row.token %}
         {% if recipient.latest %}
             <input type="hidden" name="attempt_id" value="{{ recipient.latest.pk }}">
         {% endif %}
-        <input type="hidden" name="custom_message" :value="advisory">
         <c-button type="submit" name="action" value="send_current">Send Current Scorecard to {{ recipient.address }}</c-button>
     </c-form>
 {% endif %}

@@ -70,6 +70,9 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
     expect(draft).to_have_value("draft@example.edu")
     expect(page.get_by_role("button", name="Add Address")).to_be_enabled()
+    page.get_by_role("button", name="Add Address").click()
+    expect(page.get_by_text("Scorecard delivery addresses updated.", exact=True)).to_be_visible()
+    expect(page.get_by_role("row").filter(has_text="draft@example.edu")).to_be_visible()
     ServiceScore.objects.filter(team=info.team).update(service_points=Decimal("500"))
     target.get_by_role("button", name=f"Resend Captured Scorecard to {info.contact_email}").click()
     expect(page.get_by_text("Queued scorecard delivery.", exact=True)).to_be_visible()
@@ -77,12 +80,14 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     assert resend.payload_id == original.payload_id
     assert ScorecardAttempt.objects.filter(address=info.secondary_email).count() == 1
     assert not ScorecardAttempt.objects.filter(address="draft@example.edu").exists()
+    advisory = page.get_by_label("Advisory message")
+    advisory.fill("Corrected scores.")
 
     ScorecardAttempt.objects.filter(pk=resend.pk).update(
         status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now()
     )
     expect(target.get_by_role("cell").nth(1)).to_contain_text("Accepted by mail relay")
-    page.get_by_label("Advisory message").fill("Corrected scores.")
+    expect(advisory).to_have_value("Corrected scores.")
     target.get_by_role("button", name=f"Send Current Scorecard to {info.contact_email}").click()
     expect(page.get_by_text("Queued the current scorecard for delivery.", exact=True)).to_be_visible()
     corrected = ScorecardAttempt.objects.get(address=info.contact_email, status=ScorecardAttempt.Status.QUEUED)
@@ -90,6 +95,18 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     assert "Corrected scores." in corrected.payload.text_body
     assert "Review the scoring notes." in original.payload.text_body
     assert ScorecardAttempt.objects.filter(address=info.secondary_email).count() == 1
+
+
+def test_first_individual_delivery_captures_the_advisory_for_the_selected_address(delivery_page):
+    page, origin, event, info = delivery_page
+    team_path = reverse("scoring:event_team_scorecard_delivery", args=[event.pk, info.team.team_number, info.school_id])
+    page.goto(origin + team_path)
+    page.get_by_label("Advisory message").fill("Please review the score breakdown.")
+    page.get_by_role("button", name=f"Send to {info.contact_email}", exact=True).click()
+    expect(page.get_by_text("Queued scorecard delivery.", exact=True)).to_be_visible()
+    attempt = ScorecardAttempt.objects.get()
+    assert attempt.address == info.contact_email
+    assert "Please review the score breakdown." in attempt.payload.text_body
 
 
 def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(delivery_page):

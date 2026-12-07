@@ -1,15 +1,18 @@
 """Durable Gold scorecard actions do not depend on a mail or worker process."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
 
 import pytest
+from django.db import OperationalError, connection, transaction
 from django.utils import timezone
 from registration.models import Event, EventResult, Season
 from registration.services import remove_team_school, set_team_school
 
 from core.models import QueuedTask
 from core.queued_tasks import SendScorecardTeam
+from scoring import dispatch
 from scoring.calculator import compute_standings
 from scoring.dispatch import (
     DeliveryRow,
@@ -20,7 +23,15 @@ from scoring.dispatch import (
     queue_unsent,
     resume_dispatch,
 )
-from scoring.models import ScorecardAttempt, ScorecardDelivery, ScorecardDispatch, ScoringExclusion, ServiceScore
+from scoring.dispatch_coverage import dispatch_coverage
+from scoring.models import (
+    InjectScore,
+    ScorecardAttempt,
+    ScorecardDelivery,
+    ScorecardDispatch,
+    ScoringExclusion,
+    ServiceScore,
+)
 from scoring.scorecard import build_scorecard_context
 from scoring.snapshot import serialize_scorecard
 from team.models import SchoolInfo, Team
@@ -30,6 +41,8 @@ pytestmark = pytest.mark.django_db
 PRIMARY = "coach@example.edu"
 SECONDARY = "alternate@example.edu"
 CORRECTED = "correction@example.edu"
+UNICODE_ADDRESS = "Coach@bücher.example"
+ASCII_ADDRESS = "coach@xn--bcher-kva.example"
 
 
 @pytest.fixture
@@ -171,6 +184,111 @@ def test_unchanged_address_edit_preserves_registration_contact_updates(event: Ev
     updated = _row()
     _act(event, updated, _recipient(updated, CORRECTED), "send")
     assert ScorecardAttempt.objects.get().address == CORRECTED
+
+
+def test_two_idna_spellings_share_one_default_even_when_listed_for_both_schools(event: Event) -> None:
+    SchoolInfo.objects.update(contact_email=UNICODE_ADDRESS, secondary_email=ASCII_ADDRESS)
+    other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
+    set_team_school(other, "Other Example School", contact_email=ASCII_ADDRESS)
+
+    preview = dispatch_overview()
+    (recipient,) = preview.rows[0].recipients
+    assert not recipient.address_conflict
+    assert _bulk(event, preview.roster_token) == 1
+    assert ScorecardAttempt.objects.get().address == UNICODE_ADDRESS
+
+
+def test_idna_registered_and_unlisted_overrides(event: Event) -> None:
+    other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
+    set_team_school(other, "Other Example School", contact_email=ASCII_ADDRESS)
+    row = _row()
+    with pytest.raises(DispatchConflictError, match="listed for a different school"):
+        _act(event, row, _recipient(row), "edit", address=UNICODE_ADDRESS)
+    assert not ScorecardDelivery.objects.exists()
+
+    SchoolInfo.objects.filter(team=other).update(contact_email=SECONDARY)
+    _act(event, row, _recipient(row), "edit", address=UNICODE_ADDRESS)
+    row = _row()
+    _act(event, row, _recipient(row, UNICODE_ADDRESS), "send")
+    accepted = _settle(ScorecardAttempt.Status.ACCEPTED)
+
+    # Old attempts retain their original key. An equivalent spelling still has the same history.
+    ScorecardAttempt.objects.filter(pk=accepted.pk).update(address_key=UNICODE_ADDRESS.casefold())
+    row = _row()
+    _act(event, row, _recipient(row, UNICODE_ADDRESS), "edit", address=ASCII_ADDRESS)
+    row = _row()
+    assert _recipient(row, ASCII_ADDRESS).latest == accepted
+    coverage = dispatch_coverage(event)
+    assert coverage is not None and coverage.complete
+
+
+def test_bulk_skips_transferred_address_without_blocking_other_recipients(event: Event) -> None:
+    SchoolInfo.objects.update(contact_email=UNICODE_ADDRESS, secondary_email=SECONDARY)
+    row = _row()
+    _act(event, row, _recipient(row, UNICODE_ADDRESS), "add", address=CORRECTED)
+    stale = dispatch_overview()
+    recipient_team = Team.objects.get(team_number=1)
+    SchoolInfo.objects.filter(team=recipient_team).update(contact_email=CORRECTED)
+    claimant = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
+    set_team_school(claimant, "Other Example School", contact_email=ASCII_ADDRESS)
+    unrelated = Team.objects.create(team_number=3, team_name="Team 03", is_active=True)
+    unrelated_address = "another@example.test"
+    set_team_school(unrelated, "Unrelated Example School", contact_email=unrelated_address)
+    ServiceScore.objects.create(team=unrelated, service_points=Decimal(275))
+
+    with pytest.raises(DispatchConflictError, match="changed"):
+        _bulk(event, stale.roster_token)
+    preview = dispatch_overview()
+    row = preview.rows[0]
+    blocked = _recipient(row, UNICODE_ADDRESS)
+    assert blocked.address_conflict and not blocked.can_send
+    assert row.bulk_address_keys == {SECONDARY}
+    with pytest.raises(DispatchConflictError, match="listed for a different school"):
+        _act(event, row, blocked, "send")
+    assert _bulk(event, preview.roster_token) == 2
+    assert set(ScorecardAttempt.objects.values_list("address", flat=True)) == {SECONDARY, unrelated_address}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_live_card_captures_standings_and_details_from_one_score_state(event: Event, monkeypatch) -> None:
+    inject = InjectScore.objects.create(
+        team=Team.objects.get(team_number=1),
+        inject_id="fixture-memo",
+        inject_name="Memo graded during capture",
+        points_awarded=Decimal(25),
+        is_approved=False,
+    )
+    roster_token = dispatch_overview().roster_token
+
+    def approve_in_parallel() -> None:
+        try:
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute("SET LOCAL lock_timeout = '150ms'")
+                InjectScore.objects.filter(pk=inject.pk).update(is_approved=True)
+        except OperationalError as exc:
+            if getattr(exc.__cause__, "pgcode", None) != "55P03":
+                raise
+        finally:
+            connection.close()
+
+    def standings_during_approval():
+        standings = compute_standings()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(approve_in_parallel).result()
+        return standings
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dispatch, "compute_standings", standings_during_approval)
+        assert _bulk(event, roster_token) == 1
+
+    old = _settle(ScorecardAttempt.Status.ACCEPTED)
+    assert inject.inject_name not in old.payload.pdf_html
+    InjectScore.objects.filter(pk=inject.pk).update(is_approved=True)
+    row = _row()
+    _act(event, row, _recipient(row), "send_current", confirm=True)
+    new = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
+    assert inject.inject_name in new.payload.pdf_html
+    assert new.payload.fingerprint != old.payload.fingerprint
 
 
 def test_unranked_school_cannot_send_via_bulk_or_individual_action(event: Event) -> None:
@@ -340,6 +458,26 @@ def _pause(event: Event) -> ScorecardDispatch:
         status=ScorecardAttempt.Status.PAUSED, detail="Authentication refused"
     )
     return dispatch
+
+
+def test_resume_checks_destination_of_old_unicode_attempt(event: Event) -> None:
+    SchoolInfo.objects.update(contact_email=UNICODE_ADDRESS)
+    assert _bulk(event, dispatch_overview().roster_token) == 1
+    paused = _pause(event)
+    attempt = ScorecardAttempt.objects.get()
+    ScorecardAttempt.objects.filter(pk=attempt.pk).update(address_key=UNICODE_ADDRESS.casefold())
+    event.close()
+    SchoolInfo.objects.update(contact_email=CORRECTED)
+    other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
+    set_team_school(other, "Other Example School", contact_email=ASCII_ADDRESS)
+
+    overview = dispatch_overview(event.pk)
+    assert not overview.can_resume
+    assert _recipient(overview.rows[0], UNICODE_ADDRESS).resume_conflict
+    with pytest.raises(DispatchConflictError, match="listed for a different school"):
+        resume_dispatch(event_id=event.pk, revision=paused.revision)
+    attempt.refresh_from_db()
+    assert attempt.status == ScorecardAttempt.Status.PAUSED
 
 
 @pytest.mark.parametrize("conflicting_address", [False, True])

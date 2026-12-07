@@ -1,15 +1,16 @@
-"""An event that is open, finalized, or holds assignments or results is season history: it can't be deleted, nor can
-its season. Only this check guards open and assigned events; for finalized ones it explains what the PROTECT on
-results and archives would refuse."""
+"""Events with live assignments, finalized results, or delivery attempts are retained with their season."""
 
 from datetime import date
 
 import pytest
 from django.contrib.messages import get_messages
+from django.db.models.deletion import ProtectedError
 from django.test import Client
 from django.urls import reverse
+from scoring.models import ScorecardAttempt, ScorecardDelivery, ScorecardDispatch, ScorecardPayload, ScorecardRecipient
 
 from registration.models import Event, EventResult, EventTeamAssignment, School, Season
+from registration.services import cancel_event, set_team_school
 from team.models import Team
 
 pytestmark = pytest.mark.django_db
@@ -46,11 +47,52 @@ def _with_result(season):
     return event
 
 
+def _delivery(event, assignment):
+    return ScorecardDelivery.objects.create(
+        dispatch=ScorecardDispatch.objects.create(event=event),
+        team=assignment.team,
+        school=assignment.school,
+        assignment_id=assignment.pk,
+        team_number=assignment.team.team_number,
+        school_name=assignment.school.name,
+    )
+
+
+def _with_attempt(season):
+    event = _event(season, is_active=True)
+    team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
+    set_team_school(team, "Example University", contact_email="coach@example.edu")
+    delivery = _delivery(event, event.team_assignments.get())
+    recipient = ScorecardRecipient.objects.create(
+        delivery=delivery, address="coach@example.edu", address_key="coach@example.edu"
+    )
+    payload = ScorecardPayload.objects.create(
+        delivery=delivery, subject="Scorecard", text_body="Your scorecard", html_body="<p>Your scorecard</p>"
+    )
+    attempt = ScorecardAttempt.objects.create(
+        recipient=recipient,
+        payload=payload,
+        address=recipient.address,
+        address_key=recipient.address_key,
+        requested_by="gold",
+        status=ScorecardAttempt.Status.UNKNOWN,
+    )
+
+    event = cancel_event(event, "gold")
+
+    attempt.refresh_from_db()
+    assert attempt.status == ScorecardAttempt.Status.UNKNOWN
+    assert not event.is_active and not event.is_finalized
+    assert not event.team_assignments.exists()
+    return event
+
+
 KEPT = {
     "open": (lambda season: _event(season, is_active=True), "is open"),
     "finalized": (lambda season: _event(season, is_finalized=True), "has finalized results"),
     "results": (_with_result, "has finalized results"),
     "assignments": (_assigned, "has schools assigned to teams"),
+    "attempts": (_with_attempt, "has scorecard delivery attempts"),
 }
 
 
@@ -69,8 +111,12 @@ def test_a_kept_event_is_not_deleted_and_says_why(gold_client, season, kind):
     assert any(reason in str(m) for m in get_messages(response.wsgi_request))
 
 
-def test_an_unused_event_is_deleted(gold_client, season):
-    event = _event(season)
+@pytest.mark.parametrize("has_draft", [False, True])
+def test_an_unused_event_is_deleted(gold_client, season, has_draft):
+    event = _assigned(season) if has_draft else _event(season)
+    if has_draft:
+        _delivery(event, event.team_assignments.get())
+        event.team_assignments.all().delete()
 
     gold_client.post(reverse("registration_event_delete", args=[event.pk]))
 
@@ -99,6 +145,17 @@ def test_a_season_with_only_unused_events_is_deleted(gold_client, season):
 
     assert not Season.objects.filter(pk=season.pk).exists()
     assert not Event.objects.exists()
+
+
+@pytest.mark.parametrize("through_season", [False, True])
+def test_database_model_deletion_cannot_cascade_through_retained_attempts(season, through_season):
+    event = _with_attempt(season)
+    target = season if through_season else event
+
+    with pytest.raises(ProtectedError):
+        target.delete()
+
+    assert ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=event.pk).exists()
 
 
 @pytest.fixture

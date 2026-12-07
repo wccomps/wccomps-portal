@@ -440,7 +440,10 @@ Packets use `DEFAULT_FROM_EMAIL` and, when set, `DEFAULT_REPLY_TO_EMAIL`. The pa
 only with synthetic data.
 
 Scorecard delivery runs in the **worker**, not in the browser request. Give the worker the SMTP settings, sender
-address and network access required by the relay. If the relay restricts senders by IP, check the worker's egress.
+address and network access required by the relay. The relay must support SMTP AUTH, even on loopback: set
+`EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` on the worker. If the relay restricts senders by IP, check the
+worker's egress.
+
 Run one worker replica with the Recreate deployment strategy. Apply the migrations, replace the old worker, and
 verify the new worker is ready before setting `SCORECARD_DELIVERY_ENABLED=true` on the web processes. It defaults
 to false: workers from before this feature cannot process scorecard jobs. Before rolling the worker back, disable
@@ -454,7 +457,7 @@ not that it arrived in an inbox. If a send is interrupted after submission may h
 records for that address before reconciling it. Do not resend an entire event to recover one uncertain address.
 Earlier bulk totals are not per-address records. An explicit authentication refusal pauses new submissions for
 that event; work already submitted may still finish. Fix the worker or relay configuration before resuming.
-If a paused destination is no longer correct, cancel that unsubmitted attempt before resuming the others.
+If a paused destination is no longer correct, cancel that paused attempt before resuming eligible deliveries.
 Sending corrected scores is a separate, deliberate action from resending a captured scorecard.
 
 ### Error alerts

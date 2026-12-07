@@ -3,6 +3,7 @@ import zipfile
 
 from django.contrib import messages
 from django.core.exceptions import BadRequest, ValidationError
+from django.db.models import Exists, OuterRef, Q
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.utils import timezone
@@ -24,6 +25,7 @@ from ..dispatch import (
     resume_dispatch,
 )
 from ..forms import ScorecardDeliveryActionForm, ScorecardDispatchForm, ScorecardResumeForm
+from ..models import ScorecardAttempt
 from ..scorecard import ScorecardPeerContext, build_peer_context, build_scorecard_context
 from ..scorecard_pdf import render_scorecard_pdf
 
@@ -103,7 +105,10 @@ def email_scorecards(request: HttpRequest, event_id: int | None = None) -> HttpR
     if overview.live:
         context["dispatch_form"] = ScorecardDispatchForm()
     if event_id is None:
-        context["past_events"] = Event.objects.filter(is_active=False, is_finalized=True).order_by("-date", "-pk")
+        attempts = ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=OuterRef("pk"))
+        context["past_events"] = Event.objects.filter(
+            Q(is_finalized=True) | Exists(attempts), is_active=False
+        ).order_by("-date", "-pk")
         context["landing"] = True
     return render(request, "scoring/email_scorecards_confirm.html", context)
 

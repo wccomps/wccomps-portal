@@ -150,7 +150,7 @@ def scored_teams() -> QuerySet[Team]:
 class EventStage:
     """The stage, the open event, whether the competition runs, whether there is any live data (scores, tickets,
     Discord links, ...), whether any event was closed out before, whether a packet went out for the open event, and
-    whether the scorecards were emailed for the scores now live."""
+    whether there is scorecard delivery coverage or a legacy bulk receipt."""
 
     stage: Stage
     event: Event | None

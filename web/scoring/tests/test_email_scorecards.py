@@ -7,7 +7,7 @@ import pytest
 from django.urls import reverse
 from django.utils import timezone
 from registration.models import Event, EventTeamAssignment, School, Season
-from registration.services import set_team_school
+from registration.services import cancel_event, set_team_school
 from registration.stage import ScorecardsEmailed
 
 from core.tests.roles import role_user
@@ -241,6 +241,7 @@ def test_settled_pause_requires_conflicting_address_cancellation_and_never_reque
     assert attempt.status == ScorecardAttempt.Status.CANCELED
     assert attempt.reconciled_at
     assert attempt.reconciled_by == attempt.requested_by
+    assert b"Canceled while paused" in client.get(_team_url(event, info)).content
 
     client.post(resume_url, {**resume_data, "revision": 0})
     assert not ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).exists()
@@ -249,6 +250,43 @@ def test_settled_pause_requires_conflicting_address_cancellation_and_never_reque
     assert unknown.status == ScorecardAttempt.Status.UNKNOWN
     resumed = ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).values_list("address", flat=True)
     assert list(resumed) == [info.secondary_email]
+
+
+def test_landing_links_canceled_event_with_attempts(client, roster):
+    event, (info, _, _) = roster
+    _bulk_post(client, event)
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
+    ServiceScore.objects.all().delete()
+    cancel_event(event, "gold")
+    unused = Event.objects.create(
+        season=event.season, name="Unplayed Event", event_type=event.event_type, date=date(2026, 1, 17)
+    )
+    history_url = reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    landing = client.get(reverse("scoring:email_scorecards"))
+    assert history_url.encode() in landing.content
+    assert reverse("scoring:event_scorecard_delivery", args=[unused.pk]).encode() not in landing.content
+    history = client.get(history_url)
+    assert _team_url(event, info).encode() in history.content
+    assert b"Accepted by mail relay" in history.content
+
+
+def test_address_listed_only_for_another_school_is_marked_excluded_on_review(client, roster):
+    event, (first, second, _) = roster
+    url = _team_url(event, first)
+    page = client.get(url)
+    _address_post(
+        client,
+        event,
+        first,
+        {"token": page.context["row"].edit_token, "action": "add", "address": "new@example.edu"},
+    )
+    SchoolInfo.objects.filter(pk=first.pk).update(contact_email="coach-change@example.edu")
+    SchoolInfo.objects.filter(pk=second.pk).update(contact_email=first.contact_email)
+
+    page = client.get(url)
+    assert b"Listed for a different school. Excluded from new delivery." in page.content
+    assert b"Send to coach@example.edu" not in page.content
+    assert b"Send to alternate@example.edu" in page.content
 
 
 def test_old_team_link_and_poll_never_expose_replacement_school(client, roster):

@@ -18,7 +18,7 @@ from registration.close_out_checks import (
     scorecards_fingerprint,
 )
 from registration.models import Event, Season
-from registration.services import set_team_school
+from registration.services import close_out_capture, set_team_school
 from registration.stage import ScorecardsEmailed
 from registration.tests.shown import close_reviewed_event
 from team.models import Team
@@ -77,7 +77,7 @@ def test_one_tracked_send_does_not_complete_the_event_and_changed_cards_still_wa
     assert event_stage().scorecards_emailed
     assert close_out_warnings(event) == []
     ServiceScore.objects.filter(team=_team()).update(service_points=Decimal(500))
-    assert close_out_warnings(event) == [
+    assert close_out_warnings(event, close_out_capture(event)) == [
         CloseOutWarning("An accepted scorecard differs from the card being closed out.", EMAIL)
     ]
 

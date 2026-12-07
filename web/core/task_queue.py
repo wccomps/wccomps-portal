@@ -224,6 +224,17 @@ class QueueProcessor[P: TaskPayload](ABC):
         task.status = "processing"
 
         try:
+            await self._run_claimed_task(task)
+        except Exception:
+            self._on_claim_escaped(task)
+            raise
+
+    def _on_claim_escaped(self, task: QueuedTask) -> None:
+        """A handler or an outcome write raised after a successful claim."""
+        return None
+
+    async def _run_claimed_task(self, task: QueuedTask) -> None:
+        try:
             task_result = await self.dispatch(self._payload(task), task)
         except PermanentTaskError as error:
             if await self._record(task, status="failed", error_message=str(error)):

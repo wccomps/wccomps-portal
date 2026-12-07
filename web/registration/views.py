@@ -19,7 +19,7 @@ from core.auth_utils import require_permission
 from core.form_errors import fields_with_errors
 from core.form_renderer import PortalFormRenderer
 from core.utils import client_ip, list_filters, optional_int, requested_sort, stable_order
-from team.models import SchoolInfo
+from team.models import SchoolInfo, Team
 
 from .forms import EventForm, RegistrationForm, RejectRegistrationForm, SeasonForm, ShownSchoolForm
 from .locks import school_list_lock
@@ -564,9 +564,12 @@ def assign_teams(request: HttpRequest, event_id: int) -> HttpResponse:
             return redirect("registration_event_detail", event_id=event_id)
 
         random.shuffle(available_teams)
+        selected_teams = available_teams[: len(registrations_to_assign)]
+        # Service sync locks Team rows before writing scores. Take every selected row before checking score ownership.
+        Team.objects.filter(pk__in=[team.pk for team in selected_teams]).lock()
 
         assigned = 0
-        for team, (registration, contact_email) in zip(available_teams, registrations_to_assign, strict=False):
+        for team, (registration, contact_email) in zip(selected_teams, registrations_to_assign, strict=True):
             # Each in its own savepoint: a school claimed meanwhile skips just this one
             try:
                 with transaction.atomic():

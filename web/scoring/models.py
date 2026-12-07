@@ -828,13 +828,13 @@ class ScorecardAttempt(models.Model):
         FAILED = "failed", "Not accepted by mail relay"
         UNKNOWN = "unknown", "Needs reconciliation"
         PAUSED = "paused", "Mail paused"
-        CANCELED = "canceled", "Canceled before submission"
+        CANCELED = "canceled", "Canceled while paused"
 
     class Reconciliation(models.TextChoices):
         ACCEPTED = "accepted", "Confirmed accepted"
         FAILED = "failed", "Confirmed not submitted"
 
-    recipient = models.ForeignKey(ScorecardRecipient, on_delete=models.CASCADE, related_name="attempts")
+    recipient = models.ForeignKey(ScorecardRecipient, on_delete=models.PROTECT, related_name="attempts")
     task = models.ForeignKey("core.QueuedTask", null=True, on_delete=models.SET_NULL, related_name="+")
     payload = models.ForeignKey(ScorecardPayload, on_delete=models.RESTRICT, related_name="attempts")
     address = models.EmailField()

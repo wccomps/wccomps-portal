@@ -3,10 +3,10 @@
 from collections.abc import Set
 from dataclasses import dataclass, field
 
-from django.db.models import Q
 from registration.models import Event
 
 from .calculator import get_leaderboard
+from .dispatch import scorecard_address_key
 from .models import ScorecardAttempt, ScorecardDelivery, ScorecardRecipient
 
 
@@ -41,28 +41,27 @@ def dispatch_coverage(event: Event, *, ranked: Set[tuple[int | None, int]] | Non
         if (school, slot) in ranked
     }
     attempts = attempts.filter(recipient__delivery_id__in=deliveries)
-    per_address = ("recipient__delivery_id", "address_key")
-    last = attempts.order_by(*per_address, "-pk").distinct(*per_address)
-    latest = {
-        (delivery, address): (resolution or status, fingerprint)
-        for delivery, address, status, resolution, fingerprint in last.values_list(
-            *per_address, "status", "reconciliation", "payload__fingerprint"
-        )
-    }
-    # A refused resend does not take back an earlier acceptance of the same content.
-    accepted = {
-        (delivery, address): fingerprint
-        for delivery, address, fingerprint in last.filter(
-            Q(status=ScorecardAttempt.Status.ACCEPTED) | Q(reconciliation=ScorecardAttempt.Reconciliation.ACCEPTED)
-        ).values_list(*per_address, "payload__fingerprint")
-    }
+    latest: dict[tuple[int, str], tuple[str, str]] = {}
+    accepted: dict[tuple[int, str], str] = {}
+    # Recompute address keys so older Unicode and ASCII spellings still share their delivery history.
+    for delivery, address, status, resolution, fingerprint in (
+        attempts.order_by("-pk")
+        .values_list("recipient__delivery_id", "address", "status", "reconciliation", "payload__fingerprint")
+        .iterator()
+    ):
+        key = (delivery, scorecard_address_key(address))
+        recorded_status = resolution or status
+        latest.setdefault(key, (recorded_status, fingerprint))
+        # A refused resend does not take back an earlier acceptance of the same content.
+        if recorded_status == ScorecardAttempt.Status.ACCEPTED:
+            accepted.setdefault(key, fingerprint)
     coverage = DispatchCoverage(untracked=len(ranked) - len(deliveries))
     addressed = set()
     for delivery, address in ScorecardRecipient.objects.filter(delivery_id__in=deliveries, enabled=True).values_list(
-        "delivery_id", "address_key"
+        "delivery_id", "address"
     ):
         addressed.add(delivery)
-        key = (delivery, address)
+        key = (delivery, scorecard_address_key(address))
         delivered = accepted.get(key)
         if delivered is not None:
             coverage.accepted.setdefault(deliveries[delivery], set()).add(delivered)

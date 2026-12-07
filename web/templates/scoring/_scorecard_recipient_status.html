@@ -12,4 +12,8 @@
     Not sent
 {% endif %}
 {% if not recipient.enabled %}· Inactive address{% endif %}
-{% if recipient.resume_conflict %}· Listed for a different school. Cancel this attempt before resuming.{% endif %}
+{% if recipient.resume_conflict %}
+    · Listed for a different school. Cancel this attempt before resuming.
+{% elif recipient.address_conflict %}
+    · Listed for a different school. Excluded from new delivery.
+{% endif %}

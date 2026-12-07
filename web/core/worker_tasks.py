@@ -29,7 +29,7 @@ from core.queued_tasks import (
 )
 from core.services.ops import notify_ops
 from core.task_backends import TaskBackend
-from core.task_queue import QueueProcessor, TaskProgress, _target
+from core.task_queue import QueueProcessor, TaskProgress, _nothing, _target
 from core.utils import run_blocking, shorten
 from team.models import Team
 
@@ -51,6 +51,10 @@ class WorkerQueueProcessor(QueueProcessor[WorkerTask]):
     heartbeat_name = QUEUE_WORKER
     REPLAYABLE_AFTER_RESTART = (SendScorecardTeam.task_type,)
 
+    def __init__(self, *, on_start: Callable[[str], None] = _nothing, on_pass: Callable[[], None] = _nothing) -> None:
+        super().__init__(on_start=on_start, on_pass=on_pass)
+        self._stranded_scorecards: set[int] = set()
+
     @cached_property
     def scorecards(self) -> ScorecardSender:
         return ScorecardSender(self.on_pass)
@@ -58,6 +62,18 @@ class WorkerQueueProcessor(QueueProcessor[WorkerTask]):
     async def recover_stranded(self) -> None:
         await self.scorecards.recover_interrupted()
         await super().recover_stranded()
+
+    def _on_claim_escaped(self, task: QueuedTask) -> None:
+        if task.task_type == SendScorecardTeam.task_type:
+            self._stranded_scorecards.add(task.pk)
+
+    async def process_pending(self) -> None:
+        # The previous batch has drained. Recover only claims this processor lost,
+        # and keep them for the next poll if the database is still unavailable.
+        if self._stranded_scorecards:
+            await self.scorecards.recover_claims(self._stranded_scorecards)
+            self._stranded_scorecards.clear()
+        await super().process_pending()
 
     def _on_failed(self, task: QueuedTask) -> None:
         if task.task_type == SendScorecardTeam.task_type:

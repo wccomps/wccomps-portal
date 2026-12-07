@@ -4,10 +4,23 @@ from queue import Queue
 from time import monotonic, sleep
 
 import pytest
+from django.contrib.auth.models import User
 from django.db import connection, transaction
-from scoring.models import InjectScore
+from django.test import Client
+from django.urls import reverse
+from orange_team.models import OrangeAssignment, OrangeCheck
+from scoring.models import InjectScore, ServiceScore
 
-from registration.models import Event, EventResult, EventTeamAssignment, School, Season
+from registration.models import (
+    Event,
+    EventResult,
+    EventTeamAssignment,
+    RegistrationContact,
+    RegistrationEventEnrollment,
+    School,
+    Season,
+    TeamRegistration,
+)
 from registration.scorecard_source import LIVE_OWNERSHIP_UNPROVEN, live_scorecard_assignments, saved_scorecard
 from registration.services import (
     SchoolListRow,
@@ -65,6 +78,26 @@ def test_a_clean_imported_slot_keeps_proof_until_a_school_handover(event):
     _school(first, "School Four")
     _school(first, original.school.name)
     assert live_scorecard_assignments(event) == set()
+
+
+@pytest.mark.parametrize("verified", [True, False], ids=["known-owner", "unverified-legacy"])
+def test_rename_to_an_existing_school_record_keeps_only_established_proof(event, verified):
+    team = _slot(1)
+    if verified:
+        import_school_list(event, [_row(team, "Original College")], "gold")
+    else:
+        event.open()
+        school = School.for_name("Original College")
+        EventTeamAssignment.objects.create(event=event, team=team, school=school)
+        _school(team, school.name)
+    renamed_school = School.for_name("Renamed College")
+    _grade(team)
+
+    set_team_school(team, renamed_school.name, contact_email="coach@example.edu", rename=True)
+
+    assignment = event.team_assignments.get(team=team)
+    assert assignment.school_id == renamed_school.pk
+    assert live_scorecard_assignments(event) == ({assignment.pk} if verified else set())
 
 
 def test_late_school_on_a_clean_unused_slot_is_not_blocked_by_another_slots_grade(event):
@@ -153,36 +186,78 @@ def test_close_out_does_not_make_ambiguous_score_ownership_authoritative_for_ema
     assert outcome.event.results.get(school=replacement).rank is not None
 
 
+def _orange_grade(team):
+    volunteer = User.objects.create_user("orange-volunteer")
+    check = OrangeCheck.objects.create(title="Synthetic service check", max_points=10)
+    OrangeAssignment.objects.create(team=team, user=volunteer, orange_check=check, status="submitted", score=10)
+
+
+def _in_background(callback, pid_queue):
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_backend_pid()")
+            pid_queue.put(cursor.fetchone()[0])
+        return callback()
+    finally:
+        connection.close()
+
+
+def _wait_for_roster_to_block_on_our_transaction(assignment, pid):
+    deadline = monotonic() + 5
+    while not assignment.done():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", [pid])
+            if cursor.fetchone()[0]:
+                return
+        assert monotonic() < deadline, "Assignment did not reach the score writer's transaction"
+        sleep(0.005)
+
+
 @pytest.mark.django_db(transaction=True)
-def test_assignment_cannot_miss_a_score_write_that_has_not_committed(event):
+@pytest.mark.parametrize("write_grade", [_grade, _orange_grade], ids=["inject", "orange-pregrade"])
+def test_assignment_cannot_miss_a_score_write_that_has_not_committed(event, write_grade):
     first, second = _slot(1), _slot(2)
     import_school_list(event, [_row(first, "School One")], "gold")
     assigning_pid: Queue[int] = Queue()
 
-    def assign():
-        try:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT pg_backend_pid()")
-                assigning_pid.put(cursor.fetchone()[0])
-            _school(second, "School Two")
-        finally:
-            connection.close()
-
     with ThreadPoolExecutor(max_workers=1) as pool:
         with transaction.atomic():
-            _grade(second)
-            assignment = pool.submit(assign)
-            pid = assigning_pid.get(timeout=5)
-            # Let the assignment reach the database barrier, then commit the already-written grade.
-            # Without the barrier the roster write completes and wrongly claims the not-yet-visible grade.
-            deadline = monotonic() + 5
-            while not assignment.done():
-                with connection.cursor() as cursor:
-                    cursor.execute("SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", [pid])
-                    if cursor.fetchone()[0]:
-                        break
-                assert monotonic() < deadline, "Assignment did not reach the score writer's transaction"
-                sleep(0.005)
+            write_grade(second)
+            assignment = pool.submit(_in_background, lambda: _school(second, "School Two"), assigning_pid)
+            # This write must be seen after it commits, even for an Orange grade not yet approved into a score.
+            _wait_for_roster_to_block_on_our_transaction(assignment, assigning_pid.get(timeout=5))
         assignment.result(timeout=5)
 
     assert event.team_assignments.get(team=second).pk not in live_scorecard_assignments(event)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_assign_teams_locks_all_selected_slots_before_service_score_tables(event, gold_team_user, monkeypatch):
+    monkeypatch.setattr("registration.views.random.shuffle", lambda teams: teams.sort(key=lambda team: team.pk))
+
+    event.open()
+    first = Team.objects.create(team_number=1, team_name="Team 01", is_active=False)
+    second = Team.objects.create(team_number=2, team_name="Team 02", is_active=False)
+    for name in ("School One", "School Two"):
+        reg = TeamRegistration.objects.create(school_name=name, status="approved")
+        RegistrationContact.objects.create(registration=reg, role="captain", name="Captain", email="cap@example.edu")
+        RegistrationEventEnrollment.objects.create(registration=reg, event=event)
+    client = Client()
+    client.force_login(gold_team_user)
+    url = reverse("registration_assign_teams", args=[event.pk])
+    assigning_pid: Queue[int] = Queue()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            Team.objects.filter(pk=second.pk).lock()
+            assignment = pool.submit(_in_background, lambda: client.post(url), assigning_pid)
+            _wait_for_roster_to_block_on_our_transaction(assignment, assigning_pid.get(timeout=5))
+            # If Assign Teams locked the tables after locking only the first slot (or no slots), this write times out.
+            with connection.cursor() as cursor:
+                cursor.execute("SET LOCAL lock_timeout = '1s'")
+            ServiceScore.objects.create(team=second, service_points=5)
+        response = assignment.result(timeout=5)
+
+    assert response.status_code == 302
+    assert live_scorecard_assignments(event) == {event.team_assignments.get(team=first).pk}
+    assert event.team_assignments.filter(team=second).exists()

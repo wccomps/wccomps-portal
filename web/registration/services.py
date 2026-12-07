@@ -13,7 +13,7 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 from packets.models import Packet, packets_sent
 from scoring.calculator import Standing, compute_standings
 from scoring.export import CloseOutExport, export_all_zip_bytes
-from scoring.models import QuotientMetadataCache, ServiceDetail, ServiceScore
+from scoring.models import QuotientMetadataCache, ScorecardAttempt, ServiceDetail, ServiceScore
 from scoring.scorecard import build_peer_context, build_scorecard_context
 from scoring.service_corrections import correction_problem
 from scoring.snapshot import (
@@ -235,7 +235,11 @@ def set_team_school(
         elif assignment.school_id != school.pk or (registration and assignment.registration_id != registration.pk):
             # Another school's registration doesn't follow the team to its new school
             if assignment.school_id != school.pk:
-                EventScoreSlot.objects.update_or_create(event=event, team=team, defaults={"owner": None})
+                proof = EventScoreSlot.objects.filter(
+                    event=event, team=team, owner=assignment, owner_school_id=assignment.school_id
+                )
+                if not (renaming and assignment.school_id == held and proof.update(owner_school=school)):
+                    EventScoreSlot.objects.update_or_create(event=event, team=team, defaults={"owner": None})
             assignment.school = school
             assignment.registration = registration
             assignment.save(update_fields=["school", "registration"])
@@ -1165,7 +1169,7 @@ class EventKeptError(Exception):
 
 
 def event_delete_problem(event: Event) -> str:
-    """Why the event can't be deleted, or ''. Open, finalized and assigned events are kept as season history."""
+    """Why an event must be kept as season history, or '' if it can be deleted."""
     if event.is_active:
         return f"{event} is open: the live scores and school list belong to it."
     if event.is_finalized or EventResult.objects.filter(event=event).exists():
@@ -1174,6 +1178,8 @@ def event_delete_problem(event: Event) -> str:
         return f"{event} has schools assigned to teams, which are kept as the season's history."
     if Packet.objects.sent().filter(event=event).exists():
         return f"Packets were sent for {event}; they are kept with it."
+    if ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=event.pk).exists():
+        return f"{event} has scorecard delivery attempts, which are kept with it."
     return ""
 
 
