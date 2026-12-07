@@ -110,7 +110,7 @@ class EventAdmin(PortalModelAdmin[Event]):
     inlines = [EventTeamAssignmentInline]
     # Opening an event here would skip recording the school list at it; the school list import and Close Out open
     # events. Only Close Out writes is_finalized, under the school list lock, after freezing the results.
-    readonly_fields = ["is_active", "is_finalized"]
+    readonly_fields = ["is_active", "is_finalized", "roster_state"]
 
     def has_delete_permission(self, request: HttpRequest, obj: Event | None = None) -> bool:
         # The admin also asks per selected object in a bulk delete; the registration pages say why
@@ -122,8 +122,8 @@ class EventAdmin(PortalModelAdmin[Event]):
         if not change:
             super().save_model(request, obj, form, change)
             return
-        # A full save would write back the flags read with the page, undoing an open, close or close-out made since
-        kept = ("id", "is_active", "is_finalized")
+        # A full save could undo a transition made while this form was open.
+        kept = ("id", "is_active", "is_finalized", "roster_state")
         obj.save(update_fields=[f.name for f in Event._meta.concrete_fields if f.name not in kept])
 
 

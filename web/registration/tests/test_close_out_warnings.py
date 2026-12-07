@@ -31,7 +31,7 @@ NOT_EMAILED = CloseOutWarning("No bulk scorecard send is recorded for this event
 
 
 @pytest.fixture
-def event():
+def setup_event():
     season = Season.objects.create(name="2026", year=2026, is_active=True)
     event = Event.objects.create(
         season=season, name="Inv", event_type="invitational", date=date(2026, 10, 3), is_active=True
@@ -41,6 +41,13 @@ def event():
         set_team_school(team, f"School {number}", contact_email=f"c{number}@example.edu")
         ServiceScore.objects.create(team=team, service_points=Decimal(points))
     return event
+
+
+@pytest.fixture
+def event(setup_event):
+    setup_event.roster_state = Event.RosterState.FROZEN
+    setup_event.save(update_fields=["roster_state"])
+    return setup_event
 
 
 def _emailed(event, sent=2, failed=0):
@@ -84,7 +91,7 @@ def test_one_tracked_send_does_not_complete_the_event_and_changed_cards_still_wa
 
 
 @pytest.mark.django_db(transaction=True)
-def test_delivery_coverage_follows_ranked_school_and_slot_not_old_assignment_row(event):
+def test_delivery_coverage_counts_newly_ranked_school(setup_event):
     from scoring.dispatch import dispatch_overview, queue_unsent
     from scoring.models import ScorecardAttempt
 
@@ -92,15 +99,13 @@ def test_delivery_coverage_follows_ranked_school_and_slot_not_old_assignment_row
 
     later = Team.objects.create(team_number=3, team_name="Team 03", is_active=True)
     set_team_school(later, "School 3", contact_email="c3@example.edu")
+    event = setup_event
+    event.roster_state = Event.RosterState.FROZEN
+    event.save(update_fields=["roster_state"])
     assert queue_unsent(event_id=event.pk, roster_token=dispatch_overview().roster_token, actor="gold") == 2
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED)
     assert event_stage().scorecards_emailed
 
-    assignment = event.team_assignments.get(team=_team())
-    school = assignment.school
-    assignment.delete()
-    event.team_assignments.create(team=_team(), school=school)
-    assert event_stage().scorecards_emailed
     ServiceScore.objects.create(team=later, service_points=Decimal(125))
     assert not event_stage().scorecards_emailed
     assert CloseOutWarning("1 ranked school has no delivery record.", EMAIL) in close_out_warnings(event)

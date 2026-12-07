@@ -163,7 +163,7 @@ def _delivery_redirect(
 
 
 def _refused_delivery(request: HttpRequest, event_id: int | None, team_number: int | None) -> HttpResponse:
-    # The team-and-school page on the submitted form may no longer exist after a rename.
+    # The submitted team page may no longer be available after the event closes.
     if event_id is None or not Event.objects.filter(pk=event_id).exists():
         return _delivery_redirect()
     if team_number is not None:

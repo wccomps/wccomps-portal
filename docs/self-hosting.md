@@ -451,6 +451,11 @@ new submissions on every web replica and drain or resolve the outstanding jobs w
 Scorecards require SMTP; non-loopback relays require certificate-verified TLS. The worker uses its configured
 `DEFAULT_FROM_EMAIL`. `SCORECARD_SEND_CONCURRENCY` limits parallel team jobs (default 3).
 
+Finish assigning schools to team numbers before starting the competition. The first Start freezes that event's
+roster; Stop does not unlock it. Gold can still correct a delivery address. If an event was open at upgrade,
+or already had scores when Start locked its roster, only saved school scorecards can be sent. A present-day
+assignment is not evidence of who earned earlier scores.
+
 Gold can leave the scorecard delivery page and return to see each address's status. Correcting an address there
 does not change school registration or packet contacts. **Accepted** means the relay acknowledged the message,
 not that it arrived in an inbox. If a send is interrupted after submission may have started, check the relay's

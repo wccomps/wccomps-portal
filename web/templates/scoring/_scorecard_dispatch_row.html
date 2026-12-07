@@ -6,6 +6,8 @@
             Delivery in progress
         {% elif overview.live and not row.available %}
             Unavailable for new delivery
+        {% elif overview.live and row.source_error %}
+            {{ row.source_error }}
         {% elif overview.live and not row.ranked %}
             Not ranked
         {% elif not row.recipients %}

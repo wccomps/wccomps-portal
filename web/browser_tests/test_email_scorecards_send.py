@@ -12,6 +12,7 @@ from registration.models import Event, Season
 from registration.services import set_team_school
 from scoring.models import ScorecardAttempt, ScorecardDispatch, ScoringTemplate, ServiceScore
 
+from core.models import CompetitionConfig
 from core.tests.roles import role_user
 from team.models import Team
 
@@ -34,6 +35,10 @@ def delivery_page(live_server, pw_browser, settings):
     )
     ScoringTemplate.objects.create(service_max=Decimal("1000"))
     ServiceScore.objects.create(team=team, service_points=Decimal("490"))
+    event.roster_state = Event.RosterState.FROZEN
+    event.save(update_fields=["roster_state"])
+    config = CompetitionConfig.get_config()
+    CompetitionConfig.objects.filter(pk=config.pk).update(applications_enabled=True, started_this_window=True)
     context = create_session_context(pw_browser, live_server, operator)
     page = context.new_page()
     page.on("dialog", lambda dialog: dialog.accept())
@@ -97,10 +102,15 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     assert ScorecardAttempt.objects.filter(address=info.secondary_email).count() == 1
 
 
-def test_first_individual_delivery_captures_the_advisory_for_the_selected_address(delivery_page):
+def test_first_individual_delivery_while_stopped_captures_the_advisory_for_the_selected_address(delivery_page):
     page, origin, event, info = delivery_page
+    # The persisted Stop state leaves the event open and the roster frozen.
+    config = CompetitionConfig.get_config()
+    CompetitionConfig.objects.filter(pk=config.pk).update(applications_enabled=False, started_this_window=False)
     team_path = reverse("scoring:event_team_scorecard_delivery", args=[event.pk, info.team.team_number, info.school_id])
-    page.goto(origin + team_path)
+    page.goto(origin + reverse("scoring:email_scorecard", args=[info.team.team_number]))
+    expect(page).to_have_url(origin + team_path)
+    expect(page.get_by_role("heading", name=info.school_name, exact=False)).to_be_visible()
     page.get_by_label("Advisory message").fill("Please review the score breakdown.")
     page.get_by_role("button", name=f"Send to {info.contact_email}", exact=True).click()
     expect(page.get_by_text("Queued scorecard delivery.", exact=True)).to_be_visible()
@@ -137,3 +147,23 @@ def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(deli
     expect(page.get_by_text("Resumed scorecard delivery for 1 team(s).", exact=True)).to_be_visible()
     assert ScorecardAttempt.objects.get(address=info.contact_email).status == ScorecardAttempt.Status.CANCELED
     assert ScorecardAttempt.objects.get(address=info.secondary_email).status == ScorecardAttempt.Status.QUEUED
+
+
+def test_gold_can_correct_a_contact_but_not_replace_the_started_events_school(delivery_page):
+    page, origin, event, info = delivery_page
+    school_id = info.school_id
+    page.goto(origin + reverse("registration_event_detail", args=[event.pk]))
+    expect(page.get_by_text("Team numbers are locked for this event.", exact=False)).to_be_visible()
+    expect(page.get_by_role("button", name="Unassign")).to_have_count(0)
+    page.goto(origin + reverse("school_info"))
+    expect(page.get_by_role("link", name="Add school")).to_have_count(0)
+    expect(page.get_by_role("link", name="Clear All")).to_have_count(0)
+    page.get_by_role("link", name=f"Team {info.team.team_number}", exact=True).click()
+    expect(page.get_by_label("School Name", exact=True)).not_to_be_editable()
+    expect(page.get_by_role("link", name="Remove", exact=True)).to_have_count(0)
+    page.get_by_label("Contact Email", exact=True).fill("corrected@example.edu")
+    page.get_by_role("button", name="Save School Information").click()
+    expect(page.get_by_text("corrected@example.edu", exact=True)).to_be_visible()
+    info.refresh_from_db()
+    assert info.school_id == school_id
+    assert info.contact_email == "corrected@example.edu"

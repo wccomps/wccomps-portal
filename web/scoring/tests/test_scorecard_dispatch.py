@@ -9,8 +9,8 @@ import pytest
 from django.db import connection, transaction
 from django.utils import timezone
 from orange_team.models import OrangeCheck, OrangeCheckCriterion
-from registration.models import Event, EventResult, Season
-from registration.services import remove_team_school, set_team_school
+from registration.models import Event, EventResult, School, Season
+from registration.services import set_team_school
 
 from core.models import QueuedTask
 from core.queued_tasks import SendScorecardTeam
@@ -51,7 +51,7 @@ ASCII_ADDRESS = "coach@xn--bcher-kva.example"
 
 
 @pytest.fixture
-def event(unit_modifiers) -> Event:
+def setup_event(unit_modifiers) -> Event:
     season = Season.objects.create(name="Test season", year=2026, is_active=True)
     event = Event.objects.create(
         season=season, name="Test event", event_type="invitational", date=date(2026, 3, 5), is_active=True
@@ -60,6 +60,17 @@ def event(unit_modifiers) -> Event:
     set_team_school(team, "Example School", contact_email=PRIMARY)
     ServiceScore.objects.create(team=team, service_points=Decimal(400))
     return event
+
+
+def _freeze(event: Event) -> Event:
+    event.roster_state = Event.RosterState.FROZEN
+    event.save(update_fields=["roster_state"])
+    return event
+
+
+@pytest.fixture
+def event(setup_event) -> Event:
+    return _freeze(setup_event)
 
 
 def _row() -> DeliveryRow:
@@ -191,10 +202,11 @@ def test_unchanged_address_edit_preserves_registration_contact_updates(event: Ev
     assert ScorecardAttempt.objects.get().address == CORRECTED
 
 
-def test_two_idna_spellings_share_one_default_even_when_listed_for_both_schools(event: Event) -> None:
+def test_two_idna_spellings_share_one_default_even_when_listed_for_both_schools(setup_event: Event) -> None:
     SchoolInfo.objects.update(contact_email=UNICODE_ADDRESS, secondary_email=ASCII_ADDRESS)
     other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
     set_team_school(other, "Other Example School", contact_email=ASCII_ADDRESS)
+    event = _freeze(setup_event)
 
     preview = dispatch_overview()
     (recipient,) = preview.rows[0].recipients
@@ -203,9 +215,10 @@ def test_two_idna_spellings_share_one_default_even_when_listed_for_both_schools(
     assert ScorecardAttempt.objects.get().address == UNICODE_ADDRESS
 
 
-def test_idna_registered_and_unlisted_overrides(event: Event) -> None:
+def test_idna_registered_and_unlisted_overrides(setup_event: Event) -> None:
     other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
     set_team_school(other, "Other Example School", contact_email=ASCII_ADDRESS)
+    event = _freeze(setup_event)
     row = _row()
     with pytest.raises(DispatchConflictError, match="listed for a different school"):
         _act(event, row, _recipient(row), "edit", address=UNICODE_ADDRESS)
@@ -227,19 +240,21 @@ def test_idna_registered_and_unlisted_overrides(event: Event) -> None:
     assert coverage is not None and coverage.complete
 
 
-def test_bulk_skips_transferred_address_without_blocking_other_recipients(event: Event) -> None:
+def test_bulk_skips_transferred_address_without_blocking_other_recipients(setup_event: Event) -> None:
     SchoolInfo.objects.update(contact_email=UNICODE_ADDRESS, secondary_email=SECONDARY)
-    row = _row()
-    _act(event, row, _recipient(row, UNICODE_ADDRESS), "add", address=CORRECTED)
-    stale = dispatch_overview()
-    recipient_team = Team.objects.get(team_number=1)
-    SchoolInfo.objects.filter(team=recipient_team).update(contact_email=CORRECTED)
     claimant = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
-    set_team_school(claimant, "Other Example School", contact_email=ASCII_ADDRESS)
+    set_team_school(claimant, "Other Example School", contact_email="before-transfer@example.edu")
     unrelated = Team.objects.create(team_number=3, team_name="Team 03", is_active=True)
     unrelated_address = "another@example.test"
     set_team_school(unrelated, "Unrelated Example School", contact_email=unrelated_address)
     ServiceScore.objects.create(team=unrelated, service_points=Decimal(275))
+    event = _freeze(setup_event)
+
+    row = _row()
+    _act(event, row, _recipient(row, UNICODE_ADDRESS), "add", address=CORRECTED)
+    stale = dispatch_overview()
+    SchoolInfo.objects.filter(team_id=row.team_id).update(contact_email=CORRECTED)
+    set_team_school(claimant, "Other Example School", contact_email=ASCII_ADDRESS)
 
     with pytest.raises(DispatchConflictError, match="changed"):
         _bulk(event, stale.roster_token)
@@ -391,33 +406,6 @@ def test_bulk_and_individual_cannot_queue_overlapping_attempts(event: Event, bul
     assert ScorecardAttempt.objects.count() == 2
 
 
-def test_old_school_post_cannot_act_on_new_school_and_old_history_survives_close(event: Event) -> None:
-    row = _row()
-    _act(event, row, _recipient(row), "send")
-    accepted = _settle(ScorecardAttempt.Status.ACCEPTED)
-    old_row = _row()
-    old_recipient = _recipient(old_row)
-    team = Team.objects.get(team_number=old_row.team_number)
-    set_team_school(team, "A Different Example School", contact_email=CORRECTED)
-
-    new_row = _row()
-    assert new_row.school_id != old_row.school_id
-    assert _recipient(new_row, CORRECTED).latest is None
-    with pytest.raises(DispatchConflictError, match="changed"):
-        _act(event, old_row, old_recipient, "resend", confirm=True)
-    with pytest.raises(DispatchConflictError, match="ownership"):
-        _act(event, new_row, _recipient(new_row, CORRECTED), "send")
-    event.close()
-
-    archive = dispatch_overview(event.pk)
-    assert not archive.live
-    assert archive.rows[0].school_id == old_row.school_id
-    assert _recipient(archive.rows[0]).latest == accepted
-    with pytest.raises(DispatchConflictError, match="changed"):
-        _act(event, archive.rows[0], _recipient(archive.rows[0]), "resend", confirm=True)
-    assert ScorecardAttempt.objects.count() == 1
-
-
 def test_legacy_event_without_a_bulk_receipt_requires_first_contact_opt_in(event: Event) -> None:
     ScorecardDispatch.objects.create(event=event, legacy=True)
     overview = dispatch_overview()
@@ -429,10 +417,11 @@ def test_legacy_event_without_a_bulk_receipt_requires_first_contact_opt_in(event
     assert ScorecardAttempt.objects.get().address == PRIMARY
 
 
-def test_individual_enqueue_does_not_freeze_other_schools_contacts(event: Event) -> None:
+def test_individual_enqueue_does_not_freeze_other_schools_contacts(setup_event: Event) -> None:
     other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
     set_team_school(other, "Other Example School", contact_email=SECONDARY)
     ServiceScore.objects.create(team=other, service_points=Decimal(275))
+    event = _freeze(setup_event)
 
     row = _row()
     _act(event, row, _recipient(row), "send")
@@ -441,10 +430,11 @@ def test_individual_enqueue_does_not_freeze_other_schools_contacts(event: Event)
     assert _recipient(dispatch_overview().rows[1], CORRECTED).can_send
 
 
-def test_partial_official_cohort_never_sends_live_cards_for_omitted_schools(event: Event) -> None:
+def test_partial_official_cohort_never_sends_live_cards_for_omitted_schools(setup_event: Event) -> None:
     other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
     set_team_school(other, "Other Example School", contact_email=SECONDARY)
     ServiceScore.objects.create(team=other, service_points=Decimal(275))
+    event = _freeze(setup_event)
     overview = dispatch_overview()
     assert _recipient(overview.rows[1], SECONDARY).can_send
     standings = compute_standings()
@@ -457,7 +447,6 @@ def test_partial_official_cohort_never_sends_live_cards_for_omitted_schools(even
         rank=standing.rank,
         total_score=standing.total_score,
         scorecard=serialize_scorecard(build_scorecard_context(standing, standings)),
-        email_ownership_verified=True,
     )
 
     with pytest.raises(DispatchConflictError, match="changed"):
@@ -470,11 +459,47 @@ def test_partial_official_cohort_never_sends_live_cards_for_omitted_schools(even
     assert ScorecardAttempt.objects.get().address == PRIMARY
 
 
-def test_same_school_returning_to_slot_reuses_delivery_and_sends_the_official_card(event: Event) -> None:
+@pytest.mark.parametrize("result_kind", ["valid", "wrong_slot", "wrong_school", "malformed"])
+def test_legacy_live_scores_can_only_be_mailed_from_a_valid_official_record(
+    setup_event: Event, result_kind: str
+) -> None:
+    event = setup_event
+    event.roster_state = Event.RosterState.LEGACY
+    event.save(update_fields=["roster_state"])
+    row = _row()
+    standings = compute_standings()
+    standing = standings[0]
+    snapshot = {} if result_kind == "malformed" else serialize_scorecard(build_scorecard_context(standing, standings))
+    EventResult.objects.create(
+        event=event,
+        school_id=School.for_name("Unassigned School").pk if result_kind == "wrong_school" else row.school_id,
+        team_number=row.team_number + (result_kind == "wrong_slot"),
+        rank=standing.rank,
+        total_score=standing.total_score,
+        scorecard=snapshot,
+    )
+    ServiceScore.objects.update(service_points=Decimal(975))
+    row = _row()
+    if result_kind == "valid":
+        _act(event, row, _recipient(row), "send")
+        attempt = ScorecardAttempt.objects.get()
+        assert attempt.address == PRIMARY
+        assert "Total Score: 400.00" in attempt.payload.text_body
+        return
+    error = {
+        "wrong_slot": "different team number",
+        "wrong_school": "no recorded final scorecard",
+        "malformed": "saved scorecard cannot be read",
+    }[result_kind]
+    with pytest.raises(DispatchConflictError, match=error):
+        _act(event, row, _recipient(row), "send")
+    assert not ScorecardAttempt.objects.exists()
+
+
+def test_saved_card_remains_authoritative_when_live_scores_change(event: Event) -> None:
     row = _row()
     _act(event, row, _recipient(row), "send")
     original = _settle(ScorecardAttempt.Status.ACCEPTED)
-    team = Team.objects.get(team_number=row.team_number)
     standings = compute_standings()
     standing = standings[0]
     EventResult.objects.create(
@@ -484,35 +509,15 @@ def test_same_school_returning_to_slot_reuses_delivery_and_sends_the_official_ca
         rank=standing.rank,
         total_score=standing.total_score,
         scorecard=serialize_scorecard(build_scorecard_context(standing, standings)),
-        email_ownership_verified=True,
     )
 
-    old_row = _row()
-    remove_team_school(team)
-    set_team_school(team, row.school_name, contact_email=PRIMARY)
     ServiceScore.objects.update(service_points=Decimal(975))
-    returned = _row()
-    with pytest.raises(DispatchConflictError, match="changed"):
-        _act(event, old_row, _recipient(old_row), "resend", confirm=True)
-    _act(event, returned, _recipient(returned), "send_current", confirm=True)
+    reviewed = _row()
+    _act(event, reviewed, _recipient(reviewed), "send_current", confirm=True)
 
     replacement = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
     assert replacement.payload.fingerprint == original.payload.fingerprint
     assert ScorecardDelivery.objects.get().pk == original.payload.delivery_id
-
-
-def test_historical_paused_attempt_can_be_canceled_after_another_school_takes_its_slot(event: Event) -> None:
-    row = _row()
-    _act(event, row, _recipient(row), "send")
-    dispatch = _pause(event)
-    team = Team.objects.get(team_number=row.team_number)
-    set_team_school(team, "Replacement School", contact_email=CORRECTED)
-
-    overview = dispatch_overview(event.pk)
-    (historical,) = overview.historical_rows
-    _act(event, historical, _recipient(historical), "cancel_paused", confirm=True)
-    assert resume_dispatch(event_id=event.pk, revision=dispatch.revision) == 0
-    assert ScorecardAttempt.objects.get().status == ScorecardAttempt.Status.CANCELED
 
 
 def _pause(event: Event) -> ScorecardDispatch:

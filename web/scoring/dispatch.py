@@ -22,11 +22,6 @@ from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils.encoding import punycode
 from registration.locks import school_list_held, school_list_lock
 from registration.models import Event, EventTeamAssignment
-from registration.scorecard_source import (
-    LIVE_OWNERSHIP_UNPROVEN,
-    live_scorecard_assignments,
-    saved_scorecard,
-)
 
 from core.models import QueuedTask
 from core.queued_tasks import SendScorecardTeam
@@ -162,40 +157,41 @@ class DispatchOverview:
 class _EventScores:
     standings: list[Standing]
     live: dict[int, Standing]
-    live_assignments: set[int]
-    saved_ranks: dict[int, tuple[int, int | None, bool]]
+    saved_ranks: dict[int, tuple[int, int | None]]
     uses_saved_scores: bool
 
     @classmethod
     def read(cls, event: Event) -> _EventScores:
         saved_ranks = {
-            school_id: (number, rank, verified)
-            for school_id, number, rank, verified in event.results.values_list(
-                "school_id", "team_number", "rank", "email_ownership_verified"
-            )
+            school_id: (number, rank)
+            for school_id, number, rank in event.results.values_list("school_id", "team_number", "rank")
         }
         uses_saved_scores = event.is_finalized or bool(saved_ranks)
-        standings = [] if uses_saved_scores else compute_standings()
+        use_live_scores = not uses_saved_scores and event.roster_state == Event.RosterState.FROZEN
+        standings = compute_standings() if use_live_scores else []
         return cls(
             standings,
             {score.team.pk: score for score in standings},
-            set() if uses_saved_scores else live_scorecard_assignments(event),
             saved_ranks,
             uses_saved_scores,
         )
 
-    def source(self, assignment: EventTeamAssignment) -> tuple[bool, int | None, str]:
+    def source(self, event: Event, assignment: EventTeamAssignment) -> tuple[bool, int | None, str]:
         """Whether current delivery uses a saved record, its rank, and any ownership error."""
         saved = self.saved_ranks.get(assignment.school_id)
         if saved is not None:
-            number, rank, verified = saved
+            number, rank = saved
             if number != assignment.team.team_number:
                 return True, None, "This school's saved scorecard is for a different team number."
-            return True, rank, "" if verified else LIVE_OWNERSHIP_UNPROVEN
+            return True, rank, ""
         if self.uses_saved_scores:
             return False, None, "This school has no recorded final scorecard."
-        if assignment.pk not in self.live_assignments:
-            return False, None, LIVE_OWNERSHIP_UNPROVEN
+        if event.roster_state == Event.RosterState.SETUP:
+            return False, None, "Live scorecard mail is available after the event starts."
+        if event.roster_state == Event.RosterState.LEGACY:
+            return False, None, (
+                "The school roster for earlier scores is unverified. Only saved school scorecards can be sent."
+            )
         live = self.live.get(assignment.team_id)
         return False, live.rank if live is not None else None, ""
 
@@ -207,7 +203,7 @@ class _EventScores:
         # Select the source once for this review. Never blend live cards with an official cohort.
         if self.uses_saved_scores:
             try:
-                result = saved_scorecard(event, row.school_id, row.team_number)
+                result = event.results.filter(school_id=row.school_id, team_number=row.team_number).first()
                 if result is None:
                     raise DispatchConflictError(_REFRESH)
                 snapshot = cast("dict[str, object]", result.scorecard)
@@ -217,8 +213,6 @@ class _EventScores:
                 return snapshot, context
             except ValueError as exc:
                 raise DispatchConflictError(str(exc)) from exc
-        if row.assignment_id not in self.live_assignments:
-            raise DispatchConflictError(LIVE_OWNERSHIP_UNPROVEN)
         snapshot = serialize_scorecard(
             build_scorecard_context(self.live[row.team_id], self.standings, peer_context=self.peer_context)
         )
@@ -364,14 +358,16 @@ def _delivery_row(  # noqa: PLR0913
         team_number, school_id, school_name = assignment.team.team_number, assignment.school_id, assignment.school.name
         team_id = assignment.team_id
         assignment_id = assignment.pk
-        current_saved, rank, source_error = scores.source(assignment)
-        contact_school, contact_addresses = contacts.by_team.get(team_id, (school_id, {}))
+        current_saved, rank, source_error = scores.source(event, assignment)
+        contact_school, contact_addresses = contacts.by_team.get(team_id, (None, {}))
         if delivery is None and contact_school == school_id:
             defaults = contact_addresses
-        available = assignment.team.is_active and not source_error and contact_school == school_id
+        available = assignment.team.is_active and contact_school == school_id
         ranked = rank is not None
     paused = bool(dispatch and dispatch.paused_at)
-    sendable = available and ranked and not working and not paused and settings.SCORECARD_DELIVERY_ENABLED
+    sendable = (
+        available and not source_error and ranked and not working and not paused and settings.SCORECARD_DELIVERY_ENABLED
+    )
     recipients = _recipient_rows(
         delivery,
         defaults,
@@ -392,6 +388,7 @@ def _delivery_row(  # noqa: PLR0913
     token = _token(
         [
             edit_token,
+            event.roster_state,
             legacy,
             settings.SCORECARD_DELIVERY_ENABLED,
             delivery.payload_id if delivery else None,
@@ -399,6 +396,7 @@ def _delivery_row(  # noqa: PLR0913
             working,
             ranked,
             current_saved,
+            source_error,
             sorted(bulk_address_keys),
             [(r.latest.pk, r.latest.status, r.latest.reconciliation) if r.latest else None for r in recipients],
         ]

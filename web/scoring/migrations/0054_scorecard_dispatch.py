@@ -19,7 +19,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('core', '0028_queuedtask_send_scorecard_team'),
-        ('registration', '0018_merge_closeout_evidence_finalreport'),
+        ('registration', '0019_event_roster_state'),
         ('scoring', '0053_service_correction_full_void'),
         ('team', '0018_team_channels_need_clearing'),
     ]

@@ -82,6 +82,8 @@ def test_worker_death_after_relay_takes_one_card_is_not_a_second_send():
         team = Team.objects.create(team_number=n, team_name=f"Team {n}", is_active=True)
         set_team_school(team, f"School {n}", contact_email=f"school{n}@example.invalid")
         ServiceScore.objects.create(team=team, service_points=100 * n)
+    event.roster_state = Event.RosterState.FROZEN
+    event.save(update_fields=["roster_state"])
 
     def queue():
         return queue_unsent(

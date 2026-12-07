@@ -56,6 +56,7 @@ UNRENDERED: dict[str, str] = {
     "registration_event_archive": ZIP + "the event's data, taken at Close Out",
     "registration_final_report_preview": "A download: the exact school report PDF Gold reviews or previously issued",
     "school_info_export": "A CSV download",
+    "scoring:email_scorecard": "Redirects the team number to its event- and school-specific delivery page",
     "scoring:export_all": ZIP + "every export",
     "scoring:export_final_scores": CSV,
     "scoring:export_incidents": CSV,

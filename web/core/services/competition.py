@@ -3,7 +3,7 @@
 import logging
 import threading
 from collections.abc import Callable, Generator, Iterator
-from contextlib import aclosing, contextmanager
+from contextlib import aclosing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum, StrEnum
@@ -20,6 +20,8 @@ from core.queued_tasks import BroadcastMessage, CompetitionStatusChanged, SyncQu
 from core.services.ops import notify_ops
 from core.team_accounts import accounts_by_team, blueteam_kinds, team_folder
 from core.utils import BlockingSteps, advisory_lock, format_competition_time
+from registration.locks import school_list_lock
+from registration.models import Event
 from team.models import MAX_TEAMS, active_team_numbers, team_username
 
 logger = logging.getLogger(__name__)
@@ -191,7 +193,7 @@ def _locked_run(
     enable: bool, actor: str, timer: Attempt | None
 ) -> Generator[CompetitionStep, None, CompetitionRunResult]:
     owner = threading.get_ident()
-    if timer is not None and not _plan_still_holds(timer):
+    if timer is not None and not _plan_still_holds(timer, CompetitionConfig.get_config()):
         return CompetitionRunResult(enable=enable, error=RUN_SUPERSEDED, refused=True)
     planned = _current_series()
     steps = _run(enable, actor, timer, planned)
@@ -242,10 +244,11 @@ def end_timer_series(enable: bool) -> None:
     )
 
 
-def _plan_still_holds(attempt: Attempt) -> bool:
-    config = CompetitionConfig.get_config()
+def _plan_still_holds(attempt: Attempt, config: CompetitionConfig) -> bool:
     if attempt.number == 1:
-        return config.should_enable_applications() if attempt.enable else config.should_disable_applications()
+        if attempt.enable:
+            return attempt.schedule == config.competition_start_time and config.should_enable_applications()
+        return attempt.schedule == config.competition_end_time and config.should_disable_applications()
     return (config.timer_series_enable, config.timer_series_attempt, config.timer_series_started) == (
         attempt.enable,
         attempt.number - 1,
@@ -290,6 +293,29 @@ def _series(attempt: Attempt) -> dict[str, object]:
     }
 
 
+def _freeze_roster(event: Event, running: bool) -> str:
+    """Lock a setup roster at Start. Earlier scores do not prove who played in a slot."""
+    from orange_team.models import OrangeAssignment
+    from registration.stage import scored_teams
+
+    if event.roster_state != Event.RosterState.SETUP:
+        return ""
+    scored = scored_teams()
+    has_scores = scored.exists()
+    if has_scores and scored.exclude(pk__in=event.team_assignments.values("team_id")).exists():
+        return "Some scored teams have no school in this event. Reconcile those slots before starting."
+    earlier_play = (
+        running
+        or has_scores
+        or event.results.exists()
+        # Work submitted or saved before Start can be approved and become a score afterward.
+        or OrangeAssignment.objects.exclude(status="pending").exists()
+    )
+    event.roster_state = Event.RosterState.LEGACY if earlier_play else Event.RosterState.FROZEN
+    event.save(update_fields=["roster_state", "updated_at"])
+    return ""
+
+
 def _run(
     enable: bool, actor: str, timer: Attempt | None, planned: dict[str, object]
 ) -> Generator[CompetitionStep, None, CompetitionRunResult]:
@@ -311,29 +337,35 @@ def _run(
     from core.nextcloud import reason_for as nextcloud_reason_for
     from core.services.user_groups import refresh_user_groups
 
-    config = CompetitionConfig.get_config()
-    began_with = config.competition_start_time
-    result = CompetitionRunResult(enable=enable, controlled_apps=list(config.controlled_applications))
-    if (
-        enable
-        and ServiceCorrectionBatch.objects.filter(
-            event__is_active=True,
-            revoked_at__isnull=True,
-        ).exists()
-    ):
-        return CompetitionRunResult(
-            enable=enable,
-            error="Revoke the active service correction before restarting the competition.",
-            refused=True,
-        )
-    if not result.controlled_apps:
-        result.error = "No controlled applications configured"
-        return result
+    # Serialize the event lookup, roster freeze and team selection with roster writers. Commit before
+    # contacting any external service: a start that only partly succeeds still freezes the roster.
+    with transaction.atomic() if enable else nullcontext():
+        if enable:
+            school_list_lock()
+        config = CompetitionConfig.get_config()
+        began_with = config.competition_start_time
+        result = CompetitionRunResult(enable=enable, controlled_apps=list(config.controlled_applications))
+        if enable and timer is not None and not _plan_still_holds(timer, config):
+            return CompetitionRunResult(enable=enable, error=RUN_SUPERSEDED, refused=True)
+        event = Event.objects.open() if enable else None
+        if event is not None and ServiceCorrectionBatch.objects.filter(event=event, revoked_at__isnull=True).exists():
+            return CompetitionRunResult(
+                enable=enable,
+                error="Revoke the active service correction before restarting the competition.",
+                refused=True,
+            )
+        if not result.controlled_apps:
+            result.error = "No controlled applications configured"
+            return result
+        if enable:
+            if event is not None and (problem := _freeze_roster(event, config.applications_enabled)):
+                return CompetitionRunResult(enable=enable, error=problem, refused=True)
+            numbers = active_team_numbers()
+        else:
+            # Stop also disables any accounts left enabled for inactive teams.
+            numbers = list(range(1, MAX_TEAMS + 1))
 
     verb = "Enabled" if enable else "Disabled"
-    # Inactive teams' accounts stay in their groups between events, so start must not enable them. Stop
-    # disables every team account, closing any that was left enabled.
-    numbers = active_team_numbers() if enable else list(range(1, MAX_TEAMS + 1))
     provision_nextcloud = enable and nextcloud_configured()
     with AuthentikManager() as manager:
         # One step per team account; when Authentik couldn't list them, one failed step per team. On start, an active

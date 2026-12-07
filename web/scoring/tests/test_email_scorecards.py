@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from django.urls import reverse
 from django.utils import timezone
-from registration.models import Event, EventTeamAssignment, School, Season
+from registration.models import Event, Season
 from registration.services import cancel_event, set_team_school
 from registration.stage import ScorecardsEmailed
 
@@ -35,6 +35,8 @@ def roster(client):
         team = Team.objects.create(team_number=number, team_name=f"Team {number:02d}", is_active=True)
         infos.append(set_team_school(team, name, contact_email=emails[0], secondary_email=emails[1]))
         ServiceScore.objects.create(team=team, service_points=Decimal(500 - number * 10))
+    event.roster_state = Event.RosterState.FROZEN
+    event.save(update_fields=["roster_state"])
     return event, infos
 
 
@@ -121,6 +123,42 @@ def test_legacy_receipt_is_not_address_evidence_or_permission_to_bulk_resend(cli
     attempt = ScorecardAttempt.objects.get()
     assert attempt.address == info.contact_email
     assert attempt.status == ScorecardAttempt.Status.QUEUED
+
+
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [
+        (Event.RosterState.SETUP, "Live scorecard mail is available after the event starts."),
+        (
+            Event.RosterState.LEGACY,
+            "The school roster for earlier scores is unverified. Only saved school scorecards can be sent.",
+        ),
+    ],
+)
+def test_unproven_live_scores_cannot_be_sent_but_addresses_remain_editable(client, roster, state, reason):
+    event, (info, _, _) = roster
+    Event.objects.filter(pk=event.pk).update(roster_state=state)
+    url = _team_url(event, info)
+    page = client.get(url)
+    assert reason.encode() in page.content
+    assert b"Send to coach@example.edu" not in page.content
+    assert b"Add Address" in page.content
+    response = _address_post(
+        client,
+        event,
+        info,
+        {"action": "send", "source_address": info.contact_email, "token": page.context["row"].token},
+    )
+    assert reason.encode() in client.get(response.url).content
+    _bulk_post(client, event, confirm_legacy="1")
+    response = _address_post(
+        client,
+        event,
+        info,
+        {"action": "add", "address": "updated@example.edu", "token": page.context["row"].edit_token},
+    )
+    assert b"updated@example.edu" in client.get(response.url).content
+    assert not ScorecardAttempt.objects.exists()
 
 
 def test_unknown_attempt_needs_exact_audited_reconciliation(client, roster):
@@ -270,32 +308,33 @@ def test_landing_links_canceled_event_with_attempts(client, roster):
     assert b"Accepted by mail relay" in history.content
 
 
-def test_address_listed_only_for_another_school_is_marked_excluded_on_review(client, roster):
+def test_resend_refuses_transferred_address_but_keeps_the_right_addresses_card(client, roster):
     event, (first, second, _) = roster
     url = _team_url(event, first)
-    page = client.get(url)
-    _address_post(
-        client,
-        event,
-        first,
-        {"token": page.context["row"].edit_token, "action": "add", "address": "new@example.edu"},
-    )
+    _bulk_post(client, event)
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
+    old = ScorecardAttempt.objects.get(address=first.contact_email)
+    secondary = ScorecardAttempt.objects.get(address=first.secondary_email)
     SchoolInfo.objects.filter(pk=first.pk).update(contact_email="coach-change@example.edu")
     SchoolInfo.objects.filter(pk=second.pk).update(contact_email=first.contact_email)
 
     page = client.get(url)
     assert b"Listed for a different school. Excluded from new delivery." in page.content
-    assert b"Send to coach@example.edu" not in page.content
-    assert b"Send to alternate@example.edu" in page.content
+    assert b"Resend Captured Scorecard to coach@example.edu" not in page.content
+    assert b"Resend Captured Scorecard to alternate@example.edu" in page.content
+    data = {"token": page.context["row"].token, "action": "resend"}
+    _address_post(client, event, first, {**data, "recipient_id": old.recipient_id, "attempt_id": old.pk})
+    _address_post(client, event, first, {**data, "recipient_id": secondary.recipient_id, "attempt_id": secondary.pk})
+    resent = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
+    assert (resent.address, resent.payload_id) == (first.secondary_email, secondary.payload_id)
 
 
 @pytest.mark.parametrize("action", ["bulk", "add"])
-def test_stale_team_submission_after_rename_returns_to_event_without_sending(client, roster, action):
+def test_stale_team_submission_after_close_returns_to_event_without_sending(client, roster, action):
     event, (old, _, _) = roster
     _bulk_post(client, event)
     page = client.get(_team_url(event, old))
-    target = School.for_name("New school name")
-    set_team_school(old.team, target.name, contact_email=old.contact_email, rename=True)
+    event.close()
     count = ScorecardAttempt.objects.count()
     if action == "bulk":
         response = client.post(
@@ -318,16 +357,18 @@ def test_stale_team_submission_after_rename_returns_to_event_without_sending(cli
     assert ScorecardAttempt.objects.count() == count
 
 
-def test_old_team_link_and_poll_never_expose_replacement_school(client, roster):
+def test_archived_team_link_and_poll_never_expose_the_next_events_school(client, roster):
     event, (info, _, _) = roster
     _bulk_post(client, event)
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
     attempt = ScorecardAttempt.objects.get(address=info.contact_email)
     old_url, old_poll = _team_url(event, info), _team_url(event, info, "scorecard_team_delivery_status")
     stale = client.get(old_url).context["row"].token
-    replacement = School.for_name("Replacement School")
-    EventTeamAssignment.objects.filter(event=event, team=info.team).update(school=replacement)
-    SchoolInfo.objects.filter(pk=info.pk).update(school=replacement, contact_email="replacement@example.edu")
+    event.close()
+    Event.objects.create(
+        season=event.season, name="Next event", event_type=event.event_type, date=date(2026, 2, 5), is_active=True
+    )
+    set_team_school(info.team, "Replacement School", contact_email="replacement@example.edu")
     history = client.get(old_url)
     assert b"coach@example.edu" in history.content
     assert b"replacement@example.edu" not in history.content
@@ -348,10 +389,6 @@ def test_old_team_link_and_poll_never_expose_replacement_school(client, roster):
         },
     )
     assert ScorecardAttempt.objects.count() == 3
-    event.is_active = False
-    event.is_finalized = True
-    event.save(update_fields=["is_active", "is_finalized"])
-    assert b"coach@example.edu" in client.get(old_url).content
 
 
 def test_status_and_mutations_require_gold(client, roster):

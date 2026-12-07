@@ -18,6 +18,7 @@
                     {% if overview.delivery_enabled %}
                         <c-form id="scorecard-dispatch-form" action="{% url 'scoring:queue_scorecard_delivery' %}">
                             {% csrf_token %}
+                            <c-form_errors :form="dispatch_form" />
                             {{ dispatch_form.custom_message.as_field_group }}
                         </c-form>
                     {% endif %}

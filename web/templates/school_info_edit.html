@@ -8,6 +8,10 @@
         <c-page_header title="Edit School Information for Team {{ team.team_number }}"
                        parent_url="{% url 'school_info' %}"
                        parent_label="Schools" />
+        {% if roster_locked %}
+            <p>Team numbers are locked for this event. Only contact details and notes can change.</p>
+        {% endif %}
+        {% if school_info or not roster_locked %}
         <c-form>
             {% csrf_token %}
             <c-module>
@@ -16,13 +20,13 @@
                 {{ form.shown_key }}
                 <c-fieldset aligned="true">
                     {{ form.school_name.as_field_group }}
-                    {% if school_info %}{{ form.change.as_field_group }}{% endif %}
+                    {% if school_info and not roster_locked %}{{ form.change.as_field_group }}{% endif %}
                     {{ form.contact_email.as_field_group }}
                     {{ form.secondary_email.as_field_group }}
                     {{ form.notes.as_field_group }}
                 </c-fieldset>
                 <c-button_row class="justify-end">
-                    {% if school_info %}
+                    {% if school_info and not roster_locked %}
                         <c-link href="{% url 'school_info_remove' team.team_number %}"
                                 variant="danger">Remove</c-link>
                     {% endif %}
@@ -39,5 +43,6 @@
                 {% endif %}
             </c-module>
         </c-form>
+        {% endif %}
     </div>
 {% endblock admin_content %}

@@ -19,7 +19,7 @@ from core.auth_utils import require_permission
 from core.form_errors import fields_with_errors
 from core.form_renderer import PortalFormRenderer
 from core.utils import client_ip, list_filters, optional_int, requested_sort, stable_order
-from team.models import SchoolInfo, Team
+from team.models import SchoolInfo
 
 from .forms import EventForm, RegistrationForm, RejectRegistrationForm, SeasonForm, ShownSchoolForm
 from .locks import school_list_lock
@@ -27,6 +27,7 @@ from .models import (
     Event,
     EventArchive,
     EventTeamAssignment,
+    EventRosterLockedError,
     RegistrationEventEnrollment,
     RegistrationOpen,
     RegistrationRateLimit,
@@ -35,7 +36,6 @@ from .models import (
     TeamRegistration,
     normalize_school_name,
 )
-from .scorecard_source import ScorecardInputsBusyError
 from .services import (
     EventKeptError,
     PacketsSentError,
@@ -49,6 +49,7 @@ from .services import (
     event_delete_problem,
     free_teams,
     remove_team_school,
+    roster_edit_problem,
     school_clashes,
     season_delete_problem,
     set_team_school,
@@ -396,6 +397,7 @@ def event_delete(request: HttpRequest, event_id: int) -> HttpResponse:
 class EventPageRow:
     registration: TeamRegistration | None  # None: the school list's schools, or a deleted registration
     assignment: EventTeamAssignment | None  # None: a registration with no team yet, so registration is set
+    roster_editable: bool
 
     @property
     def school_name(self) -> str:
@@ -406,7 +408,12 @@ class EventPageRow:
 
     @property
     def can_assign(self) -> bool:
-        return self.assignment is None and self.registration is not None and self.registration.status == "approved"
+        return (
+            self.roster_editable
+            and self.assignment is None
+            and self.registration is not None
+            and self.registration.status == "approved"
+        )
 
 
 @require_permission("gold_team")
@@ -428,17 +435,19 @@ def event_detail(request: HttpRequest, event_id: int) -> HttpResponse:
     by_registration = {a.registration_id: a for a in assignments if a.registration_id}
     by_school = {a.school.name_key: a for a in assignments}
 
+    roster_editable = event.is_active and not event.roster_is_locked
     rows = [
         EventPageRow(
             enrollment.registration,
             by_registration.get(enrollment.registration_id)
             or by_school.get(normalize_school_name(enrollment.registration.school_name)),
+            roster_editable,
         )
         for enrollment in enrollments
     ]
     matched = {row.assignment.pk for row in rows if row.assignment}
     rows.extend(
-        EventPageRow(assignment.registration, assignment)
+        EventPageRow(assignment.registration, assignment, roster_editable)
         for assignment in sorted(assignments, key=lambda a: a.team.team_number)
         if assignment.pk not in matched
     )
@@ -454,8 +463,7 @@ def event_detail(request: HttpRequest, event_id: int) -> HttpResponse:
         "total_assigned": len(assignments),
         "assignable_count": sum(1 for row in rows if row.can_assign),
         "packets_sent": sent,
-        # Only the open event's teams can be unassigned, and only until packets go out
-        "can_unassign": event.is_active and not sent,
+        "can_unassign": roster_editable and not sent,
         "has_archive": EventArchive.objects.filter(event=event, close_out_data__isnull=False).exists(),
         "has_retained_archive": EventArchive.objects.filter(event=event, data__isnull=False).exists(),
     }
@@ -513,6 +521,9 @@ def assign_teams(request: HttpRequest, event_id: int) -> HttpResponse:
         if event != Event.objects.open():
             messages.error(request, "Teams can only be assigned for the open event: import its school list first.")
             return redirect("registration_event_detail", event_id=event_id)
+        if problem := roster_edit_problem(event):
+            messages.error(request, problem)
+            return redirect("registration_event_detail", event_id=event_id)
 
         enrolled_registrations = (
             RegistrationEventEnrollment.objects.filter(
@@ -565,12 +576,9 @@ def assign_teams(request: HttpRequest, event_id: int) -> HttpResponse:
             return redirect("registration_event_detail", event_id=event_id)
 
         random.shuffle(available_teams)
-        selected_teams = available_teams[: len(registrations_to_assign)]
-        # Service sync locks Team rows before writing scores. Take every selected row before checking score ownership.
-        Team.objects.filter(pk__in=[team.pk for team in selected_teams]).lock()
 
         assigned = 0
-        for team, (registration, contact_email) in zip(selected_teams, registrations_to_assign, strict=True):
+        for team, (registration, contact_email) in zip(available_teams, registrations_to_assign, strict=False):
             # Each in its own savepoint: a school claimed meanwhile skips just this one
             try:
                 with transaction.atomic():
@@ -587,10 +595,6 @@ def assign_teams(request: HttpRequest, event_id: int) -> HttpResponse:
                 skipped.append(registration.school_name)
             except TeamTakenError:
                 team_taken.append(registration.school_name)
-            except ScorecardInputsBusyError as busy:
-                transaction.set_rollback(True)
-                messages.error(request, str(busy))
-                return redirect("registration_event_detail", event_id=event_id)
             else:
                 assigned += 1
 
@@ -603,20 +607,22 @@ def assign_teams(request: HttpRequest, event_id: int) -> HttpResponse:
 @require_permission("gold_team")
 @require_POST
 def unassign_team(request: HttpRequest, assignment_id: int) -> HttpResponse:
-    assignment = get_object_or_404(EventTeamAssignment, id=assignment_id)
-    event_id = assignment.event_id
+    with transaction.atomic():
+        school_list_lock()
+        assignment = get_object_or_404(EventTeamAssignment, id=assignment_id)
+        event_id = assignment.event_id
 
-    if assignment.event != Event.objects.open():
-        messages.error(request, "Only the open event's teams can be unassigned; earlier events are history.")
-        return redirect("registration_event_detail", event_id=event_id)
+        if assignment.event != Event.objects.open():
+            messages.error(request, "Only the open event's teams can be unassigned; earlier events are history.")
+            return redirect("registration_event_detail", event_id=event_id)
 
-    school_name = assignment.school.name
-    shown = ShownSchoolForm(request.POST)
-    try:
-        remove_team_school(assignment.team, expected_school_id=shown.expected_school_id())
-    except (PacketsSentError, SchoolChangedError, TeamLinkedError) as refused:
-        messages.error(request, str(refused))
-        return redirect("registration_event_detail", event_id=event_id)
+        school_name = assignment.school.name
+        shown = ShownSchoolForm(request.POST)
+        try:
+            remove_team_school(assignment.team, expected_school_id=shown.expected_school_id())
+        except (EventRosterLockedError, PacketsSentError, SchoolChangedError, TeamLinkedError) as refused:
+            messages.error(request, str(refused))
+            return redirect("registration_event_detail", event_id=event_id)
     messages.success(request, f"Team assignment for {school_name} removed.")
 
     return redirect("registration_event_detail", event_id=event_id)

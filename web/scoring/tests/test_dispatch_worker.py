@@ -469,6 +469,7 @@ async def test_recipient_reassigned_after_envelope_is_not_sent(dispatch, relay):
     set_school = sync_to_async(set_team_school)
     await set_school(old_team, "Example school 1", contact_email=transferred)
     await set_school(new_team, "Example school 2", contact_email="initial@example.test")
+    await Event.objects.filter(pk=dispatch.event_id).aupdate(roster_state=Event.RosterState.FROZEN)
 
     relay.release_354.clear()
     async with asyncio.TaskGroup() as group:
@@ -490,20 +491,19 @@ async def test_recipient_reassigned_after_envelope_is_not_sent(dispatch, relay):
     assert (await _statuses())[unlisted] == Status.ACCEPTED
 
 
-async def test_same_school_renamed_after_envelope_keeps_the_original_queued_payload(dispatch, relay):
+async def test_contact_edit_after_envelope_keeps_the_approved_address_and_payload(dispatch, relay):
     await _queue(dispatch, 1, "coach")
     team = await Team.objects.aget(team_number=1)
     set_school = sync_to_async(set_team_school)
     await set_school(team, "Example school 1", contact_email="coach@example.test")
-    target = await sync_to_async(School.for_name)("Renamed school")
+    await Event.objects.filter(pk=dispatch.event_id).aupdate(roster_state=Event.RosterState.FROZEN)
 
     relay.release_354.clear()
     async with asyncio.TaskGroup() as group:
         group.create_task(WorkerQueueProcessor().process_pending())
         try:
             await asyncio.wait_for(relay.data_arrived.wait(), 5)
-            renamed = await set_school(team, target.name, contact_email="coach@example.test", rename=True)
-            assert renamed.school_id == target.pk
+            await set_school(team, "Example school 1", contact_email="updated@example.test")
         finally:
             relay.release_354.set()
 

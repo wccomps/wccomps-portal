@@ -15,8 +15,7 @@ from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from registration.forms import ShownSchoolForm
 from registration.locks import school_list_lock
-from registration.models import Event, Season, normalize_school_name
-from registration.scorecard_source import ScorecardInputsBusyError
+from registration.models import Event, EventRosterLockedError, Season, normalize_school_name
 from registration.services import (
     ADD_NEEDS_OPEN_EVENT,
     ImportBlockedError,
@@ -30,6 +29,7 @@ from registration.services import (
     clear_school_list,
     free_teams,
     remove_team_school,
+    roster_edit_problem,
     set_team_school,
 )
 
@@ -254,12 +254,14 @@ def school_info(request: HttpRequest) -> HttpResponse:
         "team_number",
     )
 
+    event = Event.objects.open()
     context = {
         "teams": stable_order(teams, sort_by),
         "filters": filters,
         "filtered": filtered,
         "sort_by": sort_by,
-        "event_open": Event.objects.open() is not None,
+        "event_open": event is not None,
+        "roster_locked": event is not None and event.roster_is_locked,
     }
 
     if request.headers.get("HX-Request"):
@@ -281,6 +283,8 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
             error = " ".join(str(e) for errors in form.errors.values() for e in errors)
         elif event is None:
             error = ADD_NEEDS_OPEN_EVENT
+        elif problem := roster_edit_problem(event):
+            error = problem
         elif (team := free_teams(event).order_by("team_number").first()) is None:
             error = "No team is free to give this school."
         else:
@@ -293,7 +297,7 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
             )
             try:
                 add_to_school_list(event, [row], updated_by=cast(User, request.user).username)
-            except (ImportBlockedError, ScorecardInputsBusyError) as blocked:
+            except ImportBlockedError as blocked:
                 error = str(blocked).removesuffix(" Upload the file again.")
             else:
                 logger.info(f"School added as Team {team.team_number} by {request.user.username}")
@@ -323,7 +327,7 @@ def school_info_clear(request: HttpRequest) -> HttpResponse:
     if request.method == "POST":
         try:
             deleted = clear_school_list()
-        except (PacketsSentError, TeamLinkedError) as refused:
+        except (EventRosterLockedError, PacketsSentError, TeamLinkedError) as refused:
             error = str(refused)
         else:
             logger.info(f"Cleared school info by {request.user.username}")
@@ -345,7 +349,7 @@ def school_info_remove(request: HttpRequest, team_number: int) -> HttpResponse:
         shown = ShownSchoolForm(request.POST)
         try:
             remove_team_school(school_info.team, expected_school_id=shown.expected_school_id())
-        except (PacketsSentError, SchoolChangedError, TeamLinkedError) as refused:
+        except (EventRosterLockedError, PacketsSentError, SchoolChangedError, TeamLinkedError) as refused:
             error = str(refused)
         else:
             logger.info(f"Removed Team {team_number}'s school info by {request.user.username}")
@@ -374,7 +378,15 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
         school_info = None
 
     def page(form: SchoolInfoEditForm) -> HttpResponse:
-        return render(request, "school_info_edit.html", {"team": team, "school_info": school_info, "form": form})
+        event = Event.objects.open()
+        roster_locked = event is not None and event.roster_is_locked
+        if roster_locked:
+            form.fields["school_name"].widget.attrs["readonly"] = True
+        return render(
+            request,
+            "school_info_edit.html",
+            {"team": team, "school_info": school_info, "form": form, "roster_locked": roster_locked},
+        )
 
     if request.method == "POST":
         form = SchoolInfoEditForm(request.POST)
@@ -395,6 +407,8 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
                 school_list_lock()
                 current = SchoolInfo.objects.filter(team=team).select_related("school").first()
                 renamed = current is not None and normalize_school_name(school_name) != current.school.name_key
+                if (renamed or current is None) and (problem := roster_edit_problem(Event.objects.open())):
+                    raise EventRosterLockedError(problem)
                 if renamed and not change:
                     form.add_error("change", SAY_RENAME_OR_NEW)
                     return page(form)
@@ -415,7 +429,7 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
         except SchoolTakenError as taken:
             form.add_error("school_name", str(taken))
             return page(form)
-        except (SchoolChangedError, ScorecardInputsBusyError) as changed:
+        except (EventRosterLockedError, SchoolChangedError) as changed:
             form.add_error(None, str(changed))
             return page(form)
         if new_school or unlinked:
@@ -573,7 +587,7 @@ def _apply_school_info_import(
     mode = IMPORT_MODES[event_form.import_mode]
     try:
         counts = mode.apply(event, rows, authentik_username)
-    except (ImportBlockedError, ScorecardInputsBusyError) as blocked:
+    except ImportBlockedError as blocked:
         return _import_error(str(blocked)), None
     lines = mode.result(event, counts)
     if isinstance(event, NewEvent) and event.season is not None:

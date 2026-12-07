@@ -1,11 +1,12 @@
 from django.contrib import admin
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.forms import ModelForm
 from django.http import HttpRequest, HttpResponse
 from django.template.loader import render_to_string
 from django.utils.html import format_html
 from registration.locks import school_list_lock
+from registration.models import Event
 
 from core.admin import PortalModelAdmin
 
@@ -41,6 +42,29 @@ class TeamAdmin(PortalModelAdmin[Team]):
     search_fields = ["team_name", "authentik_group"]
     ordering = ["team_number"]
     readonly_fields = ["created_at", "updated_at", "ticket_counter", "password_reset"]
+
+    def get_readonly_fields(self, request: HttpRequest, obj: Team | None = None) -> list[str]:
+        if (
+            obj is not None
+            and Event.objects.exclude(roster_state=Event.RosterState.SETUP)
+            .filter(Q(is_active=True) | Q(team_assignments__team=obj))
+            .exists()
+        ):
+            return [*self.readonly_fields, "team_number"]
+        return self.readonly_fields
+
+    def changeform_view(
+        self,
+        request: HttpRequest,
+        object_id: str | None = None,
+        form_url: str = "",
+        extra_context: dict[str, object] | None = None,
+    ) -> HttpResponse:
+        if request.method == "POST":
+            with transaction.atomic():
+                school_list_lock()
+                return super().changeform_view(request, object_id, form_url, extra_context)
+        return super().changeform_view(request, object_id, form_url, extra_context)
 
     def has_delete_permission(self, request: HttpRequest, obj: Team | None = None) -> bool:
         # Teams are fixed slots from init_teams; deleting one would take its season history with it

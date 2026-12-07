@@ -74,6 +74,7 @@ def _assert_nothing_written(event=None, scores=2):
 
 
 def test_close_out_freezes_wipes_closes_and_queues_the_cleanup(event):
+    Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.FROZEN)
     now = timezone.now()
     CompetitionConfig.objects.update_or_create(
         pk=1, defaults={"competition_start_time": now, "competition_end_time": now, "start_message": "VM: admin/pw"}
@@ -92,6 +93,7 @@ def test_close_out_freezes_wipes_closes_and_queues_the_cleanup(event):
     assert not ServiceScore.objects.exists()
     event.refresh_from_db()
     assert not event.is_active and event.is_finalized
+    assert event.roster_state == Event.RosterState.FROZEN
     assert Event.objects.open() is None
     # The school list and the event's assignments stay
     assert SchoolInfo.objects.count() == 2
@@ -274,12 +276,13 @@ def test_a_close_out_while_a_start_or_stop_runs_is_refused(event):
     _assert_nothing_written(event)
 
 
-def test_a_red_finding_against_a_team_with_no_school_is_refused(event):
+def test_a_finding_for_an_unassigned_team_does_not_silently_close_a_frozen_event(event):
+    Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.FROZEN)
     unlisted = Team.objects.create(team_number=3, team_name="Team 03", is_active=True)
     finding = RedTeamScore.objects.create(points_per_team=Decimal(10), submitted_by=User.objects.create_user("red"))
     finding.affected_teams.add(unlisted)
 
-    with pytest.raises(CloseOutError, match="Team 3 has scores but no school"):
+    with pytest.raises(CloseOutError, match="Team 3 has scores but no school.*reconcile the unmatched scores"):
         close_reviewed_event(event, "gold")
     _assert_nothing_written(event)
 
@@ -376,7 +379,10 @@ def test_with_no_event_open_it_creates_and_closes_the_event_for_the_current_scho
         (5, "Example University"),
         (6, "School Two"),
     ]
-    assert not event.results.filter(email_ownership_verified=True).exists()
+    assert {(result.team_number, result.school.name) for result in event.results.select_related("school")} == {
+        (5, "Example University"),
+        (6, "School Two"),
+    }
     for packet, owner in ((sent, event), (sending, event), (draft, None), (stamped, earlier)):
         packet.refresh_from_db()
         assert packet.event == owner
