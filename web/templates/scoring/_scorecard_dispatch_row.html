@@ -2,11 +2,11 @@
     <td>Team {{ row.team_number|stringformat:"02d" }}</td>
     <td>{{ row.school_name }}</td>
     <td>
-        {% if row.working %}
+        {% if row.processing %}
             Delivery in progress
-        {% elif not row.available %}
-            Not currently assigned
-        {% elif not row.ranked %}
+        {% elif overview.live and not row.available %}
+            Unavailable for new delivery
+        {% elif overview.live and not row.ranked %}
             Not ranked
         {% elif not row.recipients %}
             No contact addresses
@@ -22,7 +22,7 @@
     <td>
         {% if row.school_id %}
             <a href="{% url 'scoring:event_team_scorecard_delivery' overview.event.pk row.team_number row.school_id %}">
-                {% if overview.live and row.available and not historical %}Manage{% else %}View History for{% endif %}
+                {% if overview.live and row.available %}Manage{% else %}View Delivery History for{% endif %}
                 Team {{ row.team_number|stringformat:"02d" }}
             </a>
         {% endif %}

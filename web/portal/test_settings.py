@@ -23,6 +23,8 @@ for _name, _value in {
 from portal.settings import *  # noqa: F403
 from portal.settings import DATABASES, LOGGING, STORAGES
 
+SCORECARD_DELIVERY_ENABLED = True
+
 # A component attribute cotton would drop fails the test that renders it (production logs an error)
 STRICT_COMPONENT_ATTRS = True
 

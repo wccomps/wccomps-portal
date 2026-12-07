@@ -44,6 +44,7 @@ from .models import (
     Event,
     EventArchive,
     EventResult,
+    EventScoreSlot,
     EventScoringEvidence,
     EventTeamAssignment,
     RegistrationEventEnrollment,
@@ -53,6 +54,7 @@ from .models import (
     collapse_whitespace,
     normalize_school_name,
 )
+from .scorecard_source import claim_live_score_slot, live_scorecard_assignments
 from .stage import EVENT_CLOSED_OUT, LEFTOVER_DATA_CLEARED, Action, EventStage, Stage, event_stage, scored_teams
 
 
@@ -206,6 +208,7 @@ def set_team_school(
     if expect_free and info is not None and info.school_id != school.pk:
         raise TeamTakenError(f"Team {team.team_number} already has a school: {info.school_name}.")
     held = (info.school_id if info else None) if isinstance(previous_school, Held) else previous_school
+    same_holder = info is None or info.school_id == school.pk
     if not rename and held != school.pk:
         # The last school's announcements, Discord channels and Nextcloud files aren't the new one's; queued in this
         # transaction, so nothing is reset for a hand-over that rolls back
@@ -228,8 +231,11 @@ def set_team_school(
             assignment = EventTeamAssignment.objects.create(
                 event=event, team=team, school=school, registration=registration
             )
+            claim_live_score_slot(assignment, same_holder=same_holder)
         elif assignment.school_id != school.pk or (registration and assignment.registration_id != registration.pk):
             # Another school's registration doesn't follow the team to its new school
+            if assignment.school_id != school.pk:
+                EventScoreSlot.objects.update_or_create(event=event, team=team, defaults={"owner": None})
             assignment.school = school
             assignment.registration = registration
             assignment.save(update_fields=["school", "registration"])
@@ -321,9 +327,11 @@ def remove_team_school(team: Team, expected_school_id: int | None = None) -> Non
         raise PacketsSentError(
             f"Packets have already been sent for {event}. Change the team's school on its School Info page instead."
         )
-    SchoolInfo.objects.filter(team=team).delete()
+    deleted, _ = SchoolInfo.objects.filter(team=team).delete()
     if event is not None:
-        event.team_assignments.filter(team=team).delete()
+        if deleted:
+            EventScoreSlot.objects.get_or_create(event=event, team=team)
+        _drop_assignments(event, event.team_assignments.filter(team=team))
 
 
 @transaction.atomic
@@ -344,7 +352,17 @@ def clear_school_list() -> int:
         raise TeamLinkedError(LINKED_TEAMS_CLEAR)
     deleted, _ = SchoolInfo.objects.all().delete()
     if event is not None:
-        event.team_assignments.all().delete()
+        _drop_assignments(event, event.team_assignments.all())
+    return deleted
+
+
+def _drop_assignments(event: Event, assignments: QuerySet[EventTeamAssignment]) -> int:
+    """Keep slot history even for legacy roster entries that had no verified owner."""
+    EventScoreSlot.objects.bulk_create(
+        (EventScoreSlot(event=event, team_id=team_id) for team_id in assignments.values_list("team_id", flat=True)),
+        ignore_conflicts=True,
+    )
+    deleted, _ = assignments.delete()
     return deleted
 
 
@@ -487,6 +505,9 @@ def import_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updat
         QueuedAnnouncement.objects.all().delete()
     # So a team keeping its school in an event already open keeps its Discord channels and announcements
     held = dict(SchoolInfo.objects.values_list("team_id", "school_id"))
+    prior_owners = dict(
+        event.team_assignments.filter(pk__in=live_scorecard_assignments(event)).values_list("team_id", "school_id")
+    )
     clear_school_list()
     # Names like a school's shortname belong to the last event's assignment, not the team slot
     Team.objects.all().lock()
@@ -506,6 +527,11 @@ def import_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updat
             updated_by=updated_by,
             previous_school=held.get(teams[row.team_number].pk),
         )
+    if prior_owners:
+        # Replace is atomic: the same school in the same slot has held it continuously, even with a new assignment ID.
+        for assignment_id, team_id, school_id in event.team_assignments.values_list("pk", "team_id", "school_id"):
+            if prior_owners.get(team_id) == school_id:
+                EventScoreSlot.objects.filter(event=event, team_id=team_id).update(owner_id=assignment_id)
     return {"created": len(rows), "activated": activated}
 
 
@@ -834,6 +860,7 @@ class CloseOutCapture:
     saved: bool
     roster: list[CloseOutRosterRow]
     cards: dict[int, tuple[FinalScore, dict[str, object]]]
+    verified_schools: frozenset[int]
 
     def preview(self, event: Event | None, warnings: list[CloseOutWarning] | None = None) -> str:
         if warnings is None:
@@ -843,6 +870,7 @@ class CloseOutCapture:
             self.saved,
             self.roster,
             [(school, self.cards[school][1]) for school in sorted(self.cards)],
+            sorted(self.verified_schools),
             [(warning.text, warning.url_name) for warning in warnings],
         ]
         normalized = json.dumps(payload, sort_keys=True)
@@ -879,6 +907,7 @@ def close_out_capture(event: Event | None) -> CloseOutCapture:
                 "Have the event results owner reconcile the saved cards. Nothing was closed out."
             )
     cards = {}
+    verified_schools = set()
     if saved:
         try:
             for result in saved:
@@ -897,6 +926,8 @@ def close_out_capture(event: Event | None) -> CloseOutCapture:
                     result.total_score,
                 )
                 cards[result.school_id] = (score, result.scorecard)
+                if result.email_ownership_verified:
+                    verified_schools.add(result.school_id)
             validate_frozen_ranks(score for score, _ in cards.values())
         except ValueError as exc:
             raise CloseOutError(str(exc)) from None
@@ -905,6 +936,9 @@ def close_out_capture(event: Event | None) -> CloseOutCapture:
             school: (FinalScore.from_standing(card.standing), card.scorecard)
             for school, card in current_snapshots(event).items()
         }
+        if event is not None:
+            owners = live_scorecard_assignments(event)
+            verified_schools = {school for pk, school, *_ in rows if pk in owners and school in cards}
     roster: list[CloseOutRosterRow] = [
         {
             "assignment_id": pk if event is not None else None,
@@ -918,7 +952,7 @@ def close_out_capture(event: Event | None) -> CloseOutCapture:
         }
         for pk, school, name, team, slot, team_name, active in rows
     ]
-    return CloseOutCapture(bool(saved), roster, cards)
+    return CloseOutCapture(bool(saved), roster, cards, frozenset(verified_schools))
 
 
 def _freeze_results(event: Event, capture: CloseOutCapture) -> int:
@@ -932,6 +966,7 @@ def _freeze_results(event: Event, capture: CloseOutCapture) -> int:
                 total_score=score.total,
                 scorecard=card,
                 version=SNAPSHOT_VERSION,
+                email_ownership_verified=school in capture.verified_schools,
             )
             for school, (score, card) in capture.cards.items()
         )
@@ -1112,7 +1147,7 @@ def cancel_event(target: Event, actor: str) -> Event:
 
     with _locked_transition(problem) as (config, _):
         event = Event.objects.select_for_update().get(pk=target.pk)
-        assignments, _ = event.team_assignments.all().delete()
+        assignments = _drop_assignments(event, event.team_assignments.all())
         event.close()
         _reset_for_next_event(config)
         AuditLog.objects.create(

@@ -38,8 +38,8 @@ def event():
     )
     for number, points in ((1, 300), (2, 200)):
         team = Team.objects.create(team_number=number, team_name=f"Team {number:02d}", is_active=True)
-        ServiceScore.objects.create(team=team, service_points=Decimal(points))
         set_team_school(team, f"School {number}", contact_email=f"c{number}@example.edu")
+        ServiceScore.objects.create(team=team, service_points=Decimal(points))
     return event
 
 
@@ -80,6 +80,28 @@ def test_one_tracked_send_does_not_complete_the_event_and_changed_cards_still_wa
     assert close_out_warnings(event) == [
         CloseOutWarning("An accepted scorecard differs from the card being closed out.", EMAIL)
     ]
+
+
+def test_delivery_coverage_follows_ranked_school_and_slot_not_old_assignment_row(event):
+    from scoring.dispatch import dispatch_overview, queue_unsent
+    from scoring.models import ScorecardAttempt
+
+    from registration.stage import event_stage
+
+    later = Team.objects.create(team_number=3, team_name="Team 03", is_active=True)
+    set_team_school(later, "School 3", contact_email="c3@example.edu")
+    assert queue_unsent(event_id=event.pk, roster_token=dispatch_overview().roster_token, actor="gold") == 2
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED)
+    assert event_stage().scorecards_emailed
+
+    assignment = event.team_assignments.get(team=_team())
+    school = assignment.school
+    assignment.delete()
+    event.team_assignments.create(team=_team(), school=school)
+    assert event_stage().scorecards_emailed
+    ServiceScore.objects.create(team=later, service_points=Decimal(125))
+    assert not event_stage().scorecards_emailed
+    assert CloseOutWarning("1 ranked school has no delivery record.", EMAIL) in close_out_warnings(event)
 
 
 def test_each_kind_of_unfinished_work_is_counted_with_the_page_that_finishes_it(event):
@@ -191,9 +213,7 @@ def test_sends_with_no_event_open_never_count(event):
     _emailed(None)
 
     assert close_out_warnings(None) == [
-        CloseOutWarning(
-            "No event is open, so scorecard emails can't be checked: make sure the scorecards went out.", EMAIL
-        )
+        CloseOutWarning("Finish grading before Close Out. Scorecard delivery needs an open event and a school roster.")
     ]
 
 

@@ -3,24 +3,34 @@
 import asyncio
 import re
 import smtplib
+import ssl
 from contextlib import suppress
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from email import policy
 from functools import partial
-from typing import TYPE_CHECKING, cast
+from ipaddress import ip_address
+from socket import create_connection
+from typing import TYPE_CHECKING
 
-import weasyprint
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.core import mail
 from django.core.mail.backends.smtp import EmailBackend
+from django.core.mail.utils import DNS_NAME
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
+from registration.locks import school_list_lock
 
+from core.models import QueuedTask
+from scoring.dispatch import address_held_by_other_school
 from scoring.models import ScorecardAttempt, ScorecardDelivery, ScorecardDispatch, ScorecardPayload
+from scoring.scorecard_pdf import render_pdf
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Buffer, Callable
+    from socket import socket
 
 Status = ScorecardAttempt.Status
 
@@ -31,11 +41,14 @@ class _Outcome:
     detail: str = ""
 
 
-_AUTH = _Outcome(Status.PAUSED, "SMTP authentication was refused. Fix the mail configuration and resume.")
-_CONNECT_FAILED = _Outcome(Status.FAILED, "Could not connect to the SMTP server before submission.")
-_NOT_ACCEPTED = _Outcome(Status.FAILED, "The SMTP server did not accept the message.")
-_UNKNOWN = _Outcome(Status.UNKNOWN, "The SMTP server did not confirm whether it accepted the message.")
+_AUTH = _Outcome(Status.PAUSED, "SMTP authentication failed or is unsupported. Fix the mail configuration and resume.")
+_CONFIG = _Outcome(Status.PAUSED, "Configure an SMTP mailer with a valid sender and credentials, then resume.")
+_TLS = _Outcome(Status.PAUSED, "The SMTP relay requires a verified TLS connection. Fix TLS settings and resume.")
+_CONNECT_FAILED = _Outcome(Status.FAILED, "Could not connect to the SMTP relay before submission.")
+_NOT_ACCEPTED = _Outcome(Status.FAILED, "The SMTP relay did not accept the message.")
+_UNKNOWN = _Outcome(Status.UNKNOWN, "The SMTP relay did not confirm whether it accepted the message.")
 _INTERRUPTED = "The worker stopped before recording the submission outcome."
+_TASK_FAILED = "The delivery job ended before submitting this message."
 
 
 @dataclass(frozen=True)
@@ -45,6 +58,7 @@ class _Job:
     revision: int
     task_id: int
     team_number: int
+    school_id: int
     payload: ScorecardPayload
     attempts: list[ScorecardAttempt]
 
@@ -52,10 +66,12 @@ class _Job:
 @dataclass
 class _LoginGate:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    revision: int | None = None
+    revision: int = -1
 
 
 def _lock_target(dispatch_id: int, card_id: int, task_id: int) -> ScorecardDispatch | None:
+    if not QueuedTask.objects.select_for_update(no_key=True).filter(pk=task_id, status="processing").exists():
+        return None
     dispatch = ScorecardDispatch.objects.select_for_update().filter(pk=dispatch_id).first()
     if dispatch is None:
         return None
@@ -73,7 +89,7 @@ def _load_job(card_id: int, task_id: int) -> _Job | None:
     if dispatch is None:
         return None
     attempts = ScorecardAttempt.objects.filter(task_id=task_id, recipient__delivery_id=card_id)
-    # A retry (including restart recovery) must not submit an unrecorded outcome again.
+    # A retry after losing the DB write of the final result must never replay a submission.
     attempts.filter(status=Status.SENDING).update(
         status=Status.UNKNOWN, detail=_INTERRUPTED, finished_at=timezone.now()
     )
@@ -82,215 +98,326 @@ def _load_job(card_id: int, task_id: int) -> _Job | None:
     pending = list(attempts.filter(status=Status.QUEUED).order_by("pk"))
     if not pending:
         return None
-    return _Job(card_id, card.dispatch_id, dispatch.revision, task_id, card.team_number, pending[0].payload, pending)
+    return _Job(
+        card_id,
+        card.dispatch_id,
+        dispatch.revision,
+        task_id,
+        card.team_number,
+        card.school_id,
+        pending[0].payload,
+        pending,
+    )
+
+
+def _still_current(dispatch: ScorecardDispatch, job: _Job) -> bool:
+    return dispatch.revision == job.revision and dispatch.paused_at is None
 
 
 @sync_to_async
 @transaction.atomic
-def _claim(job: _Job, attempt: ScorecardAttempt) -> bool:
+def _ready(job: _Job, attempt: ScorecardAttempt) -> bool:
     dispatch = _lock_target(job.dispatch_id, job.card_id, job.task_id)
-    if dispatch is None or dispatch.paused_at is not None:
-        return False
     return bool(
-        ScorecardAttempt.objects.filter(pk=attempt.pk, task_id=job.task_id, status=Status.QUEUED).update(
-            status=Status.SENDING, started_at=timezone.now(), detail=""
-        )
+        dispatch is not None
+        and _still_current(dispatch, job)
+        and ScorecardAttempt.objects.filter(pk=attempt.pk, task_id=job.task_id, status=Status.QUEUED).exists()
     )
 
 
 @sync_to_async
-@transaction.atomic
-def _finish(job: _Job, attempt: ScorecardAttempt, outcome: _Outcome) -> None:
+@transaction.atomic(durable=True)
+def _begin_body(job: _Job, attempt: ScorecardAttempt) -> ScorecardAttempt.Status | None:
+    # SMTP has answered 354 but has no body yet. Serialize the ownership check with roster writes and release both
+    # the roster and delivery locks at commit, before any body bytes can leave this process.
+    school_list_lock()
     dispatch = _lock_target(job.dispatch_id, job.card_id, job.task_id)
-    if dispatch is None:
+    if dispatch is None or not _still_current(dispatch, job):
+        return None
+    current = ScorecardAttempt.objects.filter(pk=attempt.pk, task_id=job.task_id, status=Status.QUEUED)
+    if address_held_by_other_school(attempt.address_key, job.school_id):
+        failed = current.update(
+            status=Status.FAILED,
+            detail="The destination is now listed for a different school. The message was not submitted.",
+            finished_at=timezone.now(),
+        )
+        return Status.FAILED if failed else None
+    return Status.SENDING if current.update(status=Status.SENDING, started_at=timezone.now(), detail="") else None
+
+
+@sync_to_async
+@transaction.atomic
+def _finish(job: _Job, attempt: ScorecardAttempt, previous: ScorecardAttempt.Status, outcome: _Outcome) -> None:
+    dispatch = _lock_target(job.dispatch_id, job.card_id, job.task_id)
+    if dispatch is None or (previous == Status.QUEUED and not _still_current(dispatch, job)):
         return
-    current = ScorecardAttempt.objects.filter(pk=attempt.pk, task_id=job.task_id, status=Status.SENDING)
+    current = ScorecardAttempt.objects.filter(pk=attempt.pk, task_id=job.task_id, status=previous)
     now = timezone.now()
-    if outcome.status == Status.PAUSED:
-        # An auth refusal is definitive, so this address has not received a submission either.
-        if not current.update(status=Status.PAUSED, detail=outcome.detail, started_at=None):
-            return
-        if dispatch.paused_at is None:
-            dispatch.paused_at = now
-            dispatch.revision += 1
-            dispatch.save(update_fields=["paused_at", "revision"])
-            ScorecardAttempt.objects.filter(recipient__delivery__dispatch=dispatch, status=Status.QUEUED).update(
-                status=Status.PAUSED, detail=outcome.detail
-            )
-    else:
+    if outcome.status != Status.PAUSED:
         current.update(status=outcome.status, detail=outcome.detail, finished_at=now)
+    # A definitive auth/config failure cannot accept the message. An older session cannot pause a resumed batch.
+    elif current.update(status=Status.PAUSED, detail=outcome.detail, started_at=None) and _still_current(dispatch, job):
+        dispatch.paused_at = now
+        dispatch.revision += 1
+        dispatch.save(update_fields=["paused_at", "revision"])
+        ScorecardAttempt.objects.filter(recipient__delivery__dispatch=dispatch, status=Status.QUEUED).update(
+            status=Status.PAUSED, detail=outcome.detail
+        )
 
 
 @sync_to_async
 @transaction.atomic
 def _render_failed(job: _Job) -> None:
-    if _lock_target(job.dispatch_id, job.card_id, job.task_id) is not None:
-        ScorecardAttempt.objects.filter(task_id=job.task_id, status__in=(Status.QUEUED, Status.SENDING)).update(
+    dispatch = _lock_target(job.dispatch_id, job.card_id, job.task_id)
+    if dispatch is not None and _still_current(dispatch, job):
+        ScorecardAttempt.objects.filter(task_id=job.task_id, status=Status.QUEUED).update(
             status=Status.FAILED, detail="Scorecard PDF rendering failed before submission.", finished_at=timezone.now()
         )
 
 
-class _BlockedPDFResource(BaseException):
-    """Abort rendering without WeasyPrint logging the blocked URL."""
-
-
-def _block_url(_url: str) -> dict[str, object]:
-    raise _BlockedPDFResource
-
-
-def _render_pdf(payload: ScorecardPayload) -> bytes:
+def _loopback(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
     try:
-        pdf: bytes = weasyprint.HTML(string=payload.pdf_html, url_fetcher=_block_url).write_pdf()
-    except _BlockedPDFResource:
-        raise ValueError("External resources are disabled for scorecard PDFs") from None
-    return pdf
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
-def _new_connection() -> EmailBackend | None:
-    connection = mail.mailers.create_connection("default")
-    # Console/file backends would log or write confidential contents without submitting them.
-    if not isinstance(connection, EmailBackend):
-        return None
-    connection.timeout = settings.SCORECARD_SMTP_TIMEOUT
-    return connection
+class _ProgressSMTP(smtplib.SMTP):
+    """Record completed network steps, not elapsed time during a blocked operation."""
+
+    def __init__(self, progress: Callable[[], None], *, implicit_tls: ssl.SSLContext | None, loopback_only: bool):
+        self._progress = progress
+        self._implicit_tls = implicit_tls
+        self._loopback_only = loopback_only
+        super().__init__(timeout=settings.SCORECARD_SMTP_TIMEOUT, local_hostname=DNS_NAME.get_fqdn())
+
+    def _get_socket(self, host: str, port: int, timeout: float) -> socket:
+        # Use the same socket hook as SMTP_SSL so TCP and the TLS handshake report progress separately.
+        sock = create_connection((host, port), timeout)
+        self._progress()
+        try:
+            if self._loopback_only and not _loopback(sock.getpeername()[0]):
+                raise ssl.SSLError("Cleartext SMTP peer is not loopback")
+            if self._implicit_tls is not None:
+                sock = self._implicit_tls.wrap_socket(sock, server_hostname=host)
+                self._progress()
+            return sock
+        except Exception:
+            sock.close()
+            raise
+
+    def send(self, s: str | Buffer) -> None:
+        super().send(s)
+        self._progress()
+
+    def getreply(self) -> tuple[int, bytes]:
+        reply = super().getreply()
+        self._progress()
+        return reply
 
 
-def _open_connection(backend: EmailBackend) -> _Outcome | None:
+@dataclass(frozen=True)
+class _Relay:
+    smtp: _ProgressSMTP
+    backend: EmailBackend
+    sender: str
+    envelope_sender: str
+
+
+def _open_connection(progress: Callable[[], None]) -> _Relay | _Outcome:
     try:
-        backend.open()
-    except smtplib.SMTPAuthenticationError:
-        return _AUTH
+        backend = mail.mailers.create_connection("default")
+        sender = settings.DEFAULT_FROM_EMAIL
+        if not isinstance(backend, EmailBackend) or not sender or not (backend.username and backend.password):
+            return _CONFIG
+        envelope_sender = backend.prep_address(sender)
+    except Exception:
+        return _CONFIG
+
+    secure = backend.use_ssl or backend.use_tls
+    try:
+        context = backend.ssl_context if secure else None
+        if (context is None and (secure or not _loopback(backend.host))) or (
+            context is not None and (not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED)
+        ):
+            return _TLS
+    except Exception:
+        return _TLS
+
+    smtp = _ProgressSMTP(progress, implicit_tls=context if backend.use_ssl else None, loopback_only=not secure)
+    keep_open = False
+    try:
+        code, _ = smtp.connect(backend.host, backend.port)
+        if code != 220:
+            return _CONNECT_FAILED
+        if backend.use_tls:
+            try:
+                smtp.starttls(context=context)
+            except smtplib.SMTPNotSupportedError, smtplib.SMTPResponseException, ssl.SSLError:
+                return _TLS
+            progress()
+        try:
+            smtp.login(backend.username, backend.password)
+        except smtplib.SMTPServerDisconnected:
+            return _CONNECT_FAILED
+        except smtplib.SMTPException:
+            return _AUTH
+        keep_open = True
+    except ssl.SSLError:
+        return _TLS
     except Exception:
         return _CONNECT_FAILED
-    return None
+    finally:
+        if not keep_open:
+            smtp.close()
+    return _Relay(smtp, backend, sender, envelope_sender)
 
 
 def _refusal(code: int) -> _Outcome:
     return _AUTH if code in (530, 534, 535) else _NOT_ACCEPTED
 
 
-def _submit(backend: EmailBackend, job: _Job, address: str, pdf: bytes) -> _Outcome:
-    """Send to one address, distinguishing envelope/DATA refusal from a lost final acknowledgement."""
-    body_started = False
+def _prepare_submission(relay: _Relay, job: _Job, address: str, pdf: bytes) -> bytes | _Outcome:
+    smtp = relay.smtp
     try:
         payload = job.payload
         message = mail.EmailMultiAlternatives(
-            subject=payload.subject, body=payload.text_body, from_email=payload.from_email, to=[address]
+            subject=payload.subject, body=payload.text_body, from_email=relay.sender, to=[address]
         )
         message.attach_alternative(payload.html_body, "text/html")
         message.attach(f"team-{job.team_number:02d}-scorecard.pdf", pdf, "application/pdf")
-        data = message.message(policy=policy.SMTP).as_bytes()
-        data = re.sub(rb"(?m)^\.", b"..", data)
-        if not data.endswith(b"\r\n"):
-            data += b"\r\n"
-        smtp = cast(smtplib.SMTP, backend.connection)
-        smtp.ehlo_or_helo_if_needed()
-        code, _ = smtp.mail(backend.prep_address(payload.from_email))
+        data = re.sub(rb"(?m)^\.", b"..", message.message(policy=policy.SMTP).as_bytes())
+        data += b".\r\n" if data.endswith(b"\r\n") else b"\r\n.\r\n"
+        recipient = relay.backend.prep_address(address)
+        code, _ = smtp.mail(relay.envelope_sender)
         if code != 250:
             return _refusal(code)
-        code, _ = smtp.rcpt(backend.prep_address(address))
+        code, _ = smtp.rcpt(recipient)
         if code not in (250, 251):
             return _refusal(code)
         code, _ = smtp.docmd("DATA")
-        if code != 354:
-            return _refusal(code)
-        # Once the body can go out, a send or receive exception cannot prove that it was not accepted.
-        body_started = True
-        smtp.send(data + b".\r\n")
-        code, _ = smtp.getreply()
-        if code == 250:
-            return _Outcome(Status.ACCEPTED)
-        return _refusal(code) if 400 <= code <= 599 else _UNKNOWN
+        return data if code == 354 else _refusal(code)
     except Exception:
-        # No SMTP replies, template errors, envelope addresses, or message bodies go to logs or status detail.
-        return _UNKNOWN if body_started else _NOT_ACCEPTED
+        return _NOT_ACCEPTED
+
+
+def _send_body(smtp: _ProgressSMTP, data: bytes) -> _Outcome:
+    try:
+        smtp.send(data)
+        code, _ = smtp.getreply()
+    except Exception:
+        return _UNKNOWN
+    if code == 250:
+        return _Outcome(Status.ACCEPTED)
+    return _refusal(code) if 400 <= code <= 599 else _UNKNOWN
 
 
 async def _io[**P, R](func: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
-    """Blocking PDF/SMTP runs are awaited even on cancellation before the job's connection is closed."""
+    """Wait for blocking work on cancellation too, so the SMTP socket can then be closed safely."""
     work = asyncio.get_running_loop().run_in_executor(None, partial(func, *args, **kwargs))
     try:
         return await asyncio.shield(work)
     except asyncio.CancelledError:
         with suppress(Exception):
-            await asyncio.shield(work)
+            result = await asyncio.shield(work)
+            if isinstance(result, _Relay):
+                result.smtp.close()
         raise
 
 
-async def _close(backend: EmailBackend) -> None:
-    with suppress(Exception):
-        await _io(backend.close)
-
-
 class ScorecardSender:
-    """One sender in the sole worker process. Gold's resume increments the dispatch's login-gate revision."""
+    """The sole worker's sender; serialize the first SMTP login for each dispatch revision."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_progress: Callable[[], None]) -> None:
         self._gates: dict[int, _LoginGate] = {}
+        self._on_progress = on_progress
 
     @staticmethod
     async def recover_interrupted() -> None:
-        # This runs before the sole worker claims any rows. Even an orphaned attempt needs reconciliation.
+        # Only the sole worker does this at startup, before any new submission can start.
         await ScorecardAttempt.objects.filter(status=Status.SENDING).aupdate(
             status=Status.UNKNOWN, detail=_INTERRUPTED, finished_at=timezone.now()
         )
+        await (
+            ScorecardAttempt.objects.filter(status=Status.QUEUED)
+            .filter(Q(task__isnull=True) | Q(task__status__in=("completed", "failed")))
+            .aupdate(status=Status.FAILED, detail=_TASK_FAILED, finished_at=timezone.now())
+        )
 
-    async def _open_next(self, job: _Job, attempt: ScorecardAttempt, gate: _LoginGate) -> EmailBackend | None:
-        if gate.revision != job.revision:
+    @staticmethod
+    def task_failed(task_id: int) -> None:
+        attempts = ScorecardAttempt.objects.filter(task_id=task_id)
+        now = timezone.now()
+        attempts.filter(status=Status.SENDING).update(status=Status.UNKNOWN, detail=_INTERRUPTED, finished_at=now)
+        attempts.filter(status=Status.QUEUED).update(status=Status.FAILED, detail=_TASK_FAILED, finished_at=now)
+
+    async def _connect(self, job: _Job, attempt: ScorecardAttempt, gate: _LoginGate) -> _Relay | None:
+        if not await _ready(job, attempt):
+            return None
+        loop = asyncio.get_running_loop()
+        context = copy_context()
+
+        def progress() -> None:
+            loop.call_soon_threadsafe(self._on_progress, context=context)
+
+        relay = await _io(_open_connection, progress)
+        if isinstance(relay, _Outcome):
+            await _finish(job, attempt, Status.QUEUED, relay)
+            return None
+        gate.revision = max(gate.revision, job.revision)
+        return relay
+
+    async def _open_next(self, job: _Job, attempt: ScorecardAttempt, gate: _LoginGate) -> _Relay | None:
+        if gate.revision < job.revision:
             async with gate.lock:
-                if gate.revision != job.revision:
+                if gate.revision < job.revision:
                     return await self._connect(job, attempt, gate)
         return await self._connect(job, attempt, gate)
-
-    async def _connect(self, job: _Job, attempt: ScorecardAttempt, gate: _LoginGate) -> EmailBackend | None:
-        if not await _claim(job, attempt):
-            return None
-        try:
-            backend = _new_connection()
-        except Exception:
-            backend = None
-        if backend is None:
-            await _finish(job, attempt, _Outcome(Status.FAILED, "The scorecard worker requires SMTP mail settings."))
-            return None
-        keep_open = False
-        try:
-            outcome = await _io(_open_connection, backend)
-            if outcome is not None:
-                await _finish(job, attempt, outcome)
-                return None
-            gate.revision = job.revision
-            keep_open = True
-            return backend
-        finally:
-            if not keep_open:
-                await _close(backend)
 
     async def send(self, card_id: int, task_id: int) -> None:
         job = await _load_job(card_id, task_id)
         if job is None:
             return
-        pdf = None
+        self._on_progress()
+        try:
+            pdf = await _io(render_pdf, job.payload.pdf_html)
+        except Exception:
+            await _render_failed(job)
+            return
+        self._on_progress()
         gate = self._gates.setdefault(job.dispatch_id, _LoginGate())
-        backend = None
+        relay = None
         try:
             for attempt in job.attempts:
-                if backend is None:
-                    backend = await self._open_next(job, attempt, gate)
-                    if backend is None:
+                if relay is None:
+                    relay = await self._open_next(job, attempt, gate)
+                    if relay is None:
                         continue
-                elif not await _claim(job, attempt):
+                if not await _ready(job, attempt):
                     break
-                if pdf is None:
-                    try:
-                        pdf = await _io(_render_pdf, job.payload)
-                    except Exception:
-                        await _render_failed(job)
-                        return
-                outcome = await _io(_submit, backend, job, attempt.address, pdf)
-                await _finish(job, attempt, outcome)
+                data = await _io(_prepare_submission, relay, job, attempt.address, pdf)
+                if isinstance(data, _Outcome):
+                    await _finish(job, attempt, Status.QUEUED, data)
+                    outcome = data
+                else:
+                    decision = await _begin_body(job, attempt)
+                    if decision is None:
+                        break
+                    if decision == Status.FAILED:
+                        relay.smtp.close()
+                        relay = None
+                        continue
+                    outcome = await _io(_send_body, relay.smtp, data)
+                    await _finish(job, attempt, Status.SENDING, outcome)
+                self._on_progress()
                 if outcome.status != Status.ACCEPTED:
-                    await _close(backend)
-                    backend = None
+                    relay.smtp.close()
+                    relay = None
+                if outcome.status == Status.PAUSED:
+                    break
         finally:
-            if backend is not None:
-                await _close(backend)
+            if relay is not None:
+                # Never send QUIT/RSET on a socket that may be awaiting the message body.
+                relay.smtp.close()

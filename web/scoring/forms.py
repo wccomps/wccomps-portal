@@ -441,13 +441,13 @@ class ScorecardDispatchForm(forms.Form):
         label="Advisory message",
         required=False,
         widget=forms.Textarea(attrs={"rows": 4}),
-        help_text="Optional message to include in the scorecard email.",
+        help_text="Optional message for scorecards that have not yet been captured.",
     )
 
 
 class ScorecardDeliveryActionForm(forms.Form):
     event_id = forms.IntegerField(min_value=1)
-    school_id = forms.IntegerField(required=False, min_value=1)
+    school_id = forms.IntegerField(min_value=1)
     confirm = forms.BooleanField()
     custom_message = forms.CharField(required=False)
     token = forms.CharField(widget=forms.HiddenInput)
@@ -456,8 +456,10 @@ class ScorecardDeliveryActionForm(forms.Form):
             ("add", "Add"),
             ("edit", "Edit"),
             ("remove", "Remove"),
-            ("send", "Send"),
-            ("resend", "Resend"),
+            ("send", "Send scorecard"),
+            ("resend", "Resend captured scorecard"),
+            ("send_current", "Send current scorecard"),
+            ("cancel_paused", "Cancel paused delivery"),
             ("reconcile_accepted", "Confirm accepted"),
             ("reconcile_failed", "Confirm not submitted"),
         ]

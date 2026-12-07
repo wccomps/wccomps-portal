@@ -33,8 +33,19 @@ def interrupted_relay():
         def handle(self):
             self.connection.settimeout(15)
             self.wfile.write(b"220 localhost\r\n")
+            authenticated = False
             while command := self.rfile.readline():
                 verb = command.split()[0].upper()
+                if verb == b"EHLO":
+                    self.wfile.write(b"250-localhost\r\n250 AUTH PLAIN\r\n")
+                    continue
+                if verb == b"AUTH":
+                    authenticated = True
+                    self.wfile.write(b"235 authenticated\r\n")
+                    continue
+                if not authenticated:
+                    self.wfile.write(b"530 authentication required\r\n")
+                    continue
                 if verb == b"DATA":
                     self.wfile.write(b"354 continue\r\n")
                     chunks = []
@@ -101,8 +112,9 @@ def test_worker_death_after_relay_takes_one_card_is_not_a_second_send():
             "EMAIL_BACKEND": "django.core.mail.backends.smtp.EmailBackend",
             "EMAIL_HOST": "127.0.0.1",
             "EMAIL_PORT": str(port),
-            "EMAIL_HOST_USER": "",
-            "EMAIL_HOST_PASSWORD": "",
+            "DEFAULT_FROM_EMAIL": "scorecards@example.invalid",
+            "EMAIL_HOST_USER": "fixture-mailer",
+            "EMAIL_HOST_PASSWORD": "fixture-only",
             "EMAIL_USE_TLS": "false",
             "EMAIL_USE_SSL": "false",
             "SCORECARD_SEND_CONCURRENCY": "1",

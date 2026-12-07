@@ -15,16 +15,22 @@
                     {% if landing %}
                         <p><a href="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">Permanent link for {{ overview.event.name }}</a></p>
                     {% endif %}
-                    <c-form id="scorecard-dispatch-form" action="{% url 'scoring:queue_scorecard_delivery' %}">
-                        {% csrf_token %}
-                        {{ dispatch_form.custom_message.as_field_group }}
-                    </c-form>
+                    {% if overview.delivery_enabled %}
+                        <c-form id="scorecard-dispatch-form" action="{% url 'scoring:queue_scorecard_delivery' %}">
+                            {% csrf_token %}
+                            {{ dispatch_form.custom_message.as_field_group }}
+                        </c-form>
+                    {% endif %}
                 {% else %}
-                    <p>Delivery history for {{ overview.event.name }}. This event is not open for mailing.</p>
+                    <p>Delivery history for {{ overview.event.name }}.</p>
                 {% endif %}
                 {% include "scoring/_scorecard_dispatch_status.html" %}
             {% else %}
-                <p>Open an event before queuing scorecard mail.</p>
+                {% if overview.delivery_enabled %}
+                    <p>Open an event before queuing scorecard mail.</p>
+                {% else %}
+                    <c-alert variant="warning">Scorecard delivery is disabled for rollout.</c-alert>
+                {% endif %}
             {% endif %}
             {% if past_events %}
                 <h2>Past Events</h2>

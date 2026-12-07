@@ -5,11 +5,12 @@ from decimal import Decimal
 
 import pytest
 from django.utils import timezone
-from registration.models import Event, Season
-from registration.services import set_team_school
+from registration.models import Event, EventResult, Season
+from registration.services import remove_team_school, set_team_school
 
 from core.models import QueuedTask
 from core.queued_tasks import SendScorecardTeam
+from scoring.calculator import compute_standings
 from scoring.dispatch import (
     DeliveryRow,
     DispatchConflictError,
@@ -17,8 +18,11 @@ from scoring.dispatch import (
     delivery_action,
     dispatch_overview,
     queue_unsent,
+    resume_dispatch,
 )
-from scoring.models import ScorecardAttempt, ScorecardDelivery, ScorecardDispatch, ServiceScore
+from scoring.models import ScorecardAttempt, ScorecardDelivery, ScorecardDispatch, ScoringExclusion, ServiceScore
+from scoring.scorecard import build_scorecard_context
+from scoring.snapshot import serialize_scorecard
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
@@ -35,8 +39,8 @@ def event(unit_modifiers) -> Event:
         season=season, name="Test event", event_type="invitational", date=date(2026, 3, 5), is_active=True
     )
     team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-    ServiceScore.objects.create(team=team, service_points=Decimal(400))
     set_team_school(team, "Example School", contact_email=PRIMARY)
+    ServiceScore.objects.create(team=team, service_points=Decimal(400))
     return event
 
 
@@ -61,7 +65,8 @@ def _act(
     delivery_action(
         event_id=event.pk,
         team_number=row.team_number,
-        token=row.edit_token if action == "edit" else row.token,
+        school_id=row.school_id,
+        token=row.edit_token if action in {"add", "edit", "remove"} else row.token,
         action=action,
         actor="gold",
         recipient_id=recipient.id,
@@ -99,10 +104,10 @@ def test_unknown_must_be_reconciled_even_after_same_address_is_edited(event: Eve
         _act(event, edited, _recipient(edited, PRIMARY.upper()), "resend", confirm=True)
     _act(event, edited, _recipient(edited, enabled=False), "reconcile_failed", confirm=True)
     with pytest.raises(DispatchConflictError, match="changed"):
-        _act(event, edited, _recipient(edited, PRIMARY.upper()), "send")
+        _act(event, edited, _recipient(edited, PRIMARY.upper()), "resend", confirm=True)
 
     reconciled = _row()
-    _act(event, reconciled, _recipient(reconciled, PRIMARY.upper()), "send")
+    _act(event, reconciled, _recipient(reconciled, PRIMARY.upper()), "resend", confirm=True)
     retry = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
     ambiguous.refresh_from_db()
     assert (ambiguous.status, ambiguous.reconciliation, ambiguous.address) == ("unknown", "failed", PRIMARY)
@@ -128,6 +133,56 @@ def test_corrected_address_sends_the_original_card_without_editing_school_contac
     assert "A different advisory" not in corrected.payload.text_body
     assert SchoolInfo.objects.get().contact_email == PRIMARY
     assert ScorecardAttempt.objects.get(pk=first.pk).address == PRIMARY
+
+
+def test_resending_an_old_version_does_not_replace_the_default_for_new_addresses(event: Event) -> None:
+    SchoolInfo.objects.update(secondary_email=SECONDARY)
+    row = _row()
+    _act(event, row, _recipient(row), "send", custom_message="First advisory")
+    original = _settle(ScorecardAttempt.Status.ACCEPTED)
+    ServiceScore.objects.update(service_points=Decimal(975))
+
+    row = _row()
+    _act(event, row, _recipient(row), "add", address=CORRECTED)
+    row = _row()
+    _act(event, row, _recipient(row, CORRECTED), "send_current", confirm=True, custom_message="Updated advisory")
+    updated = _settle(ScorecardAttempt.Status.ACCEPTED)
+    assert updated.payload.fingerprint != original.payload.fingerprint
+    assert "Updated advisory" in updated.payload.text_body
+
+    row = _row()
+    _act(event, row, _recipient(row), "resend", confirm=True)
+    resend = _settle(ScorecardAttempt.Status.ACCEPTED)
+    assert resend.payload_id == original.payload_id
+    assert "First advisory" in resend.payload.text_body
+
+    assert _bulk(event, dispatch_overview().roster_token) == 1
+    queued = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
+    assert (queued.address, queued.payload_id) == (SECONDARY, updated.payload_id)
+
+
+def test_unchanged_address_edit_preserves_registration_contact_updates(event: Event) -> None:
+    row = _row()
+    _act(event, row, _recipient(row), "edit", address=f" {PRIMARY} ")
+    SchoolInfo.objects.update(contact_email=CORRECTED)
+
+    with pytest.raises(DispatchConflictError, match="changed"):
+        _act(event, row, _recipient(row), "send")
+    updated = _row()
+    _act(event, updated, _recipient(updated, CORRECTED), "send")
+    assert ScorecardAttempt.objects.get().address == CORRECTED
+
+
+def test_unranked_school_cannot_send_via_bulk_or_individual_action(event: Event) -> None:
+    ScoringExclusion.objects.create(team=Team.objects.get(team_number=1))
+    overview = dispatch_overview()
+    row = overview.rows[0]
+    assert not row.ranked
+    assert not _recipient(row).can_send
+    with pytest.raises(DispatchConflictError, match="not ready"):
+        _act(event, row, _recipient(row), "send")
+    assert _bulk(event, overview.roster_token) == 0
+    assert not ScorecardAttempt.objects.exists()
 
 
 @pytest.mark.parametrize("bulk_first", [True, False])
@@ -166,6 +221,8 @@ def test_old_school_post_cannot_act_on_new_school_and_old_history_survives_close
     assert _recipient(new_row, CORRECTED).latest is None
     with pytest.raises(DispatchConflictError, match="changed"):
         _act(event, old_row, old_recipient, "resend", confirm=True)
+    with pytest.raises(DispatchConflictError, match="ownership"):
+        _act(event, new_row, _recipient(new_row, CORRECTED), "send")
     event.close()
 
     archive = dispatch_overview(event.pk)
@@ -180,7 +237,7 @@ def test_old_school_post_cannot_act_on_new_school_and_old_history_survives_close
 def test_legacy_event_without_a_bulk_receipt_requires_first_contact_opt_in(event: Event) -> None:
     ScorecardDispatch.objects.create(event=event, legacy=True)
     overview = dispatch_overview()
-    assert overview.legacy_receipt is None
+    assert overview.legacy
     assert _recipient(overview.rows[0]).legacy_untracked
     assert _bulk(event, overview.roster_token) == 0
     assert not ScorecardAttempt.objects.exists()  # A missing historical receipt is not permission to replay.
@@ -188,15 +245,164 @@ def test_legacy_event_without_a_bulk_receipt_requires_first_contact_opt_in(event
     assert ScorecardAttempt.objects.get().address == PRIMARY
 
 
-def test_individual_enqueue_records_the_ranked_cohort_without_freezing_other_contacts(event: Event) -> None:
+def test_individual_enqueue_does_not_freeze_other_schools_contacts(event: Event) -> None:
     other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
-    ServiceScore.objects.create(team=other, service_points=Decimal(275))
     set_team_school(other, "Other Example School", contact_email=SECONDARY)
-    expected = list(event.team_assignments.order_by("team__team_number").values_list("pk", flat=True))
+    ServiceScore.objects.create(team=other, service_points=Decimal(275))
 
     row = _row()
     _act(event, row, _recipient(row), "send")
 
-    assert ScorecardDispatch.objects.get(event=event).reviewed_assignments == expected
-    assert ScorecardDelivery.objects.get(dispatch__event=event).team_number == row.team_number
-    assert _recipient(dispatch_overview().rows[1], SECONDARY).id is None
+    SchoolInfo.objects.filter(team=other).update(contact_email=CORRECTED)
+    assert _recipient(dispatch_overview().rows[1], CORRECTED).can_send
+
+
+def test_partial_official_cohort_never_sends_live_cards_for_omitted_schools(event: Event) -> None:
+    other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
+    set_team_school(other, "Other Example School", contact_email=SECONDARY)
+    ServiceScore.objects.create(team=other, service_points=Decimal(275))
+    overview = dispatch_overview()
+    assert _recipient(overview.rows[1], SECONDARY).can_send
+    standings = compute_standings()
+    first, _ = overview.rows
+    standing = next(score for score in standings if score.team.team_number == first.team_number)
+    EventResult.objects.create(
+        event=event,
+        school_id=first.school_id,
+        team_number=first.team_number,
+        rank=standing.rank,
+        total_score=standing.total_score,
+        scorecard=serialize_scorecard(build_scorecard_context(standing, standings)),
+        email_ownership_verified=True,
+    )
+
+    with pytest.raises(DispatchConflictError, match="changed"):
+        _bulk(event, overview.roster_token)
+    overview = dispatch_overview()
+    omitted = overview.rows[1]
+    with pytest.raises(DispatchConflictError, match="no recorded final scorecard"):
+        _act(event, omitted, _recipient(omitted, SECONDARY), "send")
+    assert _bulk(event, overview.roster_token) == 1
+    assert ScorecardAttempt.objects.get().address == PRIMARY
+
+
+def test_same_school_returning_to_slot_reuses_delivery_and_sends_the_official_card(event: Event) -> None:
+    row = _row()
+    _act(event, row, _recipient(row), "send")
+    original = _settle(ScorecardAttempt.Status.ACCEPTED)
+    team = Team.objects.get(team_number=row.team_number)
+    standings = compute_standings()
+    standing = standings[0]
+    EventResult.objects.create(
+        event=event,
+        school_id=row.school_id,
+        team_number=row.team_number,
+        rank=standing.rank,
+        total_score=standing.total_score,
+        scorecard=serialize_scorecard(build_scorecard_context(standing, standings)),
+        email_ownership_verified=True,
+    )
+
+    old_row = _row()
+    remove_team_school(team)
+    set_team_school(team, row.school_name, contact_email=PRIMARY)
+    ServiceScore.objects.update(service_points=Decimal(975))
+    returned = _row()
+    with pytest.raises(DispatchConflictError, match="changed"):
+        _act(event, old_row, _recipient(old_row), "resend", confirm=True)
+    _act(event, returned, _recipient(returned), "send_current", confirm=True)
+
+    replacement = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
+    assert replacement.payload.fingerprint == original.payload.fingerprint
+    assert ScorecardDelivery.objects.get().pk == original.payload.delivery_id
+
+
+def test_historical_paused_attempt_can_be_canceled_after_another_school_takes_its_slot(event: Event) -> None:
+    row = _row()
+    _act(event, row, _recipient(row), "send")
+    dispatch = _pause(event)
+    team = Team.objects.get(team_number=row.team_number)
+    set_team_school(team, "Replacement School", contact_email=CORRECTED)
+
+    overview = dispatch_overview(event.pk)
+    (historical,) = overview.historical_rows
+    _act(event, historical, _recipient(historical), "cancel_paused", confirm=True)
+    assert resume_dispatch(event_id=event.pk, revision=dispatch.revision) == 0
+    assert ScorecardAttempt.objects.get().status == ScorecardAttempt.Status.CANCELED
+
+
+def _pause(event: Event) -> ScorecardDispatch:
+    dispatch = ScorecardDispatch.objects.get(event=event)
+    dispatch.paused_at = timezone.now()
+    dispatch.revision += 1
+    dispatch.save(update_fields=["paused_at", "revision"])
+    ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).update(
+        status=ScorecardAttempt.Status.PAUSED, detail="Authentication refused"
+    )
+    return dispatch
+
+
+@pytest.mark.parametrize("conflicting_address", [False, True])
+def test_closed_event_can_cancel_one_paused_address_and_resume_the_other(
+    event: Event, conflicting_address: bool
+) -> None:
+    SchoolInfo.objects.update(secondary_email=SECONDARY)
+    assert _bulk(event, dispatch_overview().roster_token) == 1
+    dispatch = _pause(event)
+    original = ScorecardAttempt.objects.get(address=SECONDARY)
+    event.close()
+
+    if conflicting_address:
+        SchoolInfo.objects.update(contact_email=CORRECTED)
+        other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
+        set_team_school(other, "Other Example School", contact_email=PRIMARY.upper())
+        with pytest.raises(DispatchConflictError, match="listed for a different school"):
+            resume_dispatch(event_id=event.pk, revision=dispatch.revision)
+        assert ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.PAUSED).count() == 2
+
+    overview = dispatch_overview(event.pk)
+    row = overview.rows[0]
+    assert overview.can_resume is not conflicting_address
+    assert overview.resume_conflict is conflicting_address
+    assert not overview.processing
+    primary = _recipient(row)
+    assert primary.can_cancel
+    assert primary.resume_conflict is conflicting_address
+    with pytest.raises(DispatchConflictError, match="Confirm"):
+        _act(event, row, primary, "cancel_paused")
+    _act(event, row, primary, "cancel_paused", confirm=True)
+    canceled = ScorecardAttempt.objects.get(address=PRIMARY)
+    assert canceled.status == ScorecardAttempt.Status.CANCELED
+    assert canceled.reconciled_by == "gold"
+    assert canceled.reconciled_at is not None
+    with pytest.raises(DispatchConflictError, match="changed"):
+        _act(event, row, primary, "cancel_paused", confirm=True)
+
+    assert resume_dispatch(event_id=event.pk, revision=dispatch.revision) == 1
+    resumed = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
+    assert (resumed.pk, resumed.address, resumed.payload_id) == (original.pk, SECONDARY, original.payload_id)
+    assert not resumed.detail
+    assert resumed.task_id != original.task_id
+    canceled.refresh_from_db()
+    assert canceled.status == ScorecardAttempt.Status.CANCELED
+
+    row = dispatch_overview(event.pk).rows[0]
+    with pytest.raises(DispatchConflictError, match="changed"):
+        _act(event, row, _recipient(row), "send_current", confirm=True)
+    assert ScorecardAttempt.objects.count() == 2
+
+
+def test_rollout_gate_prevents_new_work_and_resuming_paused_authorizations(event: Event, settings) -> None:
+    row = _row()
+    _act(event, row, _recipient(row), "send")
+    dispatch = _pause(event)
+    settings.SCORECARD_DELIVERY_ENABLED = False
+    overview = dispatch_overview(event.pk)
+    assert not overview.can_resume and not overview.processing
+    with pytest.raises(DispatchConflictError, match="delivery is disabled"):
+        resume_dispatch(event_id=event.pk, revision=dispatch.revision)
+    with pytest.raises(DispatchConflictError, match="delivery is disabled"):
+        _bulk(event, overview.roster_token)
+    attempt = ScorecardAttempt.objects.get()
+    assert attempt.status == ScorecardAttempt.Status.PAUSED
+    assert QueuedTask.objects.filter(task_type=SendScorecardTeam.task_type).count() == 1

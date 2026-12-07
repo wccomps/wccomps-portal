@@ -127,13 +127,18 @@ def _scorecard_warnings(event: Event | None, capture: CloseOutCapture | None) ->
     if event is None:
         return [
             CloseOutWarning(
-                "No event is open, so scorecard emails can't be checked: make sure the scorecards went out.", link
+                "Finish grading before Close Out. Scorecard delivery needs an open event and a school roster."
             )
         ]
     from scoring.dispatch import card_fingerprint
     from scoring.dispatch_coverage import dispatch_coverage
 
-    if (coverage := dispatch_coverage(event)) is not None:
+    cohort = (
+        None
+        if capture is None
+        else {(school, score.team_number) for school, (score, _) in capture.cards.items() if score.rank is not None}
+    )
+    if (coverage := dispatch_coverage(event, ranked=cohort)) is not None:
         from .services import close_out_capture
 
         warnings = []

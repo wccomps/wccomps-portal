@@ -1,15 +1,22 @@
-"""Exercise the worker queue and real Django SMTP backend against a synthetic loopback relay."""
+"""Exercise the worker queue and SMTP transport against a synthetic loopback relay."""
 
 import asyncio
+import os
+import ssl
+import sys
 from datetime import date, timedelta
 from email import message_from_bytes, policy
 
 import pytest
 from asgiref.sync import sync_to_async
+from django.conf import settings
+from django.core.mail.backends.smtp import EmailBackend
 from django.test import override_settings
 from django.utils import timezone
 from registration.models import Event, EventTeamAssignment, School, Season
+from registration.services import set_team_school
 
+from core import heartbeat
 from core.models import QueuedTask
 from core.queued_tasks import SendScorecardTeam
 from core.worker_tasks import WorkerQueueProcessor
@@ -26,17 +33,24 @@ class _Relay:
     """Record payloads at DATA separately from the reply observed by the worker."""
 
     def __init__(self):
+        self.port = 0
+        self.advertise_auth = True
         self.logins = 0
         self.reject_auth = False
         self.login_arrived = asyncio.Event()
         self.release_login = asyncio.Event()
         self.release_login.set()
+        self.data_arrived = asyncio.Event()
+        self.release_354 = asyncio.Event()
+        self.release_354.set()
+        self.message_arrived = asyncio.Event()
         self.release_data = asyncio.Event()
         self.release_data.set()
         self.two_in_data = asyncio.Event()
         self.active_data = 0
         self.peak_data = 0
         self.received = []
+        self.senders = []
 
     async def serve(self, reader, writer):
         async def reply(line):
@@ -51,7 +65,7 @@ class _Relay:
                 verb, _, arg = line.partition(b" ")
                 verb = verb.upper()
                 if verb == b"EHLO":
-                    await reply(b"250-fixture\r\n250 AUTH PLAIN")
+                    await reply(b"250-fixture\r\n250 AUTH PLAIN" if self.advertise_auth else b"250 fixture")
                 elif verb == b"AUTH":
                     self.logins += 1
                     self.login_arrived.set()
@@ -64,6 +78,9 @@ class _Relay:
                 elif not authenticated:
                     await reply(b"530 authentication required")
                 elif verb == b"MAIL":
+                    keyword, _, path = arg.partition(b":")
+                    assert keyword.upper() == b"FROM"
+                    self.senders.append(path.removeprefix(b"<").split(b">", 1)[0])
                     await reply(b"250 sender accepted")
                 elif verb == b"RCPT":
                     address = arg.split(b"<", 1)[1].split(b">", 1)[0]
@@ -72,6 +89,8 @@ class _Relay:
                 elif verb == b"DATA":
                     if address.startswith(b"before-data@"):
                         return
+                    self.data_arrived.set()
+                    await self.release_354.wait()
                     await reply(b"354 enter body")
                     lines = []
                     while (body := await reader.readline()) not in (b".\r\n", b""):
@@ -79,6 +98,7 @@ class _Relay:
                     if not body:
                         return
                     self.received.append((address.decode(), b"".join(lines)))
+                    self.message_arrived.set()
                     self.active_data += 1
                     try:
                         self.peak_data = max(self.peak_data, self.active_data)
@@ -102,18 +122,20 @@ class _Relay:
 async def relay():
     relay = _Relay()
     server = await asyncio.start_server(relay.serve, host="127.0.0.1", port=0)
+    relay.port = server.sockets[0].getsockname()[1]
     with override_settings(
         MAILERS={
             "default": {
                 "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
                 "OPTIONS": {
                     "host": "127.0.0.1",
-                    "port": server.sockets[0].getsockname()[1],
+                    "port": relay.port,
                     "username": "fixture-mailer",
                     "password": "fixture-only",
                 },
             },
         },
+        DEFAULT_FROM_EMAIL="scorecards@example.test",
         SCORECARD_SEND_CONCURRENCY=2,
         SCORECARD_SMTP_TIMEOUT=3,
     ):
@@ -149,7 +171,6 @@ def _queue(dispatch, team_number, *names):
         text_body="Approved private note\n.kept intact",
         html_body="<p>Approved private note</p>",
         pdf_html="<p>Approved private card</p>",
-        from_email="scorecards@example.test",
         fingerprint="f" * 64,
     )
     (task,) = QueuedTask.enqueue(SendScorecardTeam(card_id=card.pk))
@@ -176,7 +197,8 @@ async def test_smtp_submission_outcomes_and_frozen_contents(dispatch, relay, cap
     await EventTeamAssignment.objects.filter(event_id=dispatch.event_id).aupdate(school=replacement)
     await Event.objects.filter(pk=dispatch.event_id).aupdate(is_active=False)
     processor = WorkerQueueProcessor()
-    await processor.process_pending()
+    with override_settings(DEFAULT_FROM_EMAIL="corrected-sender@example.test"):
+        await processor.process_pending()
     assert await _statuses() == {
         "refused@example.test": Status.FAILED,
         "before-data@example.test": Status.FAILED,
@@ -194,12 +216,13 @@ async def test_smtp_submission_outcomes_and_frozen_contents(dispatch, relay, cap
     for address, raw in relay.received:
         message = message_from_bytes(raw, policy=policy.default)
         assert message["To"] == address
-        assert message["From"] == "scorecards@example.test"
+        assert message["From"] == "corrected-sender@example.test"
         assert message["Subject"] == "Approved Example school 1"
         assert ".kept intact" in message.get_body(preferencelist=("plain",)).get_content()
         (attachment,) = message.iter_attachments()
         assert attachment.get_filename() == "team-01-scorecard.pdf"
         assert attachment.get_payload(decode=True).startswith(b"%PDF-")
+    assert set(relay.senders) == {b"corrected-sender@example.test"}
     assert "Approved private" not in caplog.text
     assert "fixture recipient refused" not in caplog.text
     assert "original@example.test" not in caplog.text
@@ -237,8 +260,7 @@ async def test_first_login_pauses_batch_and_explicit_resume_preserves_pending(di
         group.create_task(processor.process_pending())
         try:
             await asyncio.wait_for(relay.login_arrived.wait(), timeout=5)
-            assert await ScorecardAttempt.objects.filter(status=Status.SENDING).acount() == 1
-            assert await ScorecardAttempt.objects.filter(status=Status.QUEUED).acount() == 2
+            assert await ScorecardAttempt.objects.filter(status=Status.QUEUED, started_at__isnull=True).acount() == 3
         finally:
             relay.release_login.set()
     assert relay.logins == 1
@@ -284,10 +306,10 @@ async def test_queue_retry_after_smtp_acceptance_does_not_submit_again(dispatch,
     task = await _queue(dispatch, 1, "uncertain", "next-address")
     finish = dispatch_worker._finish
 
-    async def interrupted(job, attempt, outcome):
+    async def interrupted(job, attempt, previous, outcome):
         if attempt.address == "uncertain@example.test":
             raise RuntimeError("fixture lost the DB write")
-        await finish(job, attempt, outcome)
+        await finish(job, attempt, previous, outcome)
 
     monkeypatch.setattr(dispatch_worker, "_finish", interrupted)
     processor = WorkerQueueProcessor()
@@ -300,3 +322,232 @@ async def test_queue_retry_after_smtp_acceptance_does_not_submit_again(dispatch,
     await processor.process_pending()
     assert [address for address, _ in relay.received] == ["uncertain@example.test", "next-address@example.test"]
     assert await _statuses() == {"uncertain@example.test": Status.UNKNOWN, "next-address@example.test": Status.ACCEPTED}
+
+
+async def test_relay_without_auth_pauses_all_queued_addresses(dispatch, relay):
+    await _queue(dispatch, 1, "one", "two")
+    relay.advertise_auth = False
+    await WorkerQueueProcessor().process_pending()
+    assert set((await _statuses()).values()) == {Status.PAUSED}
+    assert relay.logins == 0
+    assert relay.senders == []
+    await dispatch.arefresh_from_db()
+    assert dispatch.paused_at is not None
+
+
+@pytest.mark.parametrize("misconfiguration", ["remote-cleartext", "unverified-tls", "no-starttls", "no-credentials"])
+async def test_fail_closed_without_required_transport_security(dispatch, relay, misconfiguration, monkeypatch):
+    await _queue(dispatch, 1, "one")
+    options = dict(settings.MAILERS["default"]["OPTIONS"])
+    if misconfiguration in ("remote-cleartext", "unverified-tls"):
+        options["host"] = "relay.example.test"
+        if misconfiguration == "unverified-tls":
+            options["use_tls"] = True
+            context = ssl.create_default_context()
+            context.check_hostname = False
+            monkeypatch.setattr(EmailBackend, "ssl_context", context)
+
+        def forbid_network(*_args, **_kwargs):
+            pytest.fail("Reject insecure remote SMTP before making a connection")
+
+        monkeypatch.setattr(dispatch_worker._ProgressSMTP, "connect", forbid_network)
+    elif misconfiguration == "no-starttls":
+        options["use_tls"] = True
+    else:
+        options["password"] = ""
+    with override_settings(MAILERS={"default": {**settings.MAILERS["default"], "OPTIONS": options}}):
+        await WorkerQueueProcessor().process_pending()
+    assert (await _statuses())["one@example.test"] == Status.PAUSED
+    assert not relay.logins
+    assert not relay.senders
+
+
+async def test_paused_then_resumed_while_stale_job_waits_to_send_body(dispatch, relay):
+    old = await _queue(dispatch, 1, "first")
+    processor = WorkerQueueProcessor()
+    relay.release_354.clear()
+    async with asyncio.TaskGroup() as group:
+        group.create_task(processor.process_pending())
+        try:
+            await asyncio.wait_for(relay.data_arrived.wait(), 5)
+            assert (await _statuses())["first@example.test"] == Status.QUEUED
+            await _queue(dispatch, 2, "second")
+            relay.reject_auth = True
+            await processor.process_pending()
+            await dispatch.arefresh_from_db()
+            assert dispatch.paused_at is not None
+            assert set((await _statuses()).values()) == {Status.PAUSED}
+            assert await sync_to_async(resume_dispatch)(event_id=dispatch.event_id, revision=dispatch.revision) == 2
+        finally:
+            relay.release_354.set()
+
+    assert relay.received == []
+    assert not await ScorecardAttempt.objects.filter(task_id=old.pk).aexists()
+    relay.reject_auth = False
+    await processor.process_pending()
+    assert sorted(address for address, _ in relay.received) == ["first@example.test", "second@example.test"]
+
+
+async def test_recipient_reassigned_after_envelope_is_not_sent(dispatch, relay):
+    await _queue(dispatch, 1, "transferred", "unlisted-override")
+    old_team = await Team.objects.aget(team_number=1)
+    new_team = await Team.objects.acreate(team_number=2, team_name="Example slot 2")
+    set_school = sync_to_async(set_team_school)
+    await set_school(old_team, "Example school 1", contact_email="transferred@example.test")
+    await set_school(new_team, "Example school 2", contact_email="initial@example.test")
+
+    relay.release_354.clear()
+    async with asyncio.TaskGroup() as group:
+        group.create_task(WorkerQueueProcessor().process_pending())
+        try:
+            await asyncio.wait_for(relay.data_arrived.wait(), 5)
+            await set_school(old_team, "Example school 1", contact_email="replacement@example.test")
+            await set_school(new_team, "Example school 2", contact_email="transferred@example.test")
+        finally:
+            relay.release_354.set()
+
+    rejected = await ScorecardAttempt.objects.aget(address="transferred@example.test")
+    assert rejected.status == Status.FAILED
+    assert rejected.started_at is None
+    assert "different school" in rejected.detail
+    assert [address for address, _ in relay.received] == ["unlisted-override@example.test"]
+    assert (await _statuses())["unlisted-override@example.test"] == Status.ACCEPTED
+
+
+async def test_worker_heartbeat_advances_between_slow_smtp_phases(dispatch, relay, monkeypatch):
+    await _queue(dispatch, 1, "one")
+    elapsed = 0
+    last_beat = None
+
+    def record(name, _alive):
+        nonlocal last_beat
+        assert name == heartbeat.QUEUE_WORKER
+        last_beat = elapsed
+
+    monkeypatch.setattr(heartbeat, "record", record)
+
+    async def process():
+        heartbeat.beat_for(heartbeat.QUEUE_WORKER)
+        await WorkerQueueProcessor(on_pass=heartbeat.beat).process_pending()
+
+    relay.release_login.clear()
+    relay.release_354.clear()
+    relay.release_data.clear()
+    async with asyncio.TaskGroup() as group:
+        group.create_task(process())
+        try:
+            await asyncio.wait_for(relay.login_arrived.wait(), 5)
+            assert last_beat == 0
+            elapsed = 40
+            relay.release_login.set()
+            await asyncio.wait_for(relay.data_arrived.wait(), 5)
+            assert last_beat == 40
+            elapsed = 80
+            relay.release_354.set()
+            await asyncio.wait_for(relay.message_arrived.wait(), 5)
+            assert last_beat == 80
+            assert (await _statuses())["one@example.test"] == Status.SENDING
+        finally:
+            relay.release_login.set()
+            relay.release_354.set()
+            relay.release_data.set()
+    assert (await _statuses())["one@example.test"] == Status.ACCEPTED
+
+
+@pytest.mark.parametrize("after_body", [False, True])
+async def test_worker_kill_at_smtp_data_boundary(dispatch, relay, after_body):
+    task = await _queue(dispatch, 1, "interrupted", "untouched")
+    if after_body:
+        relay.release_data.clear()
+        reached_boundary = relay.message_arrived
+    else:
+        relay.release_354.clear()
+        reached_boundary = relay.data_arrived
+
+    worker = """
+import asyncio
+import sys
+import django
+django.setup()
+from django.test import override_settings
+from core.worker_tasks import WorkerQueueProcessor
+with override_settings(
+    MAILERS={"default": {"BACKEND": "django.core.mail.backends.smtp.EmailBackend", "OPTIONS": {
+        "host": "127.0.0.1", "port": int(sys.argv[1]), "username": "fixture-mailer", "password": "fixture-only",
+    }}},
+    DEFAULT_FROM_EMAIL="scorecards@example.test",
+    SCORECARD_SMTP_TIMEOUT=10,
+):
+    asyncio.run(WorkerQueueProcessor().process_pending())
+"""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        worker,
+        str(relay.port),
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join(sys.path),
+            "DB_NAME": str(settings.DATABASES["default"]["NAME"]),
+        },
+    )
+    try:
+        await asyncio.wait_for(reached_boundary.wait(), 10)
+        await task.arefresh_from_db()
+        assert task.status == "processing"
+        statuses = await _statuses()
+        assert statuses["interrupted@example.test"] == (Status.SENDING if after_body else Status.QUEUED)
+        assert statuses["untouched@example.test"] == Status.QUEUED
+    finally:
+        if process.returncode is None:
+            process.kill()
+        await process.wait()
+        relay.release_354.set()
+        relay.release_data.set()
+
+    restarted = WorkerQueueProcessor()
+    await restarted.recover_stranded()
+    await restarted.process_pending()
+    final = Status.UNKNOWN if after_body else Status.ACCEPTED
+    assert await _statuses() == {"interrupted@example.test": final, "untouched@example.test": Status.ACCEPTED}
+    assert [address for address, _ in relay.received] == ["interrupted@example.test", "untouched@example.test"]
+
+
+async def test_terminal_queue_failure_settles_both_smtp_states(dispatch, relay, monkeypatch, caplog):
+    task = await _queue(dispatch, 1, "uncertain", "untouched")
+    await QueuedTask.objects.filter(pk=task.pk).aupdate(max_retries=1)
+
+    async def interrupted(*_args):
+        raise RuntimeError("Private response text must never get into the queue")
+
+    monkeypatch.setattr(dispatch_worker, "_finish", interrupted)
+    await WorkerQueueProcessor().process_pending()
+    await task.arefresh_from_db()
+    assert task.status == "failed"
+    assert await _statuses() == {"uncertain@example.test": Status.UNKNOWN, "untouched@example.test": Status.FAILED}
+    assert [address for address, _ in relay.received] == ["uncertain@example.test"]
+    assert "Private response text" not in task.error_message
+    assert "Private response text" not in caplog.text
+
+
+async def test_malformed_job_fails_its_attempt_without_disclosing_payload(dispatch, relay, caplog):
+    task = await _queue(dispatch, 1, "one")
+    unexpected = "Private payload data"
+    await QueuedTask.objects.filter(pk=task.pk).aupdate(payload={"card_id": unexpected})
+    await WorkerQueueProcessor().process_pending()
+    await task.arefresh_from_db()
+    assert task.status == "failed"
+    assert (await _statuses())["one@example.test"] == Status.FAILED
+    assert relay.received == []
+    assert unexpected not in task.error_message
+    assert unexpected not in caplog.text
+
+
+async def test_restart_settles_attempt_when_old_worker_failed_unknown_job(dispatch, relay):
+    task = await _queue(dispatch, 1, "one")
+    await QueuedTask.objects.filter(pk=task.pk).aupdate(status="failed", error_message="Unknown task type")
+    restarted = WorkerQueueProcessor()
+    await restarted.recover_stranded()
+    await restarted.process_pending()
+    assert (await _statuses())["one@example.test"] == Status.FAILED
+    assert relay.received == []

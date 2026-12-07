@@ -1,30 +1,39 @@
 """Scorecard delivery survives reload and updates status without replacing address drafts."""
 
+from datetime import date
+from decimal import Decimal
+
 import pytest
+from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
 from playwright.sync_api import expect
-from registration.models import EventTeamAssignment
-from scoring.models import ScorecardAttempt
+from registration.models import Event, Season
+from registration.services import set_team_school
+from scoring.models import ScorecardAttempt, ScorecardDispatch, ScoringTemplate, ServiceScore
 
 from core.tests.roles import role_user
-from team.models import SchoolInfo
+from team.models import Team
 
 from .conftest import create_session_context
-from .table_data import seed_table_data
 
 pytestmark = [pytest.mark.browser, pytest.mark.django_db(transaction=True)]
 
 
 @pytest.fixture
-def delivery_page(live_server, pw_browser):
+def delivery_page(live_server, pw_browser, settings):
+    settings.SCORECARD_DELIVERY_ENABLED = True
     operator = role_user("gold_team")
-    data = seed_table_data(operator)
-    event, team = data["packet"].event, data["team"]
-    info = SchoolInfo.objects.get(team=team)
-    info.secondary_email = "alternate@example.edu"
-    info.save(update_fields=["secondary_email"])
-    EventTeamAssignment.objects.get_or_create(event=event, team=team, defaults={"school": info.school})
+    season = Season.objects.create(name="Example season", year=2026, is_active=True)
+    event = Event.objects.create(
+        season=season, name="Example event", event_type="invitational", date=date(2026, 1, 10), is_active=True
+    )
+    team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
+    info = set_team_school(
+        team, "Example School", contact_email="coach@example.edu", secondary_email="alternate@example.edu"
+    )
+    ScoringTemplate.objects.create(service_max=Decimal("1000"))
+    ServiceScore.objects.create(team=team, service_points=Decimal("490"))
     context = create_session_context(pw_browser, live_server, operator)
     page = context.new_page()
     page.on("dialog", lambda dialog: dialog.accept())
@@ -47,6 +56,7 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     )
     page.get_by_role("link", name="Manage Team 01").click()
     expect(page).to_have_url(team_url)
+    expect(page.get_by_role("button", name="Add Address")).to_be_disabled()
     draft = page.get_by_label("New delivery address")
     draft.fill("draft@example.edu")
     status = page.locator("#scorecard-delivery-status")
@@ -54,15 +64,59 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     original = ScorecardAttempt.objects.get(address=info.contact_email)
     assert "Review the scoring notes." in original.payload.text_body
 
-    # Complete the pre-seeded jobs in the ledger; the browser sees exactly what a worker update would show.
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
     target = page.get_by_role("row").filter(has_text=info.contact_email)
     expect(target.get_by_role("cell").nth(1)).to_contain_text("Accepted by mail relay")
     expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
     expect(draft).to_have_value("draft@example.edu")
-    target.get_by_role("button", name=f"Resend to {info.contact_email}").click()
+    expect(page.get_by_role("button", name="Add Address")).to_be_enabled()
+    ServiceScore.objects.filter(team=info.team).update(service_points=Decimal("500"))
+    target.get_by_role("button", name=f"Resend Captured Scorecard to {info.contact_email}").click()
     expect(page.get_by_text("Queued scorecard delivery.", exact=True)).to_be_visible()
     resend = ScorecardAttempt.objects.get(address=info.contact_email, status=ScorecardAttempt.Status.QUEUED)
     assert resend.payload_id == original.payload_id
     assert ScorecardAttempt.objects.filter(address=info.secondary_email).count() == 1
     assert not ScorecardAttempt.objects.filter(address="draft@example.edu").exists()
+
+    ScorecardAttempt.objects.filter(pk=resend.pk).update(
+        status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now()
+    )
+    expect(target.get_by_role("cell").nth(1)).to_contain_text("Accepted by mail relay")
+    page.get_by_label("Advisory message").fill("Corrected scores.")
+    target.get_by_role("button", name=f"Send Current Scorecard to {info.contact_email}").click()
+    expect(page.get_by_text("Queued the current scorecard for delivery.", exact=True)).to_be_visible()
+    corrected = ScorecardAttempt.objects.get(address=info.contact_email, status=ScorecardAttempt.Status.QUEUED)
+    assert corrected.payload.fingerprint != original.payload.fingerprint
+    assert "Corrected scores." in corrected.payload.text_body
+    assert "Review the scoring notes." in original.payload.text_body
+    assert ScorecardAttempt.objects.filter(address=info.secondary_email).count() == 1
+
+
+def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(delivery_page):
+    page, origin, event, info = delivery_page
+    event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    page.goto(event_url)
+    page.get_by_role("button", name="Send Unsent Scorecards").click()
+    expect(page.get_by_text("Scorecard delivery in progress", exact=False)).to_be_visible()
+    expect(page.get_by_role("button", name="Resume Delivery")).to_have_count(0)
+
+    with transaction.atomic():
+        Event.objects.filter(pk=event.pk).update(is_active=False, is_finalized=True)
+        ScorecardDispatch.objects.filter(event=event).update(paused_at=timezone.now(), revision=1)
+        ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
+
+    expect(page.get_by_text("No new deliveries can be queued for this closed event.", exact=False)).to_be_visible()
+    expect(page.get_by_role("button", name="Resume Delivery")).to_be_visible()
+    expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
+    page.get_by_role("link", name="View Delivery History for Team 01").click()
+    expect(page.get_by_role("button", name="Add Address")).to_have_count(0)
+    expect(page.get_by_role("button", name=f"Send Current Scorecard to {info.contact_email}")).to_have_count(0)
+    page.get_by_role("button", name=f"Cancel Paused Delivery to {info.contact_email}").click()
+    expect(page.get_by_text("Paused delivery canceled.", exact=False)).to_be_visible()
+    expect(page.get_by_role("button", name=f"Cancel Paused Delivery to {info.contact_email}")).to_have_count(0)
+    page.locator("#scorecard-delivery-status").get_by_role("link", name="Scorecard Delivery", exact=True).click()
+    expect(page).to_have_url(event_url)
+    page.get_by_role("button", name="Resume Delivery").click()
+    expect(page.get_by_text("Resumed scorecard delivery for 1 team(s).", exact=True)).to_be_visible()
+    assert ScorecardAttempt.objects.get(address=info.contact_email).status == ScorecardAttempt.Status.CANCELED
+    assert ScorecardAttempt.objects.get(address=info.secondary_email).status == ScorecardAttempt.Status.QUEUED

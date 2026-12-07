@@ -35,8 +35,7 @@ def _stage(stage, *, running=False, packets_sent=False, scorecards_emailed=False
         (Stage.PLAYED, {"running": True}, Action.STOP),
         (Stage.PLAYED, {}, Action.FINISH),
         (Stage.PLAYED, {"scorecards_emailed": True}, Action.CLOSE_OUT),
-        # Scores no event recorded: scoring and the scorecards still come before the close-out that deletes them
-        (Stage.UNRECORDED, {}, Action.FINISH),
+        (Stage.UNRECORDED, {}, Action.CLOSE_OUT),
         (Stage.UNRECORDED, {"scorecards_emailed": True}, Action.CLOSE_OUT),
         (Stage.LEFTOVERS, {}, Action.CLEAR),
         (Stage.IDLE, {"running": True}, Action.STOP),

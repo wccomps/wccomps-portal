@@ -133,13 +133,13 @@ def test_played_and_stopped_the_event_section_points_at_the_scorecards(client):
     assert "Teams can't sign in while stopped. Scores stay, so grading goes on." in _page(client)
 
 
-def test_unrecorded_scores_point_at_the_scorecards_then_close_out_on_this_page(client):
+def test_unrecorded_scores_point_at_close_out_not_a_send_that_requires_an_event(client):
     _teams(1, score=True)
 
     page = _page(client)
 
     assert "not recorded at any event yet" in _row(_event_section(page), "Status")
-    assert _action(_event_section(page)) == reverse("scoring:email_scorecards")
+    assert reverse("scoring:email_scorecards") not in _event_section(page)
     assert _steps(page)[-1][2] == "On this page"
 
 
@@ -456,7 +456,6 @@ def test_the_page_query_count_does_not_grow_with_the_teams(client, stage):
 def test_a_page_a_step_links_names_itself_with_the_title_the_step_shows(admin_client, action):
     """The Where link and the linked page's header read one title."""
     place = PLACES[action]
-    _teams(1, score=True)  # Email Scorecards sends you to the leaderboard with no scores
 
     response = admin_client.get(action_url(action))
 

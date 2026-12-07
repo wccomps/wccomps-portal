@@ -1,13 +1,10 @@
 import io
 import zipfile
 
-import weasyprint
-from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import BadRequest, ValidationError
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
-from django.template.loader import render_to_string
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
@@ -28,6 +25,7 @@ from ..dispatch import (
 )
 from ..forms import ScorecardDeliveryActionForm, ScorecardDispatchForm, ScorecardResumeForm
 from ..scorecard import ScorecardPeerContext, build_peer_context, build_scorecard_context
+from ..scorecard_pdf import render_scorecard_pdf
 
 
 @require_permission("gold_team", error_message="Only Gold Team members can access this")
@@ -63,21 +61,6 @@ def export_scorecards(request: HttpRequest) -> HttpResponse:
     return response
 
 
-def _deny_external_urls(url: str, *_args: object, **_kwargs: object) -> dict[str, object]:
-    """Block all external and local-file URL fetches during WeasyPrint PDF rendering."""
-    raise ValueError(f"External URL fetching is disabled in scorecard PDFs: {url}")
-
-
-def render_scorecard_pdf(
-    context: dict[str, object], request: HttpRequest | None = None, *, template: str = "scoring/scorecard_print.html"
-) -> bytes:
-    """Render a scorecard context to PDF bytes with external URL fetching disabled."""
-    context = {**context, "ORG_SHORT_NAME": settings.ORG_SHORT_NAME}
-    html_string = render_to_string(template, context, request=request)
-    pdf_bytes: bytes = weasyprint.HTML(string=html_string, url_fetcher=_deny_external_urls).write_pdf()
-    return pdf_bytes
-
-
 def _generate_team_pdf(
     score: Standing,
     standings: list[Standing],
@@ -90,8 +73,7 @@ def _generate_team_pdf(
 def _dispatch_context(overview: DispatchOverview) -> dict[str, object]:
     return {
         "overview": overview,
-        "can_queue": any(row.can_bulk_send for row in overview.rows),
-        "can_queue_legacy": any(row.can_bulk_send_legacy for row in overview.rows),
+        "can_queue": any(row.bulk_address_keys for row in overview.rows),
     }
 
 
@@ -148,9 +130,7 @@ def email_scorecard(
 @require_GET
 @never_cache
 def scorecard_delivery_status(request: HttpRequest, event_id: int) -> HttpResponse:
-    overview = dispatch_overview(event_id)
-    if not overview.live or overview.event is None or overview.event.pk != event_id:
-        return render(request, "scoring/_scorecard_event_changed.html")
+    overview = _overview_for_event(event_id)
     return render(request, "scoring/_scorecard_dispatch_status.html", _dispatch_context(overview))
 
 
@@ -160,11 +140,9 @@ def scorecard_delivery_status(request: HttpRequest, event_id: int) -> HttpRespon
 def scorecard_team_delivery_status(
     request: HttpRequest, event_id: int, team_number: int, school_id: int
 ) -> HttpResponse:
-    overview = dispatch_overview(event_id)
-    if not overview.live or overview.event is None or overview.event.pk != event_id:
-        return render(request, "scoring/_scorecard_event_changed.html")
+    overview = _overview_for_event(event_id)
     row = _team_row(overview, team_number, school_id)
-    if row is None or not row.available:
+    if row is None:
         return render(request, "scoring/_scorecard_event_changed.html")
     return render(request, "scoring/_scorecard_team_status.html", {"overview": overview, "row": row})
 
@@ -212,7 +190,7 @@ def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpRes
     form = ScorecardDeliveryActionForm(request.POST)
     valid = form.is_valid()
     event_id = form.cleaned_data.get("event_id")
-    school_id = form.cleaned_data.pop("school_id", None)
+    school_id = form.cleaned_data.get("school_id")
     if not valid:
         for errors in form.errors.values():
             for error in errors:
@@ -229,6 +207,10 @@ def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpRes
         action = form.cleaned_data["action"]
         if action in {"send", "resend"}:
             messages.success(request, "Queued scorecard delivery.")
+        elif action == "send_current":
+            messages.success(request, "Queued the current scorecard for delivery.")
+        elif action == "cancel_paused":
+            messages.success(request, "Paused delivery canceled. No email was sent by this action.")
         elif action.startswith("reconcile_"):
             messages.success(request, "Submission outcome recorded. No email was sent by this action.")
         else:
@@ -247,5 +229,8 @@ def resume_scorecard_delivery(request: HttpRequest) -> HttpResponse:
     except DispatchConflictError as exc:
         messages.error(request, str(exc))
     else:
-        messages.success(request, f"Resumed scorecard delivery for {queued} team(s).")
+        if queued:
+            messages.success(request, f"Resumed scorecard delivery for {queued} team(s).")
+        else:
+            messages.success(request, "Pause cleared. There were no paused deliveries to resume.")
     return _delivery_redirect(form.cleaned_data["event_id"])

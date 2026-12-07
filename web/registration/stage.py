@@ -64,7 +64,8 @@ STAGE_SENTENCES: dict[Stage, str] = {
     Stage.IDLE: "No event is open and there is no live data.",
     Stage.READY: "{event} is open. No team has scores yet.",
     Stage.PLAYED: "{event} is open and teams have scores.",
-    Stage.UNRECORDED: "No event is open, but teams have scores that are not recorded at any event yet.",
+    Stage.UNRECORDED: "No event is open, but teams have scores that are not recorded at any event yet. "
+    "Finish grading before Close Out. Scorecard delivery requires an event roster.",
     Stage.LEFTOVERS: "No event is open, but there is live data with no scores (Discord links, tickets or orange "
     "assignments) that is not recorded at any event.",
 }
@@ -126,7 +127,7 @@ STAGE_ACTIONS: dict[Stage, tuple[Action, ...]] = {
     Stage.IDLE: (Action.IMPORT,),
     Stage.READY: (Action.SEND_PACKETS, Action.START),
     Stage.PLAYED: (Action.FINISH, Action.CLOSE_OUT),
-    Stage.UNRECORDED: (Action.FINISH, Action.CLOSE_OUT),
+    Stage.UNRECORDED: (Action.CLOSE_OUT,),
     Stage.LEFTOVERS: (Action.CLEAR,),
 }
 
@@ -228,8 +229,7 @@ class EventStage:
 
 
 def _scorecards_emailed(event: Event | None) -> bool:
-    """Whether Email Scorecards ran for the live scores: for the open event, or with none open, since the live data
-    was last cleared."""
+    """Current ranked schools' submission coverage, or the last release's bulk-send receipt."""
     if event is not None:
         from scoring.dispatch_coverage import dispatch_coverage
 
@@ -271,7 +271,7 @@ def event_stage() -> EventStage:
         live_data=live_data,
         closed_out_before=Event.objects.filter(is_finalized=True).exists(),
         packets_sent=packets_sent(event),
-        scorecards_emailed=scores and _scorecards_emailed(event),
+        scorecards_emailed=(scores or saved) and _scorecards_emailed(event),
         saved_results=saved,
         archive_problem=archive_problem,
     )

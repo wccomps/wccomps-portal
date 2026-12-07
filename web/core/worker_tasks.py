@@ -17,9 +17,10 @@ from scoring.dispatch_worker import ScorecardSender
 from scoring.quotient_sync import sync_quotient_metadata
 
 from core.heartbeat import QUEUE_WORKER
-from core.models import AuditLog, QueuedTask
+from core.models import AuditLog, InvalidPayloadError, QueuedTask
 from core.nextcloud import NextcloudManager, nextcloud_configured
 from core.queued_tasks import (
+    PermanentTaskError,
     ReconcileNextcloud,
     ResetNextcloudTeam,
     SendScorecardTeam,
@@ -52,11 +53,23 @@ class WorkerQueueProcessor(QueueProcessor[WorkerTask]):
 
     @cached_property
     def scorecards(self) -> ScorecardSender:
-        return ScorecardSender()
+        return ScorecardSender(self.on_pass)
 
     async def recover_stranded(self) -> None:
         await self.scorecards.recover_interrupted()
         await super().recover_stranded()
+
+    def _on_failed(self, task: QueuedTask) -> None:
+        if task.task_type == SendScorecardTeam.task_type:
+            self.scorecards.task_failed(task.pk)
+
+    def _payload(self, task: QueuedTask) -> WorkerTask:
+        try:
+            return super()._payload(task)
+        except InvalidPayloadError:
+            if task.task_type == SendScorecardTeam.task_type:
+                raise PermanentTaskError("The scorecard delivery job is invalid") from None
+            raise
 
     async def _process_batch(self, tasks: list[QueuedTask]) -> None:
         self.on_pass()

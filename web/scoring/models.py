@@ -765,8 +765,6 @@ class ScorecardDispatch(models.Model):
     legacy = models.BooleanField(default=False)
     paused_at = models.DateTimeField(null=True, blank=True)
     revision = models.PositiveIntegerField(default=0)
-    # Ranked roster at the last enqueue; the event panel can read it without recomputing live scores.
-    reviewed_assignments = models.JSONField(default=list)
 
 
 class ScorecardDelivery(models.Model):
@@ -785,20 +783,19 @@ class ScorecardDelivery(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["dispatch", "team", "school"], name="scorecard_one_delivery_per_school_slot"
+                fields=["dispatch", "school", "team_number"], name="scorecard_one_delivery_per_school_slot"
             )
         ]
 
 
 class ScorecardPayload(models.Model):
-    """The exact message and printable scorecard approved for an address attempt."""
+    """Immutable contents captured for a school's scorecard email and attachment."""
 
     delivery = models.ForeignKey(ScorecardDelivery, on_delete=models.CASCADE, related_name="payloads")
     subject = models.TextField()
     text_body = models.TextField()
     html_body = models.TextField()
     pdf_html = models.TextField()
-    from_email = models.CharField(max_length=320)
     fingerprint = models.CharField(max_length=64)
 
 
@@ -828,9 +825,10 @@ class ScorecardAttempt(models.Model):
         QUEUED = "queued", "Queued"
         SENDING = "sending", "Sending"
         ACCEPTED = "accepted", "Accepted by mail relay"
-        FAILED = "failed", "Failed before submission"
+        FAILED = "failed", "Not accepted by mail relay"
         UNKNOWN = "unknown", "Needs reconciliation"
         PAUSED = "paused", "Mail paused"
+        CANCELED = "canceled", "Canceled before submission"
 
     class Reconciliation(models.TextChoices):
         ACCEPTED = "accepted", "Confirmed accepted"

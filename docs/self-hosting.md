@@ -435,24 +435,27 @@ skipped.
 
 ### Email
 
-Packets and scorecards are emailed from `DEFAULT_FROM_EMAIL`, packets with `DEFAULT_REPLY_TO_EMAIL` as Reply-To when
-set. The backend is SMTP with the `EMAIL_*` settings unless `EMAIL_BACKEND` names another.
-`django.core.mail.backends.console.EmailBackend` prints each message to the log instead and sends nothing; packets
-carry team passwords, so use it only for testing.
+Packets use `DEFAULT_FROM_EMAIL` and, when set, `DEFAULT_REPLY_TO_EMAIL`. The packet backend is SMTP unless
+`EMAIL_BACKEND` selects another. The console backend prints packet contents, including team passwords: use it
+only with synthetic data.
 
 Scorecard delivery runs in the **worker**, not in the browser request. Give the worker the SMTP settings, sender
 address and network access required by the relay. If the relay restricts senders by IP, check the worker's egress.
-Use one worker replica with the Recreate deployment strategy: its queue recovers unfinished work on startup.
-`SCORECARD_SEND_CONCURRENCY` limits simultaneous team jobs within that worker (default 3); `SCORECARD_SMTP_TIMEOUT`
-limits a socket operation in seconds (default 20). Use authenticated SMTP for production; a console or file backend
-is not proof of relay acceptance.
+Run one worker replica with the Recreate deployment strategy. Apply the migrations, replace the old worker, and
+verify the new worker is ready before setting `SCORECARD_DELIVERY_ENABLED=true` on the web processes. It defaults
+to false: workers from before this feature cannot process scorecard jobs. Before rolling the worker back, disable
+new submissions on every web replica and drain or resolve the outstanding jobs with the capable worker.
+Scorecards require SMTP; non-loopback relays require certificate-verified TLS. The worker uses its configured
+`DEFAULT_FROM_EMAIL`. `SCORECARD_SEND_CONCURRENCY` limits parallel team jobs (default 3).
 
 Gold can leave the scorecard delivery page and return to see each address's status. Correcting an address there
 does not change school registration or packet contacts. **Accepted** means the relay acknowledged the message,
 not that it arrived in an inbox. If a send is interrupted after submission may have started, check the relay's
 records for that address before reconciling it. Do not resend an entire event to recover one uncertain address.
-Earlier bulk totals are not per-address records. After an authentication failure, fix the worker's SMTP
-configuration or relay policy before resuming.
+Earlier bulk totals are not per-address records. An explicit authentication refusal pauses new submissions for
+that event; work already submitted may still finish. Fix the worker or relay configuration before resuming.
+If a paused destination is no longer correct, cancel that unsubmitted attempt before resuming the others.
+Sending corrected scores is a separate, deliberate action from resending a captured scorecard.
 
 ### Error alerts
 

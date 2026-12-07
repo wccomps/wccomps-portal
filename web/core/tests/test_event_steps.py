@@ -140,7 +140,7 @@ def test_the_event_section_links_the_seasons_page():
         (Stage.PLAYED, {}, [Action.CLOSE_OUT]),
         (Stage.PLAYED, {"running": True}, []),
         (Stage.PLAYED, {"scorecards_emailed": True}, []),
-        (Stage.UNRECORDED, {}, [Action.CLOSE_OUT]),
+        (Stage.UNRECORDED, {}, []),
         (Stage.IDLE, {}, []),
     ],
 )

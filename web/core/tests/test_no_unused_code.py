@@ -233,6 +233,7 @@ CODE_EXCEPTIONS = {
     "*:option_template_name": "Django's choice widgets read it for each option",
     "*:use_required_attribute": "Django calls a widget's use_required_attribute as it renders the field",
     "bot/client.py:message_content": "discord.py reads the intent when the bot connects",
+    "web/scoring/dispatch_worker.py:_get_socket": "smtplib.SMTP.connect invokes the subclass's socket factory",
     # Django
     "@admin.register": "Django admin registers the class through its decorator",
     "@*.register_lookup": "Django registers a field lookup through its decorator",
@@ -249,7 +250,6 @@ CODE_EXCEPTIONS = {
     "*:label_from_instance": "Django model choice fields call it for each option",
     "*:get_readonly_fields": "Django admin calls it on the change form",
     "*:abstract": DJANGO_MODEL_OPTION,
-    "*:db_table": DJANGO_MODEL_OPTION,
     "*:verbose_name": DJANGO_MODEL_OPTION,
     "*:verbose_name_plural": DJANGO_MODEL_OPTION,
     "*:constraints": DJANGO_MODEL_OPTION,

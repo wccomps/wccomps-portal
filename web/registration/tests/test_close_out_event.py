@@ -376,6 +376,7 @@ def test_with_no_event_open_it_creates_and_closes_the_event_for_the_current_scho
         (5, "Example University"),
         (6, "School Two"),
     ]
+    assert not event.results.filter(email_ownership_verified=True).exists()
     for packet, owner in ((sent, event), (sending, event), (draft, None), (stamped, earlier)):
         packet.refresh_from_db()
         assert packet.event == owner

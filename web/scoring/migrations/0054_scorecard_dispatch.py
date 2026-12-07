@@ -5,8 +5,7 @@ from django.db import migrations, models
 
 
 def mark_existing_events_untracked(apps, schema_editor):
-    # The previous sender could submit addresses before writing a bulk audit, or with no audit at all.
-    # A missing receipt is not evidence that a pre-existing event has never sent a scorecard.
+    # A missing bulk receipt cannot rule out a send before per-address tracking.
     event = apps.get_model("registration", "Event")
     dispatch = apps.get_model("scoring", "ScorecardDispatch")
     db = schema_editor.connection.alias
@@ -33,7 +32,6 @@ class Migration(migrations.Migration):
                 ('legacy', models.BooleanField(default=False)),
                 ('paused_at', models.DateTimeField(blank=True, null=True)),
                 ('revision', models.PositiveIntegerField(default=0)),
-                ('reviewed_assignments', models.JSONField(default=list)),
                 ('event', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='scorecard_dispatch', to='registration.event')),
             ],
         ),
@@ -58,7 +56,6 @@ class Migration(migrations.Migration):
                 ('text_body', models.TextField()),
                 ('html_body', models.TextField()),
                 ('pdf_html', models.TextField()),
-                ('from_email', models.CharField(max_length=320)),
                 ('fingerprint', models.CharField(max_length=64)),
                 ('delivery', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='payloads', to='scoring.scorecarddelivery')),
             ],
@@ -89,7 +86,7 @@ class Migration(migrations.Migration):
                 ('requested_at', models.DateTimeField(auto_now_add=True)),
                 ('started_at', models.DateTimeField(blank=True, null=True)),
                 ('finished_at', models.DateTimeField(blank=True, null=True)),
-                ('status', models.CharField(choices=[('queued', 'Queued'), ('sending', 'Sending'), ('accepted', 'Accepted by mail relay'), ('failed', 'Failed before submission'), ('unknown', 'Needs reconciliation'), ('paused', 'Mail paused')], default='queued', max_length=8)),
+                ('status', models.CharField(choices=[('queued', 'Queued'), ('sending', 'Sending'), ('accepted', 'Accepted by mail relay'), ('failed', 'Not accepted by mail relay'), ('unknown', 'Needs reconciliation'), ('paused', 'Mail paused'), ('canceled', 'Canceled before submission')], default='queued', max_length=8)),
                 ('detail', models.TextField(blank=True)),
                 ('reconciliation', models.CharField(blank=True, choices=[('accepted', 'Confirmed accepted'), ('failed', 'Confirmed not submitted')], max_length=8)),
                 ('reconciled_by', models.CharField(blank=True, max_length=255)),
@@ -104,7 +101,7 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name='scorecarddelivery',
-            constraint=models.UniqueConstraint(fields=('dispatch', 'team', 'school'), name='scorecard_one_delivery_per_school_slot'),
+            constraint=models.UniqueConstraint(fields=('dispatch', 'school', 'team_number'), name='scorecard_one_delivery_per_school_slot'),
         ),
         migrations.AddConstraint(
             model_name='scorecardrecipient',
