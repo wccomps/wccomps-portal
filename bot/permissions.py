@@ -68,6 +68,7 @@ ACCOUNT_DISABLED = "Your team's account is disabled right now, so team commands 
 
 class TeamBinding(NamedTuple):
     link_id: int
+    team_id: int
     event_id: int | None
     school_id: int | None
 
@@ -75,17 +76,17 @@ class TeamBinding(NamedTuple):
 SUBMISSION_BINDING = "team_submission_binding"
 
 
-def _binding(link: DiscordLink) -> TeamBinding:
+def _binding(link: DiscordLink, seat: Seat) -> TeamBinding:
     event_id = Event.objects.filter(is_active=True).values_list("pk", flat=True).first()
     if event_id is None:
-        school_id = SchoolInfo.objects.filter(team_id=link.team_id).values_list("school_id", flat=True).first()
+        school_id = SchoolInfo.objects.filter(team=seat.team).values_list("school_id", flat=True).first()
     else:
         school_id = (
-            EventTeamAssignment.objects.filter(event_id=event_id, team_id=link.team_id)
+            EventTeamAssignment.objects.filter(event_id=event_id, team=seat.team)
             .values_list("school_id", flat=True)
             .first()
         )
-    return TeamBinding(link.pk, event_id, school_id)
+    return TeamBinding(link.pk, seat.team.pk, event_id, school_id)
 
 
 def _submission_seat(discord_id: int) -> tuple[DiscordLink, Seat] | str:
@@ -105,7 +106,7 @@ def team_submission(discord_id: int, expected: TeamBinding | None = None) -> Sea
     if isinstance(current, str):
         return current
     link, seat = current
-    if expected is not None and _binding(link) != expected:
+    if expected is not None and _binding(link, seat) != expected:
         return "Your team assignment changed while submitting. Check your team before trying again."
     return seat
 
@@ -114,7 +115,7 @@ def team_submission(discord_id: int, expected: TeamBinding | None = None) -> Sea
 @transaction.atomic
 def _checked_team_binding(discord_id: int) -> TeamBinding | str:
     current = _submission_seat(discord_id)
-    return current if isinstance(current, str) else _binding(current[0])
+    return current if isinstance(current, str) else _binding(*current)
 
 
 async def check_blue_team(interaction: discord.Interaction) -> bool:
