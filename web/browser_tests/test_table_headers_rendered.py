@@ -24,7 +24,8 @@ MEASURE = """() => [...document.querySelectorAll('table')].filter(t => t.offsetP
         return Math.round(el.getBoundingClientRect().top + parseFloat(getComputedStyle(el).paddingTop));
     };
     const headers = [...table.tHead.rows[0].cells];
-    const titled = headers.filter(th => !th.querySelector('input[type=checkbox]') && th.textContent.trim());
+    const titled = headers.filter(th => th.getClientRects().length && !th.querySelector('input[type=checkbox]')
+        && th.textContent.trim());
     const centre = el => el && Math.round(el.getBoundingClientRect().left + el.getBoundingClientRect().width / 2);
     const rowBox = [...table.tBodies].flatMap(b => [...b.rows]).map(r => r.querySelector('input[type=checkbox]'))
         .find(Boolean);
@@ -118,6 +119,10 @@ def test_table_headers_line_up_on_every_page(live_server, pw_browser):
                 if any(t["rows"] for t in tables):
                     measured.add(name)
                 problems += _problems(name, tables)
+                if name == "leaderboard_page":
+                    page.get_by_role("button", name="Toggle school names").click()
+                    page.get_by_role("columnheader", name="School", exact=True).wait_for()
+                    problems += _problems(f"{name} (with schools)", page.evaluate(MEASURE))
     finally:
         context.close()
     assert measured >= PAGES_WITH_TABLES, f"No table with rows on {sorted(PAGES_WITH_TABLES - measured)}"

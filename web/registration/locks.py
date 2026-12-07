@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import cast
 
 from django.db import connection
 
@@ -14,6 +15,13 @@ def school_list_lock() -> None:
     packet distribution writes; released at commit before any email is sent. Re-entrant within one transaction."""
     with connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(%s)", [SCHOOL_LIST_LOCK_ID])
+
+
+def try_school_list_read_lock() -> bool:
+    """In a transaction, prevent roster writes until commit without waiting for an existing writer."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_try_advisory_xact_lock_shared(%s)", [SCHOOL_LIST_LOCK_ID])
+        return cast("tuple[bool]", cursor.fetchone())[0]
 
 
 @contextmanager
