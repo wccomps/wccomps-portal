@@ -153,7 +153,7 @@ def test_start_without_an_event_does_not_capture_the_next_imported_roster(authen
     upcoming = Event.objects.create(
         season=season, name="Upcoming", event_type="invitational", date=timezone.localdate()
     )
-    rows = [SchoolListRow(1, "Example School", "captain@example.test")]
+    rows = [SchoolListRow(n, f"School {n}", f"captain{n}@example.test") for n in ACTIVE_TEAMS]
 
     def import_during_start() -> None:
         try:
