@@ -479,7 +479,7 @@ def _report_new_school(
             )
         case Changed():
             messages.success(
-                request, f"{done}; new password stored for the packet email; ended the team's Authentik sessions."
+                request, f"{done}; new password stored for the packet email; ended that account's Authentik sessions."
             )
 
 

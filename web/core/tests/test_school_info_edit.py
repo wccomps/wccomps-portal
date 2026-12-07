@@ -296,7 +296,7 @@ def test_a_different_school_unlinks_the_members_and_clears_the_channels(client, 
     shown = [str(m) for m in get_messages(response.wsgi_request)]
     assert shown == [
         "Team 4 now holds Other College: 1 Discord member(s) unlinked; new password stored for the packet email; "
-        "ended the team's Authentik sessions."
+        "ended that account's Authentik sessions."
     ]
     assert SchoolInfo.objects.get(team=linked_team).school_name == "Other College"
     assert not DiscordLink.objects.get(discord_id=44).is_active
@@ -320,6 +320,8 @@ def test_a_different_school_ends_the_portal_session_before_the_password_reset(cl
     account = Client()
     account.force_login(make_user("team.04", [linked_team.authentik_group]))
     other = Client()
+    renamed = Client()
+    renamed.force_login(make_user("previous-login", [linked_team.authentik_group]))
     other.force_login(make_user("teamx04", [linked_team.authentik_group]))
     assert account.get(reverse("home")).url == reverse("ticket_list")
 
@@ -331,6 +333,7 @@ def test_a_different_school_ends_the_portal_session_before_the_password_reset(cl
         assert not response.wsgi_request.user.is_authenticated
         other_home = other.get(reverse("home"))
         assert other_home.wsgi_request.user.is_authenticated is not folder
+        assert renamed.get(reverse("home")).wsgi_request.user.is_authenticated is not folder
         if not folder:
             assert other_home.url == reverse("ticket_list")
         return _reset(password=None, error="Authentik down")

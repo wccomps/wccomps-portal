@@ -577,7 +577,7 @@ def assign_teams(request: HttpRequest, event_id: int) -> HttpResponse:
             return redirect("registration_event_detail", event_id=event_id)
 
         random.shuffle(available_teams)
-        lock_team_accounts(available_teams[: len(registrations_to_assign)])
+        accounts = lock_team_accounts(available_teams[: len(registrations_to_assign)])
 
         assigned = 0
         for team, (registration, contact_email) in zip(available_teams, registrations_to_assign, strict=False):
@@ -591,6 +591,7 @@ def assign_teams(request: HttpRequest, event_id: int) -> HttpResponse:
                         updated_by=request.user.get_username(),
                         registration=registration,
                         expect_free=True,
+                        locked_accounts=accounts.get(team.team_number, []),
                     )
                     activate_teams([team])
             except SchoolTakenError, IntegrityError:

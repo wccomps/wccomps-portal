@@ -344,3 +344,44 @@ def test_a_member_unlinked_before_does_not_hold_back_removing_or_clearing_the_sc
     account.force_login(User.objects.get(username="team01"))
     add_to_school_list(event, [_row(1, "New School")], "gold")
     assert not account.get(reverse("home")).wsgi_request.user.is_authenticated
+
+
+@pytest.mark.django_db(transaction=True)
+def test_add_does_not_wait_for_a_new_accounts_lock_after_locking_teams(event, teams, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event as Signal
+
+    from django.db import connection, transaction
+
+    from core.auth_utils import lock_account
+    from core.tests.roles import make_user
+    from registration import services
+
+    captured, resume = Signal(), Signal()
+    lock_batch = services.lock_team_accounts
+
+    def capture(batch):
+        accounts = lock_batch(batch)
+        captured.set()
+        assert resume.wait(timeout=5)
+        return accounts
+
+    def add():
+        try:
+            return add_to_school_list(event, [_row(1, "New School")], "gold")
+        finally:
+            connection.close()
+
+    monkeypatch.setattr(services, "lock_team_accounts", capture)
+    with ThreadPoolExecutor(1) as pool:
+        adding = pool.submit(add)
+        try:
+            assert captured.wait(timeout=5)
+            user = make_user("team01", [teams[0].authentik_group])
+            with transaction.atomic():
+                lock_account(user.usergroups.authentik_id)
+                resume.set()
+                assert adding.result(timeout=5) == {"created": 1, "activated": 1}
+        finally:
+            resume.set()
+    assert _holders() == {1: "New School"}

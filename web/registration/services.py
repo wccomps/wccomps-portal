@@ -169,31 +169,32 @@ def school_clashes() -> dict[int, SchoolClash]:
     }
 
 
-def lock_team_accounts(teams: Iterable[Team]) -> list[User]:
-    """Lock actual local team accounts, not everyone with a team group."""
+def lock_team_accounts(teams: Iterable[Team]) -> dict[int, list[User]]:
+    """Lock the batch's accounts before team rows and return the same snapshot to each slot writer."""
     numbers_by_group: defaultdict[str, list[int]] = defaultdict(list)
     for team in teams:
         numbers_by_group[team.authentik_group].append(team.team_number)
     if not numbers_by_group:
-        return []
+        return {}
     # JSONB's top-level key check also matches strings in the stored group array.
     members = User.objects.filter(usergroups__groups__has_any_keys=list(numbers_by_group)).select_related("usergroups")
-    literal_username = not team_folder() and single_account()
-    accounts = [
-        user
-        for user in members.order_by("usergroups__authentik_id")
-        if any(
-            user.username == team_username(number) if literal_username else is_team_account(number, user.username)
+    folder = team_folder()
+    literal_username = single_account()
+    by_number: defaultdict[int, list[User]] = defaultdict(list)
+    for user in members.order_by("usergroups__authentik_id"):
+        # Folder mode derives team groups from the provider's current account, not the cached local username.
+        numbers = {
+            number
             for group in user.usergroups.groups
-            if group in numbers_by_group
-            for number in numbers_by_group[group]
-        )
-    ]
-    # Credential resets take the account before the team. For a batch, lock all accounts before writing any users
-    # or taking team rows (OAuth can also rename another user while holding an account lock).
-    for account in accounts:
-        lock_account(account.usergroups.authentik_id)
-    return accounts
+            for number in numbers_by_group.get(group, ())
+            if folder
+            or (user.username == team_username(number) if literal_username else is_team_account(number, user.username))
+        }
+        if numbers:
+            lock_account(user.usergroups.authentik_id)
+            for number in numbers:
+                by_number[number].append(user)
+    return by_number
 
 
 def _sign_out_team_accounts(accounts: list[User]) -> int:
@@ -216,6 +217,7 @@ def set_team_school(
     previous_school: int | None | Held = Held.ON_LIST,
     rename: bool = False,
     shown_school: tuple[int, str] | None | Held = Held.ON_LIST,
+    locked_accounts: list[User] | None = None,
 ) -> SchoolInfo:
     """Set the team's school on the list and at the open event, under the school list lock."""
     info, _, _ = _set_team_school(
@@ -230,6 +232,7 @@ def set_team_school(
         previous_school=previous_school,
         rename=rename,
         shown_school=shown_school,
+        locked_accounts=locked_accounts,
     )
     return info
 
@@ -276,6 +279,7 @@ def _set_team_school(
     rename: bool,
     shown_school: tuple[int, str] | None | Held,
     unlink_members: bool = False,
+    locked_accounts: list[User] | None = None,
 ) -> tuple[SchoolInfo, int, int]:
     """Make the school the one holding this team in the school list, and at the open event if there is one.
 
@@ -334,10 +338,12 @@ def _set_team_school(
             or any(old is not None and old.school_id != school.pk for old in (info, assignment))
         )
     )
-    accounts = lock_team_accounts((team,)) if handover or unlink_members else []
-    signed_out = _sign_out_team_accounts(accounts) if handover else 0
+    accounts = locked_accounts
+    if accounts is None and (handover or unlink_members):
+        accounts = lock_team_accounts((team,)).get(team.team_number)
+    signed_out = _sign_out_team_accounts(accounts) if handover and accounts else 0
     unlinked = len(unlink_teams(Team.objects.filter(pk=team.pk), updated_by, SCHOOL_CHANGED)) if unlink_members else 0
-    if unlinked and not handover:
+    if unlinked and not handover and accounts:
         signed_out = _sign_out_team_accounts(accounts)
     held = (info.school_id if info else None) if isinstance(previous_school, Held) else previous_school
     if not rename and held != school.pk:
@@ -449,7 +455,7 @@ def remove_team_school(team: Team, expected_school_id: int | None = None) -> Non
         current = event.team_assignments.filter(team=team).values_list("school_id", flat=True).first()
     stale = expected_school_id is not None and current != expected_school_id
     if current is not None and not stale:
-        _sign_out_team_accounts(lock_team_accounts((team,)))
+        _sign_out_team_accounts(lock_team_accounts((team,)).get(team.team_number, []))
     Team.objects.select_for_update().filter(pk=team.pk).first()
     if DiscordLink.objects.filter(team=team, is_active=True).exists():
         raise TeamLinkedError(LINKED_TEAM_REMOVE)
@@ -495,7 +501,9 @@ def _clear_school_list(event: Event | None, *, incoming: Mapping[int, str] | Non
     if incoming is not None:
         departures.update(incoming.keys() - current.keys() - assigned.keys())
     outgoing = Team.objects.filter(pk__in=departures)
-    _sign_out_team_accounts(lock_team_accounts(outgoing))
+    accounts = lock_team_accounts(outgoing)
+    for account in {user for matching in accounts.values() for user in matching}:
+        sign_out_everywhere(account)
     # Replace locks all teams for the name reset; a plain clear only needs the departing slots.
     (Team.objects.all() if incoming is not None else outgoing).lock()
     if DiscordLink.objects.filter(team__isnull=False, is_active=True).exists():
@@ -739,7 +747,7 @@ def add_to_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updat
         raise ImportBlockedError(f"{listed[0]} is already on the list. Upload the file again.")
 
     new_teams = list(teams.values())
-    lock_team_accounts(new_teams)
+    accounts = lock_team_accounts(new_teams)
     Team.objects.filter(pk__in=[team.pk for team in new_teams]).lock()
     for team in new_teams:
         team.team_name = default_team_name(team.team_number)
@@ -754,6 +762,7 @@ def add_to_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updat
                 secondary_email=row.secondary_email,
                 notes=row.notes,
                 updated_by=updated_by,
+                locked_accounts=accounts.get(row.team_number, []),
             )
         except SchoolTakenError:
             # Only when two rows name one school, which the preview refuses
