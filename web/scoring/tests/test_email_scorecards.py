@@ -8,7 +8,7 @@ from django.urls import reverse
 from django.utils import timezone
 from registration.models import Event, Season
 from registration.services import cancel_event, set_team_school
-from registration.stage import ScorecardsEmailed
+from registration.tests.shown import legacy_bulk_receipt
 
 from core.tests.roles import role_user
 from scoring.models import ScorecardAttempt, ScorecardDispatch, ScoringExclusion, ScoringTemplate, ServiceScore
@@ -106,9 +106,32 @@ def test_school_without_addresses_can_add_one_without_sending_or_editing_school_
     assert not ScorecardAttempt.objects.filter(address="new@example.edu").exists()
 
 
+def test_reload_after_contact_correction_offers_new_default_not_the_unedited_old_one(client, roster):
+    event, (info, _, _) = roster
+    url = _team_url(event, info)
+    page = client.get(url)
+    row = page.context["row"]
+    _address_post(client, event, info, {"token": row.edit_token, "action": "add", "address": "entered@example.edu"})
+    before = client.get(url).context["row"]
+    SchoolInfo.objects.filter(pk=info.pk).update(secondary_email="corrected@example.edu")
+
+    _address_post(
+        client, event, info, {"token": before.token, "action": "send", "source_address": info.secondary_email}
+    )
+    assert not ScorecardAttempt.objects.exists()
+    after = client.get(url)
+    assert b"Send to entered@example.edu" in after.content
+    assert b"Send to corrected@example.edu" in after.content
+    assert b"Send to alternate@example.edu" not in after.content
+    _bulk_post(client, event)
+    assert set(
+        ScorecardAttempt.objects.filter(recipient__delivery__school_id=info.school_id).values_list("address", flat=True)
+    ) == {info.contact_email, "corrected@example.edu"}
+
+
 def test_legacy_receipt_is_not_address_evidence_or_permission_to_bulk_resend(client, roster):
     event, (info, _, _) = roster
-    ScorecardsEmailed(event.pk, 2, 0, "old-receipt").record("operator")
+    legacy_bulk_receipt(event, 2, 0, "old-receipt")
     page = client.get(_team_url(event, info))
     assert b"No per-address record" in page.content
     assert b"Send Current Scorecard to coach@example.edu" in page.content
@@ -128,7 +151,10 @@ def test_legacy_receipt_is_not_address_evidence_or_permission_to_bulk_resend(cli
 @pytest.mark.parametrize(
     ("state", "reason"),
     [
-        (Event.RosterState.SETUP, "Live scorecard mail is available after the event starts."),
+        (
+            Event.RosterState.SETUP,
+            "Live scorecard mail requires a roster frozen at Start and no earlier scoring evidence for this team.",
+        ),
         (
             Event.RosterState.LEGACY,
             "The school roster for earlier scores is unverified. Only saved school scorecards can be sent.",
@@ -171,7 +197,7 @@ def test_unknown_attempt_needs_exact_audited_reconciliation(client, roster):
     attempt.save(update_fields=["status", "detail"])
     url = _team_url(event, info)
     page = client.get(url)
-    assert b"Record Not Submitted" in page.content
+    assert b"Record Not Accepted" in page.content
     assert b"Resend Captured Scorecard to coach@example.edu" not in page.content
     assert b"Send Current Scorecard to coach@example.edu" not in page.content
     assert b"Resend Captured Scorecard to alternate@example.edu" in page.content
@@ -190,7 +216,7 @@ def test_unknown_attempt_needs_exact_audited_reconciliation(client, roster):
     assert attempt.reconciled_at is not None
     assert attempt.reconciled_by == attempt.requested_by
     assert ScorecardAttempt.objects.count() == 3
-    assert b"Confirmed not submitted" in client.get(url).content
+    assert b"Confirmed not accepted" in client.get(url).content
 
 
 def test_unranked_team_cannot_send_from_a_valid_address_review(client, roster):
@@ -258,11 +284,11 @@ def test_settled_pause_requires_conflicting_address_cancellation_and_never_reque
     SchoolInfo.objects.filter(pk=second.pk).update(contact_email=info.contact_email)
     client.post(resume_url, resume_data)
     assert not ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).exists()
-    assert b"Cancel attempts marked as listed for a different school" in client.get(status_url).content
+    assert b"Cancel attempts marked as listed only for other schools" in client.get(status_url).content
 
     attempt = ScorecardAttempt.objects.get(address=info.contact_email)
     page = client.get(_team_url(event, info))
-    assert b"Listed for a different school" in page.content
+    assert b"Listed only for other schools" in page.content
     assert b"Cancel Paused Delivery to coach@example.edu" in page.content
     cancel_data = {
         "token": page.context["row"].token,
@@ -319,7 +345,7 @@ def test_resend_refuses_transferred_address_but_keeps_the_right_addresses_card(c
     SchoolInfo.objects.filter(pk=second.pk).update(contact_email=first.contact_email)
 
     page = client.get(url)
-    assert b"Listed for a different school. Excluded from new delivery." in page.content
+    assert b"Listed only for other schools. Excluded from new delivery." in page.content
     assert b"Resend Captured Scorecard to coach@example.edu" not in page.content
     assert b"Resend Captured Scorecard to alternate@example.edu" in page.content
     data = {"token": page.context["row"].token, "action": "resend"}

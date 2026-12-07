@@ -216,8 +216,6 @@ class QueueProcessor[P: TaskPayload](ABC):
         return cast(P, payload)
 
     async def _process_task(self, task: QueuedTask) -> None:
-
-        # Claim with a conditional UPDATE so a task is never handled twice.
         claimed = await QueuedTask.objects.filter(pk=task.pk, status="pending").aupdate(status="processing")
         if not claimed:
             return

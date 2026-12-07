@@ -17,6 +17,7 @@ from .models import (
     LinkToken,
     SchoolInfo,
     Team,
+    frozen_activation_problem,
     single_account,
 )
 
@@ -28,8 +29,18 @@ def _password_reset_button(team: Team) -> str:
     return render_to_string("admin/includes/team_password_reset.html", {"team_number": team.team_number})
 
 
+class TeamAdminForm(ModelForm[Team]):
+    def clean(self) -> dict[str, object]:
+        cleaned = super().clean() or {}
+        number = cleaned.get("team_number", self.instance.team_number)
+        if cleaned.get("is_active") and isinstance(number, int) and (problem := frozen_activation_problem([number])):
+            self.add_error("is_active", problem)
+        return cleaned
+
+
 @admin.register(Team)
 class TeamAdmin(PortalModelAdmin[Team]):
+    form = TeamAdminForm
     list_display = [
         "team_number",
         "team_name",

@@ -5,7 +5,7 @@ from typing import NamedTuple
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.db.models.base import ModelBase
 from django.utils import timezone
 from django.utils.functional import cached_property
@@ -51,6 +51,26 @@ def default_team_name(team_number: int) -> str:
     return f"BlueTeam{team_number:02d}"
 
 
+class UnassignedActivationError(ValueError):
+    """A frozen event has no school for a slot being activated."""
+
+
+def frozen_activation_problem(team_numbers: Iterable[int]) -> str:
+    from registration.models import Event
+
+    event = Event.objects.filter(is_active=True, roster_state=Event.RosterState.FROZEN).first()
+    if event is None:
+        return ""
+    requested = set(team_numbers)
+    assigned = event.team_assignments.filter(team__team_number__in=requested).values_list(
+        "team__team_number", flat=True
+    )
+    if missing := requested.difference(assigned):
+        numbers = ", ".join(f"{number:02d}" for number in sorted(missing))
+        return f"Cannot activate team slots {numbers}: no school was assigned to them at Start."
+    return ""
+
+
 class TeamQuerySet(models.QuerySet["Team"]):
     def held_by(self, groups: Iterable[str]) -> TeamQuerySet:
         """The teams these Authentik groups put an account on (Team.is_held_by, as a query)."""
@@ -61,6 +81,16 @@ class TeamQuerySet(models.QuerySet["Team"]):
         pks. Linking, unlinks and the Close Out wipe take it before their links, which keeps those three from
         deadlocking each other."""
         return list(self.select_for_update(no_key=True).order_by("pk").values_list("pk", flat=True))
+
+    @transaction.atomic
+    def set_active(self, active: bool) -> int:
+        from registration.locks import school_list_lock
+
+        school_list_lock()
+        teams = Team.objects.filter(pk__in=self.lock())
+        if active and (problem := frozen_activation_problem(teams.values_list("team_number", flat=True))):
+            raise UnassignedActivationError(problem)
+        return teams.update(is_active=active)
 
     def with_active_member_count(self) -> TeamQuerySet:
         return self.annotate(

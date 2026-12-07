@@ -16,104 +16,181 @@ def mark_existing_events_untracked(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0028_queuedtask_send_scorecard_team'),
-        ('registration', '0019_event_roster_state'),
-        ('scoring', '0053_service_correction_full_void'),
-        ('team', '0018_team_channels_need_clearing'),
+        ("core", "0028_queuedtask_send_scorecard_team"),
+        ("registration", "0019_event_roster_state"),
+        ("scoring", "0053_service_correction_full_void"),
+        ("team", "0018_team_channels_need_clearing"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='ScorecardDispatch',
+            name="ScorecardDispatch",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('legacy', models.BooleanField(default=False)),
-                ('paused_at', models.DateTimeField(blank=True, null=True)),
-                ('revision', models.PositiveIntegerField(default=0)),
-                ('event', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='scorecard_dispatch', to='registration.event')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("legacy", models.BooleanField(default=False)),
+                ("paused_at", models.DateTimeField(blank=True, null=True)),
+                ("revision", models.PositiveIntegerField(default=0)),
+                (
+                    "event",
+                    models.OneToOneField(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="scorecard_dispatch",
+                        to="registration.event",
+                    ),
+                ),
             ],
         ),
         migrations.CreateModel(
-            name='ScorecardDelivery',
+            name="ScorecardDelivery",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('assignment_id', models.PositiveBigIntegerField()),
-                ('team_number', models.PositiveSmallIntegerField()),
-                ('school_name', models.CharField(max_length=255)),
-                ('school', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='registration.school')),
-                ('task', models.OneToOneField(null=True, on_delete=django.db.models.deletion.SET_NULL, to='core.queuedtask')),
-                ('team', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='team.team')),
-                ('dispatch', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='deliveries', to='scoring.scorecarddispatch')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("team_number", models.PositiveSmallIntegerField()),
+                ("school_name", models.CharField(max_length=255)),
+                ("school", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="registration.school")),
+                ("team", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="team.team")),
+                (
+                    "dispatch",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="deliveries",
+                        to="scoring.scorecarddispatch",
+                    ),
+                ),
             ],
         ),
         migrations.CreateModel(
-            name='ScorecardPayload',
+            name="ScorecardPayload",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('subject', models.TextField()),
-                ('text_body', models.TextField()),
-                ('html_body', models.TextField()),
-                ('pdf_html', models.TextField()),
-                ('fingerprint', models.CharField(max_length=64)),
-                ('delivery', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='payloads', to='scoring.scorecarddelivery')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("subject", models.TextField()),
+                ("text_body", models.TextField()),
+                ("html_body", models.TextField()),
+                ("pdf_html", models.TextField()),
+                ("fingerprint", models.CharField(max_length=64)),
+                (
+                    "delivery",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="payloads",
+                        to="scoring.scorecarddelivery",
+                    ),
+                ),
             ],
         ),
         migrations.AddField(
-            model_name='scorecarddelivery',
-            name='payload',
-            field=models.ForeignKey(null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='scoring.scorecardpayload'),
+            model_name="scorecarddelivery",
+            name="payload",
+            field=models.ForeignKey(
+                null=True, on_delete=django.db.models.deletion.SET_NULL, related_name="+", to="scoring.scorecardpayload"
+            ),
         ),
         migrations.CreateModel(
-            name='ScorecardRecipient',
+            name="ScorecardRecipient",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('address', models.EmailField(max_length=254)),
-                ('address_key', models.TextField()),
-                ('enabled', models.BooleanField(default=True)),
-                ('bulk_eligible', models.BooleanField(default=True)),
-                ('delivery', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='recipients', to='scoring.scorecarddelivery')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("address", models.EmailField(max_length=254)),
+                ("address_key", models.TextField()),
+                ("enabled", models.BooleanField(default=True)),
+                ("bulk_eligible", models.BooleanField(default=True)),
+                (
+                    "delivery",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="recipients",
+                        to="scoring.scorecarddelivery",
+                    ),
+                ),
             ],
         ),
         migrations.CreateModel(
-            name='ScorecardAttempt',
+            name="ScorecardAttempt",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('address', models.EmailField(max_length=254)),
-                ('address_key', models.TextField()),
-                ('requested_by', models.CharField(max_length=255)),
-                ('requested_at', models.DateTimeField(auto_now_add=True)),
-                ('started_at', models.DateTimeField(blank=True, null=True)),
-                ('finished_at', models.DateTimeField(blank=True, null=True)),
-                ('status', models.CharField(choices=[('queued', 'Queued'), ('sending', 'Sending'), ('accepted', 'Accepted by mail relay'), ('failed', 'Not accepted by mail relay'), ('unknown', 'Needs reconciliation'), ('paused', 'Mail paused'), ('canceled', 'Canceled while paused')], default='queued', max_length=8)),
-                ('detail', models.TextField(blank=True)),
-                ('reconciliation', models.CharField(blank=True, choices=[('accepted', 'Confirmed accepted'), ('failed', 'Confirmed not submitted')], max_length=8)),
-                ('reconciled_by', models.CharField(blank=True, max_length=255)),
-                ('reconciled_at', models.DateTimeField(blank=True, null=True)),
-                ('task', models.ForeignKey(null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to='core.queuedtask')),
-                ('payload', models.ForeignKey(on_delete=django.db.models.deletion.RESTRICT, related_name='attempts', to='scoring.scorecardpayload')),
-                ('recipient', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='attempts', to='scoring.scorecardrecipient')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("address", models.EmailField(max_length=254)),
+                ("requested_by", models.CharField(max_length=255)),
+                ("requested_at", models.DateTimeField(auto_now_add=True)),
+                ("started_at", models.DateTimeField(blank=True, null=True)),
+                ("finished_at", models.DateTimeField(blank=True, null=True)),
+                (
+                    "status",
+                    models.CharField(
+                        choices=[
+                            ("queued", "Queued"),
+                            ("sending", "Sending"),
+                            ("accepted", "Accepted by mail relay"),
+                            ("failed", "Not accepted by mail relay"),
+                            ("unknown", "Needs reconciliation"),
+                            ("paused", "Mail paused"),
+                            ("canceled", "Canceled while paused"),
+                        ],
+                        default="queued",
+                        max_length=8,
+                    ),
+                ),
+                ("detail", models.TextField(blank=True)),
+                (
+                    "reconciliation",
+                    models.CharField(
+                        blank=True,
+                        choices=[("accepted", "Confirmed accepted"), ("failed", "Confirmed not accepted")],
+                        max_length=8,
+                    ),
+                ),
+                ("reconciled_by", models.CharField(blank=True, max_length=255)),
+                ("reconciled_at", models.DateTimeField(blank=True, null=True)),
+                (
+                    "task",
+                    models.ForeignKey(
+                        null=True, on_delete=django.db.models.deletion.SET_NULL, related_name="+", to="core.queuedtask"
+                    ),
+                ),
+                (
+                    "payload",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.RESTRICT,
+                        related_name="attempts",
+                        to="scoring.scorecardpayload",
+                    ),
+                ),
+                (
+                    "recipient",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="attempts",
+                        to="scoring.scorecardrecipient",
+                    ),
+                ),
             ],
             options={
-                'ordering': ['-pk'],
+                "ordering": ["-pk"],
             },
         ),
         migrations.AddConstraint(
-            model_name='scorecarddelivery',
-            constraint=models.UniqueConstraint(fields=('dispatch', 'school', 'team_number'), name='scorecard_one_delivery_per_school_slot'),
+            model_name="scorecarddelivery",
+            constraint=models.UniqueConstraint(
+                fields=("dispatch", "school", "team_number"), name="scorecard_one_delivery_per_school_slot"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='scorecardrecipient',
-            constraint=models.UniqueConstraint(condition=models.Q(('enabled', True)), fields=('delivery', 'address_key'), name='scorecard_one_active_address'),
+            model_name="scorecardrecipient",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("enabled", True)),
+                fields=("delivery", "address_key"),
+                name="scorecard_one_active_address",
+            ),
         ),
         migrations.AddIndex(
-            model_name='scorecardattempt',
-            index=models.Index(fields=['task', 'status'], name='scorecard_attempt_task_status'),
+            model_name="scorecardattempt",
+            index=models.Index(fields=["task", "status"], name="scorecard_attempt_task_status"),
         ),
         migrations.AddConstraint(
-            model_name='scorecardattempt',
-            constraint=models.UniqueConstraint(condition=models.Q(('status__in', ['queued', 'sending', 'paused'])), fields=('recipient',), name='scorecard_one_active_attempt'),
+            model_name="scorecardattempt",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("status__in", ["queued", "sending", "paused"])),
+                fields=("recipient",),
+                name="scorecard_one_active_attempt",
+            ),
         ),
         migrations.RunPython(mark_existing_events_untracked, reverse_code=migrations.RunPython.noop),
     ]

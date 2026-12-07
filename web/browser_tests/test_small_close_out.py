@@ -22,7 +22,7 @@ from registration.models import (
     Season,
 )
 from registration.services import current_snapshots
-from registration.stage import ScorecardsEmailed
+from registration.tests.shown import legacy_bulk_receipt
 from scoring.models import (
     InjectScore,
     OrangeTeamScore,
@@ -133,7 +133,7 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
         Team.objects.filter(team_number=1).update(is_active=True)
         originals = _save_cards(event)
         legacy = _legacy_zip(event)
-        ScorecardsEmailed(event.pk, 2, 1, "synthetic-mail-record").record("gold")
+        legacy_bulk_receipt(event, 2, 1, "synthetic-mail-record")
         Team.objects.filter(team_number=1).update(is_active=False)
     else:
         originals = []

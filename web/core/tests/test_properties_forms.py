@@ -273,7 +273,7 @@ class FormCase:
     # POSTs that once broke the form's use: each runs through the valid-form property before the generated ones
     # (or a function of the world, for a POST that names its rows)
     examples: tuple[Post | Callable[[World], Post], ...] = ()
-    valid_examples: tuple[Post | Callable[[World], Post], ...] = ()  # known good POSTs, each must validate
+    valid_examples: tuple[Post | Callable[[World], Post], ...] = ()
     example_scope: Callable[[], contextlib.AbstractContextManager[None]] = rolled_back
 
     @property

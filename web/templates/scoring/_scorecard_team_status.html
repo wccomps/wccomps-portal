@@ -68,7 +68,7 @@
                                 <ul>
                                     {% for attempt in recipient.attempts %}
                                         <li>
-                                            {{ attempt.requested_at }}: {{ attempt.get_status_display }} (requested by {{ attempt.requested_by }}).
+                                            {{ attempt.requested_at }}: {{ attempt.get_status_display }} for {{ attempt.address }} (requested by {{ attempt.requested_by }}).
                                             {% if attempt.started_at %}Began SMTP submission {{ attempt.started_at }}.{% endif %}
                                             {% if attempt.finished_at %}Finished {{ attempt.finished_at }}.{% endif %}
                                             {% if attempt.detail and attempt.pk != recipient.latest.pk %}{{ attempt.detail }}{% endif %}
@@ -78,7 +78,7 @@
                                                 {% elif attempt.reconciliation == 'accepted' %}
                                                     Confirmed accepted
                                                 {% else %}
-                                                    Confirmed not submitted
+                                                    Confirmed not accepted
                                                 {% endif %}
                                                 by {{ attempt.reconciled_by }} on {{ attempt.reconciled_at }}
                                             {% endif %}

@@ -1,5 +1,4 @@
-"""What a close-out would freeze unfinished, shown before confirming (never blocking), and the record of the
-scorecards Email Scorecards sent, which those checks compare with the scores."""
+"""Advisory Close Out checks for unfinished work and scorecard delivery coverage."""
 
 from __future__ import annotations
 

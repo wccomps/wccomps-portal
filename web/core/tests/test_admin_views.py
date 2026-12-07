@@ -6,6 +6,8 @@ These tests verify that admin views render correctly and catch template errors.
 import pytest
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
+from registration.models import Event, School, Season
 
 from team.models import Team
 
@@ -143,6 +145,55 @@ class TestAdminTeamDetailView:
         response = client.get(reverse("admin_team_detail", kwargs={"team_number": 999}))
         assert response.status_code == 404
         assert b"not found" in response.content.lower()
+
+
+@pytest.mark.parametrize("route", ["single", "bulk", "django"])
+def test_frozen_roster_blocks_activation_only_for_unassigned_slots(client, admin_user, route):
+    client.force_login(admin_user)
+    assigned = Team.objects.create(team_number=1, team_name="Assigned slot", is_active=False)
+    unassigned = Team.objects.create(team_number=2, team_name="Unassigned slot", is_active=False)
+    season = Season.objects.create(name="Example season", year=2026)
+    event = Event.objects.create(
+        season=season,
+        name="Example event",
+        event_type="invitational",
+        date=timezone.localdate(),
+        is_active=True,
+        roster_state=Event.RosterState.FROZEN,
+    )
+    event.team_assignments.create(team=assigned, school=School.for_name("Example School"))
+
+    def activate(team, *, mixed=False):
+        if route == "single":
+            return client.post(reverse("admin_team_action", args=[team.team_number]), {"action": "activate"})
+        if route == "bulk":
+            numbers = "1,2" if mixed else str(team.team_number)
+            return client.post(reverse("admin_teams_bulk_action"), {"action": "activate", "team_numbers": numbers})
+        return client.post(
+            reverse("admin:team_team_change", args=[team.pk]),
+            {"team_name": team.team_name, "authentik_group": team.authentik_group, "is_active": "on"},
+        )
+
+    response = activate(unassigned, mixed=True)
+    refusal = "Cannot activate team slots 02: no school was assigned to them at Start."
+    if route == "django":
+        assert response.status_code == 200
+        assert response.context["adminform"].form.errors["is_active"] == [refusal]
+    else:
+        assert response.status_code == 400
+        assert response.json()["error"] == refusal
+    assert not Team.objects.filter(is_active=True).exists()
+
+    assert activate(assigned).status_code == (302 if route == "django" else 200)
+    assigned.refresh_from_db()
+    assert assigned.is_active
+
+    # Legacy events must retain their old team-management behavior.
+    event.roster_state = Event.RosterState.LEGACY
+    event.save(update_fields=["roster_state"])
+    assert activate(unassigned).status_code == (302 if route == "django" else 200)
+    unassigned.refresh_from_db()
+    assert unassigned.is_active
 
 
 class TestAdminBroadcastView:

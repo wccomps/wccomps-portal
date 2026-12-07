@@ -23,5 +23,10 @@ class Migration(migrations.Migration):
                 max_length=6,
             ),
         ),
+        migrations.AddField(
+            model_name="eventteamassignment",
+            name="prestart_score_evidence",
+            field=models.BooleanField(default=False),
+        ),
         migrations.RunPython(lock_existing_open_event, migrations.RunPython.noop),
     ]

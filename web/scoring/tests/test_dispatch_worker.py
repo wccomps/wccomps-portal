@@ -24,7 +24,7 @@ from core.models import QueuedTask
 from core.queued_tasks import SendScorecardTeam
 from core.worker_tasks import WorkerQueueProcessor
 from scoring import dispatch_worker
-from scoring.dispatch import resume_dispatch
+from scoring.dispatch import delivery_action, dispatch_overview, resume_dispatch
 from scoring.models import ScorecardAttempt, ScorecardDelivery, ScorecardDispatch, ScorecardPayload, ScorecardRecipient
 from team.models import Team
 
@@ -159,14 +159,13 @@ async def dispatch():
 def _queue(dispatch, team_number, *names):
     team = Team.objects.create(team_number=team_number, team_name=f"Example slot {team_number}")
     school = School.for_name(f"Example school {team_number}")
-    assignment = EventTeamAssignment.objects.create(event_id=dispatch.event_id, team=team, school=school)
+    EventTeamAssignment.objects.create(event_id=dispatch.event_id, team=team, school=school)
     card = ScorecardDelivery.objects.create(
         dispatch=dispatch,
         team=team,
         school=school,
         team_number=team_number,
         school_name=school.name,
-        assignment_id=assignment.pk,
     )
     payload = ScorecardPayload.objects.create(
         delivery=card,
@@ -177,14 +176,13 @@ def _queue(dispatch, team_number, *names):
         fingerprint="f" * 64,
     )
     (task,) = QueuedTask.enqueue(SendScorecardTeam(card_id=card.pk))
-    card.task = task
     card.payload = payload
-    card.save(update_fields=["task", "payload"])
+    card.save(update_fields=["payload"])
     for name in names:
         address = name if "@" in name else f"{name}@example.test"
         contact = ScorecardRecipient.objects.create(delivery=card, address=address, address_key=address)
         ScorecardAttempt.objects.create(
-            recipient=contact, payload=payload, task=task, address=address, address_key=address, requested_by="fixture"
+            recipient=contact, payload=payload, task=task, address=address, requested_by="fixture"
         )
     return task
 
@@ -435,7 +433,7 @@ async def test_fail_closed_without_required_transport_security(dispatch, relay, 
 
 
 async def test_paused_then_resumed_while_stale_job_waits_to_send_body(dispatch, relay):
-    old = await _queue(dispatch, 1, "first")
+    old = await _queue(dispatch, 1, "first", "canceled")
     processor = WorkerQueueProcessor()
     relay.release_354.clear()
     async with asyncio.TaskGroup() as group:
@@ -449,12 +447,31 @@ async def test_paused_then_resumed_while_stale_job_waits_to_send_body(dispatch, 
             await dispatch.arefresh_from_db()
             assert dispatch.paused_at is not None
             assert set((await _statuses()).values()) == {Status.PAUSED}
+            overview = await sync_to_async(dispatch_overview)(dispatch.event_id)
+            row = next(row for row in overview.rows if row.team_number == 1)
+            paused = await ScorecardAttempt.objects.aget(address="canceled@example.test")
+            await sync_to_async(delivery_action)(
+                event_id=dispatch.event_id,
+                team_number=row.team_number,
+                school_id=row.school_id,
+                token=row.token,
+                action="cancel_paused",
+                actor="gold",
+                recipient_id=paused.recipient_id,
+                attempt_id=paused.pk,
+                confirm=True,
+            )
             assert await sync_to_async(resume_dispatch)(event_id=dispatch.event_id, revision=dispatch.revision) == 2
         finally:
             relay.release_354.set()
 
     assert relay.received == []
-    assert not await ScorecardAttempt.objects.filter(task_id=old.pk).aexists()
+    assert await _statuses() == {
+        "first@example.test": Status.QUEUED,
+        "canceled@example.test": Status.CANCELED,
+        "second@example.test": Status.QUEUED,
+    }
+    assert await ScorecardAttempt.objects.filter(task_id=old.pk, status=Status.CANCELED).acount() == 1
     relay.reject_auth = False
     await processor.process_pending()
     assert sorted(address for address, _ in relay.received) == ["first@example.test", "second@example.test"]
@@ -484,7 +501,7 @@ async def test_recipient_reassigned_after_envelope_is_not_sent(dispatch, relay):
     rejected = await ScorecardAttempt.objects.aget(address=transferred)
     assert rejected.status == Status.FAILED
     assert rejected.started_at is None
-    assert "different school" in rejected.detail
+    assert "listed only for other schools" in rejected.detail
     ((address, body),) = relay.received
     assert address == "Override@xn--r8jz45g.test"
     assert message_from_bytes(body, policy=policy.default)["To"] == address

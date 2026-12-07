@@ -20,7 +20,7 @@ from registration.close_out_checks import (
 from registration.models import Event, Season
 from registration.services import close_out_capture, set_team_school
 from registration.stage import ScorecardsEmailed
-from registration.tests.shown import close_reviewed_event
+from registration.tests.shown import close_reviewed_event, legacy_bulk_receipt
 from team.models import Team
 from ticketing.models import Ticket
 
@@ -51,7 +51,7 @@ def event(setup_event):
 
 
 def _emailed(event, sent=2, failed=0):
-    ScorecardsEmailed(event.pk if event else None, sent, failed, scorecards_fingerprint(event)).record("gold")
+    legacy_bulk_receipt(event, sent, failed, scorecards_fingerprint(event))
 
 
 def _team(number=1):
@@ -187,7 +187,7 @@ def test_card_difference_after_bulk_email_can_be_feedback_alone(event):
 def test_the_latest_scorecard_email_decides(event):
     stale = scorecards_fingerprint(event)
     ServiceScore.objects.filter(team__team_number=2).update(service_points=Decimal(400))
-    ScorecardsEmailed(event.pk, 2, 0, stale).record("gold")
+    legacy_bulk_receipt(event, 2, 0, stale)
     _emailed(event)
 
     assert close_out_warnings(event) == []

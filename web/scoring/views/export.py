@@ -9,7 +9,7 @@ from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
-from registration.models import Event
+from registration.models import Event, EventTeamAssignment
 
 from core.auth_utils import require_permission
 
@@ -87,8 +87,6 @@ def _overview_for_event(event_id: int | None) -> DispatchOverview:
 
 
 def _team_row(overview: DispatchOverview, team_number: int, school_id: int | None) -> DeliveryRow | None:
-    if school_id is None:
-        return next((row for row in overview.rows if row.team_number == team_number), None)
     for rows in (overview.rows, overview.historical_rows):
         for row in rows:
             if row.team_number == team_number and row.school_id == school_id:
@@ -119,15 +117,16 @@ def email_scorecards(request: HttpRequest, event_id: int | None = None) -> HttpR
 def email_scorecard(
     request: HttpRequest, team_number: int, event_id: int | None = None, school_id: int | None = None
 ) -> HttpResponse:
+    if event_id is None:
+        assignment = EventTeamAssignment.objects.filter(event__is_active=True, team__team_number=team_number)
+        if target := assignment.values_list("event_id", "school_id").first():
+            return _delivery_redirect(target[0], team_number, target[1])
+        messages.error(request, f"Team {team_number} has no school assigned for scorecard delivery.")
+        return redirect("leaderboard_scorecard", team_number=team_number)
     overview = _overview_for_event(event_id)
     row = _team_row(overview, team_number, school_id)
     if row is None:
-        if school_id is not None:
-            raise Http404("No school delivery history for this team assignment.")
-        messages.error(request, f"Team {team_number} has no school assigned for scorecard delivery.")
-        return redirect("leaderboard_scorecard", team_number=team_number)
-    if event_id is None and overview.event is not None:
-        return _delivery_redirect(overview.event.pk, team_number, row.school_id)
+        raise Http404("No school delivery history for this team assignment.")
     return render(request, "scoring/email_scorecard_confirm.html", {"overview": overview, "row": row})
 
 

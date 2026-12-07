@@ -1,12 +1,11 @@
-"""Close Out reads delivery records, not the lifetime of the request that queued them."""
-
 from collections.abc import Set
 from dataclasses import dataclass, field
 
+from django.db.models import Prefetch, prefetch_related_objects
 from registration.models import Event
 
 from .calculator import get_leaderboard
-from .dispatch import scorecard_address_key
+from .dispatch import current_delivery_address_keys, scorecard_address_key
 from .models import ScorecardAttempt, ScorecardDelivery, ScorecardRecipient
 
 
@@ -33,13 +32,12 @@ def dispatch_coverage(event: Event, *, ranked: Set[tuple[int | None, int]] | Non
         else:
             schools = dict(event.team_assignments.values_list("team_id", "school_id"))
             ranked = {(schools.get(s.team.pk), s.team.team_number) for s in get_leaderboard()}
-    deliveries = {
-        pk: school
-        for pk, school, slot in ScorecardDelivery.objects.filter(dispatch__event=event).values_list(
-            "pk", "school_id", "team_number"
-        )
-        if (school, slot) in ranked
-    }
+    cards = [
+        card
+        for card in ScorecardDelivery.objects.filter(dispatch__event=event).only("school_id", "team_id", "team_number")
+        if (card.school_id, card.team_number) in ranked
+    ]
+    deliveries = {card.pk: card.school_id for card in cards}
     attempts = attempts.filter(recipient__delivery_id__in=deliveries)
     latest: dict[tuple[int, str], tuple[str, str]] = {}
     accepted: dict[tuple[int, str], str] = {}
@@ -57,11 +55,18 @@ def dispatch_coverage(event: Event, *, ranked: Set[tuple[int | None, int]] | Non
             accepted.setdefault(key, fingerprint)
     coverage = DispatchCoverage(untracked=len(ranked) - len(deliveries))
     addressed = set()
-    for delivery, address in ScorecardRecipient.objects.filter(delivery_id__in=deliveries, enabled=True).values_list(
-        "delivery_id", "address"
-    ):
+    if event.is_active:
+        prefetch_related_objects(cards, Prefetch("recipients", queryset=ScorecardRecipient.objects.order_by("pk")))
+        keys = current_delivery_address_keys(cards)
+    else:
+        keys = iter(
+            ScorecardRecipient.objects.filter(delivery_id__in=deliveries, enabled=True).values_list(
+                "delivery_id", "address_key"
+            )
+        )
+    for key in keys:
+        delivery, _ = key
         addressed.add(delivery)
-        key = (delivery, scorecard_address_key(address))
         delivered = accepted.get(key)
         if delivered is not None:
             coverage.accepted.setdefault(deliveries[delivery], set()).add(delivered)

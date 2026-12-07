@@ -461,7 +461,7 @@ class ScorecardDeliveryActionForm(forms.Form):
             ("send_current", "Send current scorecard"),
             ("cancel_paused", "Cancel paused delivery"),
             ("reconcile_accepted", "Confirm accepted"),
-            ("reconcile_failed", "Confirm not submitted"),
+            ("reconcile_failed", "Confirm not accepted"),
         ]
     )
     recipient_id = forms.IntegerField(required=False, min_value=1, widget=forms.HiddenInput)

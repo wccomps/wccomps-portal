@@ -52,7 +52,6 @@ def _delivery(event, assignment):
         dispatch=ScorecardDispatch.objects.create(event=event),
         team=assignment.team,
         school=assignment.school,
-        assignment_id=assignment.pk,
         team_number=assignment.team.team_number,
         school_name=assignment.school.name,
     )
@@ -73,7 +72,6 @@ def _with_attempt(season):
         recipient=recipient,
         payload=payload,
         address=recipient.address,
-        address_key=recipient.address_key,
         requested_by="gold",
         status=ScorecardAttempt.Status.UNKNOWN,
     )

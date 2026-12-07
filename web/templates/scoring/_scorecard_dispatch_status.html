@@ -25,7 +25,7 @@
         {% elif overview.delivery_enabled %}
             <c-button type="button" variant="primary" disabled>Resume Delivery</c-button>
             {% if overview.resume_conflict %}
-                <p role="status">Cancel attempts marked as listed for a different school before resuming.</p>
+                <p role="status">Cancel attempts marked as listed only for other schools before resuming.</p>
             {% else %}
                 <p role="status">Wait for in-progress submissions to settle before resuming.</p>
             {% endif %}

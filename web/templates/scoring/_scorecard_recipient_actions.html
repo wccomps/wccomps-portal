@@ -1,6 +1,6 @@
 {% load cotton %}
 {% if recipient.can_reconcile %}
-    <p>Check the mail provider's records before recording an outcome. This will not send mail.</p>
+    <p>Check the mail relay's records for this attempt. If the outcome is still unknown, leave it unresolved. Recording an outcome does not send mail.</p>
     <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}">
         {% csrf_token %}
         {% include "scoring/_scorecard_action_fields.html" with token=row.token %}
@@ -8,25 +8,25 @@
         <c-button type="submit"
                   name="action"
                   value="reconcile_accepted"
-                  data-confirm="Do the provider records confirm that this submission to {{ recipient.address }} was accepted?">
+                  data-confirm="Do the provider records confirm that this submission to {{ recipient.latest.address }} was accepted?">
             Record Accepted
         </c-button>
         <c-button type="submit"
                   name="action"
                   value="reconcile_failed"
-                  data-confirm="Do the provider records confirm that this message to {{ recipient.address }} was not submitted?">
-            Record Not Submitted
+                  data-confirm="Do the provider records confirm that the relay did not accept this message to {{ recipient.latest.address }}?">
+            Record Not Accepted
         </c-button>
     </c-form>
 {% endif %}
 {% if recipient.can_cancel %}
     <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}"
-            data-confirm="Cancel the paused scorecard to {{ recipient.address }}? Resuming delivery will not send this attempt.">
+            data-confirm="Cancel the paused scorecard to {{ recipient.latest.address }}? Resuming delivery will not send this attempt.">
         {% csrf_token %}
         {% include "scoring/_scorecard_action_fields.html" with token=row.token %}
         <input type="hidden" name="attempt_id" value="{{ recipient.latest.pk }}">
         <c-button type="submit" name="action" value="cancel_paused" variant="danger">
-            Cancel Paused Delivery to {{ recipient.address }}
+            Cancel Paused Delivery to {{ recipient.latest.address }}
         </c-button>
     </c-form>
 {% endif %}

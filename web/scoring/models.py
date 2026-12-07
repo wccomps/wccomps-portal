@@ -773,11 +773,8 @@ class ScorecardDelivery(models.Model):
     dispatch = models.ForeignKey(ScorecardDispatch, on_delete=models.CASCADE, related_name="deliveries")
     team = models.ForeignKey("team.Team", on_delete=models.PROTECT)
     school = models.ForeignKey("registration.School", on_delete=models.PROTECT)
-    # Retain the original assignment identity even if the live roster entry is removed.
-    assignment_id = models.PositiveBigIntegerField()
     team_number = models.PositiveSmallIntegerField()
     school_name = models.CharField(max_length=255)
-    task = models.OneToOneField("core.QueuedTask", null=True, on_delete=models.SET_NULL)
     payload = models.ForeignKey("ScorecardPayload", null=True, on_delete=models.SET_NULL, related_name="+")
 
     class Meta:
@@ -800,7 +797,7 @@ class ScorecardPayload(models.Model):
 
 
 class ScorecardRecipient(models.Model):
-    """A dispatch-only contact. Removing a contact does not remove its attempts."""
+    """A registration default or an explicit delivery address. Removing it keeps its attempts."""
 
     delivery = models.ForeignKey(ScorecardDelivery, on_delete=models.CASCADE, related_name="recipients")
     address = models.EmailField()
@@ -832,13 +829,12 @@ class ScorecardAttempt(models.Model):
 
     class Reconciliation(models.TextChoices):
         ACCEPTED = "accepted", "Confirmed accepted"
-        FAILED = "failed", "Confirmed not submitted"
+        FAILED = "failed", "Confirmed not accepted"
 
     recipient = models.ForeignKey(ScorecardRecipient, on_delete=models.PROTECT, related_name="attempts")
     task = models.ForeignKey("core.QueuedTask", null=True, on_delete=models.SET_NULL, related_name="+")
     payload = models.ForeignKey(ScorecardPayload, on_delete=models.RESTRICT, related_name="attempts")
     address = models.EmailField()
-    address_key = models.TextField()
     requested_by = models.CharField(max_length=255)
     requested_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True, blank=True)

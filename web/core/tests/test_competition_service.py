@@ -94,6 +94,8 @@ def open_event() -> Event:
     season = Season.objects.create(name="Test season", year=2026, is_active=True)
     event = Event.objects.create(season=season, name="Current", event_type="invitational", date=timezone.localdate())
     event.open()
+    for team in Team.objects.filter(team_number__in=ACTIVE_TEAMS):
+        event.team_assignments.create(team=team, school=School.for_name(f"Example School {team.team_number}"))
     return event
 
 
@@ -214,6 +216,9 @@ def test_scheduled_start_uses_the_setup_committed_before_the_roster_lock(authent
             successor.open()
             Team.objects.all().update(is_active=False)
             Team.objects.filter(team_number=4).update(is_active=True)
+            successor.team_assignments.create(
+                team=Team.objects.get(team_number=4), school=School.for_name("Next School")
+            )
             if superseded:
                 CompetitionConfig.objects.filter(pk=config.pk).update(
                     competition_start_time=timezone.now() - timedelta(minutes=1)
@@ -265,18 +270,8 @@ def test_first_start_commits_before_network_and_stop_and_restart_keep_the_same_r
     assert open_event.roster_state == Event.RosterState.FROZEN
 
 
-@pytest.mark.parametrize("evidence", ["running", "live scores", "saved results"])
-def test_start_never_makes_a_previous_roster_verified(authentik, config, open_event, evidence):
-    if evidence == "running":
-        CompetitionConfig.objects.filter(pk=config.pk).update(applications_enabled=True)
-    else:
-        team = Team.objects.get(team_number=1)
-        school = School.for_name("Example School")
-        open_event.team_assignments.create(team=team, school=school)
-        if evidence == "live scores":
-            ServiceScore.objects.create(team=team, service_points=5)
-        else:
-            open_event.results.create(school=school, team_number=team.team_number, total_score=5, scorecard={})
+def test_belated_start_cannot_verify_a_running_events_roster(authentik, config, open_event):
+    CompetitionConfig.objects.filter(pk=config.pk).update(applications_enabled=True)
 
     assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
     assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
@@ -284,17 +279,107 @@ def test_start_never_makes_a_previous_roster_verified(authentik, config, open_ev
     assert open_event.roster_state == Event.RosterState.LEGACY
 
 
+@pytest.mark.parametrize("evidence", ["live scores", "saved results", "draft incident"])
+def test_start_marks_only_the_slot_with_earlier_play(authentik, config, open_event, evidence, django_user_model):
+    from scoring.models import IncidentReport
+
+    assignment = open_event.team_assignments.get(team__team_number=1)
+    if evidence == "live scores":
+        ServiceScore.objects.create(team=assignment.team, service_points=5)
+    elif evidence == "saved results":
+        open_event.results.create(school=assignment.school, team_number=1, total_score=5, scorecard={})
+    else:
+        IncidentReport.objects.create(
+            team=assignment.team,
+            submitted_by=django_user_model.objects.create_user(username="reporter"),
+            attack_description="Example report awaiting review",
+            source_ip="192.0.2.1",
+            attack_detected_at=timezone.now(),
+        )
+
+    assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
+    open_event.refresh_from_db()
+    assert open_event.roster_state == Event.RosterState.FROZEN
+    assert list(open_event.team_assignments.filter(prestart_score_evidence=True)) == [assignment]
+
+
+@pytest.mark.parametrize("status", ["open", "claimed", "resolved", "cancelled"])
+def test_school_replacement_with_a_billable_ticket_only_blocks_that_slot(authentik, config, open_event, status):
+    from registration.services import set_team_school
+
+    from ticketing.models import Ticket
+
+    first = open_event.team_assignments.get(team__team_number=1)
+    other = open_event.team_assignments.get(team__team_number=2)
+    ticket = Ticket.objects.create(
+        team=first.team,
+        title="School A support",
+        ticket_number="T001-001",
+        status=status,
+        points_charged=5 if status == Ticket.STATUS_RESOLVED else 0,
+    )
+    set_team_school(first.team, "Replacement School", contact_email="captain@example.test")
+    # Once approved with zero points, a ticket can't be reopened or adjusted.
+    Ticket.objects.create(
+        team=other.team,
+        title="Closed without charge",
+        ticket_number="T002-001",
+        status=Ticket.STATUS_RESOLVED,
+        is_approved=True,
+    )
+
+    assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
+    open_event.refresh_from_db()
+    first.refresh_from_db()
+    assert open_event.roster_state == Event.RosterState.FROZEN
+    assert first.school.name == "Replacement School"
+    assert list(open_event.team_assignments.filter(prestart_score_evidence=True)) == [first]
+
+    # The first Start owns this decision, even if earlier work is cleared and new scores arrive.
+    ticket.delete()
+    ServiceScore.objects.create(team=other.team, service_points=3)
+    assert run_competition_to_completion(False, "web:admin").outcome is RunOutcome.COMPLETE
+    assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
+    assert list(open_event.team_assignments.filter(prestart_score_evidence=True)) == [first]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_first_start_does_not_miss_an_in_flight_score_write(authentik, config, open_event):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from django.db import connection, transaction
+
+    team = Team.objects.get(team_number=1)
+
+    def start() -> CompetitionRunResult:
+        try:
+            return run_competition_to_completion(True, "web:admin")
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(1) as pool, transaction.atomic():
+        ServiceScore.objects.create(team=team, service_points=5)
+        result = pool.submit(start).result(timeout=3)
+        assert result.outcome is RunOutcome.ERRORED
+        assert "Scoring data is being saved" in result.summary()
+        authentik.set_application_enabled.assert_not_called()
+        open_event.refresh_from_db()
+        assert open_event.roster_state == Event.RosterState.SETUP
+
+    assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
+    assert open_event.team_assignments.get(team=team).prestart_score_evidence
+
+
 @pytest.mark.parametrize(
-    ("assignment_status", "expected"),
-    [("pending", Event.RosterState.FROZEN), ("in_progress", Event.RosterState.LEGACY)],
+    ("assignment_status", "earlier"),
+    [("pending", False), ("in_progress", True)],
 )
 def test_start_distinguishes_orange_setup_from_grading_work(
-    authentik, config, open_event, django_user_model, assignment_status, expected
+    authentik, config, open_event, django_user_model, assignment_status, earlier
 ):
     from orange_team.models import OrangeAssignment, OrangeCheck
 
     team = Team.objects.get(team_number=1)
-    open_event.team_assignments.create(team=team, school=School.for_name("Example School"))
     OrangeAssignment.objects.create(
         team=team,
         orange_check=OrangeCheck.objects.create(title="Example check"),
@@ -304,25 +389,40 @@ def test_start_distinguishes_orange_setup_from_grading_work(
 
     assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
     open_event.refresh_from_db()
-    assert open_event.roster_state == expected
+    assert open_event.roster_state == Event.RosterState.FROZEN
+    assert open_event.team_assignments.get(team=team).prestart_score_evidence is earlier
 
 
-@pytest.mark.parametrize("blocker", ["unassigned scores", "active correction"])
+@pytest.mark.parametrize("blocker", ["unassigned active slot", "unassigned scores", "active correction"])
 def test_refused_start_leaves_the_roster_editable(authentik, config, open_event, blocker):
-    if blocker == "unassigned scores":
-        ServiceScore.objects.create(team=Team.objects.get(team_number=1), service_points=5)
-        reason = "Reconcile those slots before starting."
-    else:
+    team = Team.objects.get(team_number=1)
+    if blocker == "active correction":
         ServiceCorrectionBatch.objects.create(event=open_event, service_name="example", ruling="example")
         reason = "Revoke the active service correction"
+    else:
+        open_event.team_assignments.get(team=team).delete()
+        if blocker == "unassigned scores":
+            Team.objects.filter(pk=team.pk).update(is_active=False)
+            ServiceScore.objects.create(team=team, service_points=5)
+            reason = "Reconcile those slots before starting."
+        else:
+            reason = "Active team slots have no school: 01. Assign a school or deactivate"
 
     result = run_competition_to_completion(True, "web:admin")
 
     assert result.outcome is RunOutcome.REFUSED
     assert reason in result.summary()
     authentik.set_application_enabled.assert_not_called()
+    authentik.team_account.assert_not_called()
+    config.refresh_from_db()
+    assert not config.applications_enabled
+    assert not AuditLog.objects.filter(action="competition_started").exists()
+    assert not QueuedTask.objects.filter(task_type=SyncQuotientMetadata.task_type).exists()
     open_event.refresh_from_db()
     assert open_event.roster_state == Event.RosterState.SETUP
+    assert not open_event.team_assignments.filter(prestart_score_evidence=True).exists()
+    if blocker == "unassigned scores":
+        assert ServiceScore.objects.filter(team=team, service_points=5).exists()
 
 
 def test_stop_disables_every_team_account(authentik, config):

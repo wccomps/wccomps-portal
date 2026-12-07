@@ -1,6 +1,6 @@
 """Where the event lifecycle stands: one reading the import, Close Out, Clear leftover data and the pages share."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import ClassVar
 
@@ -31,15 +31,6 @@ class ScorecardsEmailed:
     teams: int
     failed: int
     scorecards_hash: str
-
-    def record(self, actor: str) -> None:
-        AuditLog.objects.create(
-            action=self.ACTION,
-            admin_user=actor,
-            target_entity="event",
-            target_id=self.event or 0,
-            details=asdict(self),
-        )
 
     @classmethod
     def sends(cls, event: Event | None) -> QuerySet[AuditLog]:
