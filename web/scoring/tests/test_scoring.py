@@ -381,6 +381,7 @@ class TestLeaderboardAccess:
         content = response.content.decode()
         assert "Current School" in content
         assert "Previous School" not in content
+        assertContains(response, "<td data-school></td>", count=1, html=True)
         assert reverse("leaderboard_scorecard", args=[unassigned.team_number]) in content
 
     def test_discord_admin_schools_query_param(self, create_user_with_groups) -> None:
