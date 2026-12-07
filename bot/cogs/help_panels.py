@@ -8,7 +8,6 @@ import discord
 from discord.ext import commands
 from django.conf import settings
 
-from bot.permissions import linked_team_member
 from bot.ticket_input import file_ticket
 from bot.utils import (
     DISCORD_EMBED_DESCRIPTION_CHAR_LIMIT,
@@ -35,20 +34,11 @@ async def create_ticket(
     """Create a ticket from a Discord modal submission."""
     await interaction.response.defer(ephemeral=True)
 
-    member = await linked_team_member(interaction.user.id)
-    if not member:
-        await interaction.followup.send(
-            "You must be linked to a competition team to create tickets.\nClick the **Link Account** button first.",
-            ephemeral=True,
-        )
-        return
-
     try:
         filed = await run_blocking(
             file_ticket,
-            member.team,
+            interaction.user.id,
             category_id,
-            staff=False,
             actor=f"discord:{interaction.user.name}",
             description=description,
             hostname=hostname,

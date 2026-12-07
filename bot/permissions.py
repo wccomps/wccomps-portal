@@ -4,13 +4,18 @@ A Discord user holds the permissions of the portal account their active DiscordL
 core.auth_utils.groups_grant as on the web. Team commands need more: an enabled seat on the team (DiscordLink.seat).
 """
 
+from typing import NamedTuple
+
 import discord
 from asgiref.sync import sync_to_async
 from discord.app_commands.commands import Check
+from django.db import transaction
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
+from registration.models import Event, EventTeamAssignment
 
 from core.auth_utils import groups_grant, permission_groups_of
 from core.permission_constants import PERMISSION_MAP
-from team.models import DiscordLink, Seat, Team
+from team.models import DiscordLink, SchoolInfo, Seat, Team
 from ticketing.access import TICKET_STAFF, ticket_open_to
 from ticketing.models import Ticket
 
@@ -32,12 +37,6 @@ def _enabled_seat(link: DiscordLink | None) -> Seat | None:
 def has_permission(discord_id: int, permission: str) -> bool:
     link = _active_link(discord_id)
     return link is not None and groups_grant(permission_groups_of(link.user), permission)
-
-
-@sync_to_async
-def linked_team_member(discord_id: int) -> Seat | None:
-    """The enabled seat of the linked account; None if unlinked, on no team or disabled."""
-    return _enabled_seat(_active_link(discord_id))
 
 
 def permission_check(permission: str) -> Check:
@@ -67,24 +66,64 @@ NOT_ON_A_TEAM = (
 ACCOUNT_DISABLED = "Your team's account is disabled right now, so team commands are closed until it is enabled again."
 
 
-@sync_to_async
-def _blue_team_refusal(discord_id: int) -> str | None:
+class TeamBinding(NamedTuple):
+    link_id: int
+    event_id: int | None
+    school_id: int | None
+
+
+SUBMISSION_BINDING = "team_submission_binding"
+
+
+def _binding(link: DiscordLink) -> TeamBinding:
+    event_id = Event.objects.filter(is_active=True).values_list("pk", flat=True).first()
+    if event_id is None:
+        school_id = SchoolInfo.objects.filter(team_id=link.team_id).values_list("school_id", flat=True).first()
+    else:
+        school_id = (
+            EventTeamAssignment.objects.filter(event_id=event_id, team_id=link.team_id)
+            .values_list("school_id", flat=True)
+            .first()
+        )
+    return TeamBinding(link.pk, event_id, school_id)
+
+
+def _submission_seat(discord_id: int) -> tuple[DiscordLink, Seat] | str:
+    if not try_school_list_read_lock():
+        return SCHOOL_LIST_BUSY
     link = _active_link(discord_id)
-    match link.seat() if link else None:
-        case Seat(enabled=True):
-            return None
-        case Seat(enabled=False):
-            return ACCOUNT_DISABLED
-        case _:
-            return NOT_ON_A_TEAM
+    if link is None or (seat := link.seat()) is None:
+        return NOT_ON_A_TEAM
+    if not seat.enabled:
+        return ACCOUNT_DISABLED
+    return link, seat
+
+
+def team_submission(discord_id: int, expected: TeamBinding | None = None) -> Seat | str:
+    """Authorize in the writer's transaction. If a command checked earlier, require that same school and seat."""
+    current = _submission_seat(discord_id)
+    if isinstance(current, str):
+        return current
+    link, seat = current
+    if expected is not None and _binding(link) != expected:
+        return "Your team assignment changed while submitting. Check your team before trying again."
+    return seat
+
+
+@sync_to_async
+@transaction.atomic
+def _checked_team_binding(discord_id: int) -> TeamBinding | str:
+    current = _submission_seat(discord_id)
+    return current if isinstance(current, str) else _binding(current[0])
 
 
 async def check_blue_team(interaction: discord.Interaction) -> bool:
-    refusal = await _blue_team_refusal(interaction.user.id)
-    if refusal is None:
-        return True
-    await interaction.response.send_message(refusal, ephemeral=True)
-    return False
+    binding = await _checked_team_binding(interaction.user.id)
+    if isinstance(binding, str):
+        await interaction.response.send_message(binding, ephemeral=True)
+        return False
+    interaction.extras[SUBMISSION_BINDING] = binding
+    return True
 
 
 @sync_to_async

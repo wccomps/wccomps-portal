@@ -295,10 +295,9 @@ def _series(attempt: Attempt) -> dict[str, object]:
 
 
 @transaction.atomic
-def _freeze_roster(event: Event, running: bool, active_numbers: list[int]) -> str:
+def _freeze_roster(event: Event, running: bool) -> str:
     """Freeze the setup roster and record only the slots with evidence of earlier play."""
     from orange_team.models import OrangeAssignment, OrangeAssignmentResult
-    from registration.models import EventResult
     from registration.stage import scored_teams
     from scoring.models import IncidentReport, InjectScore, OrangeTeamScore, RedTeamScore, ServiceDetail, ServiceScore
 
@@ -308,16 +307,9 @@ def _freeze_roster(event: Event, running: bool, active_numbers: list[int]) -> st
         event.roster_state = Event.RosterState.LEGACY
     else:
         assignments = event.team_assignments
-        unassigned = set(active_numbers).difference(assignments.values_list("team__team_number", flat=True))
-        if unassigned:
-            numbers = ", ".join(f"{number:02d}" for number in sorted(unassigned))
-            return (
-                f"Active team slots have no school: {numbers}. Assign a school or deactivate those slots before Start."
-            )
 
         # Only at first Start: don't take an evidence snapshot while a score write is in flight.
         tables = (
-            EventResult,
             IncidentReport,
             InjectScore,
             OrangeAssignment,
@@ -336,19 +328,19 @@ def _freeze_roster(event: Event, running: bool, active_numbers: list[int]) -> st
         scored = scored_teams()
         team = OuterRef("pk")
         earlier = Team.objects.filter(
-            Q(pk__in=scored.values("pk"))
-            | Exists(OrangeAssignment.objects.filter(team=team).exclude(status="pending"))
-            # Unapproved tickets can gain charges even from zero: resolve, adjust, or reopen them.
-            | Exists(Ticket.objects.filter(team=team, is_approved=False))
+            Q(pk__in=scored.values("pk")) | Exists(OrangeAssignment.objects.filter(team=team).exclude(status="pending"))
         )
         if earlier.exclude(pk__in=assignments.values("team_id")).exists():
             return (
                 "Some teams with scores or pending scoring have no school in this event. "
                 "Reconcile those slots before starting."
             )
-        assignments.filter(
-            Q(team_id__in=earlier.values("pk")) | Q(team__team_number__in=event.results.values("team_number"))
-        ).update(prestart_score_evidence=True)
+        # These tickets can still become charges: unapproved tickets can be resolved or reopened,
+        # and a ticketing admin can adjust an approved resolved ticket even when it has zero points.
+        billable = Ticket.objects.filter(team=OuterRef("team_id")).filter(
+            Q(is_approved=False) | Q(status=Ticket.STATUS_RESOLVED)
+        )
+        assignments.filter(Q(team_id__in=earlier.values("pk")) | Exists(billable)).update(prestart_score_evidence=True)
         event.roster_state = Event.RosterState.FROZEN
     event.save(update_fields=["roster_state", "updated_at"])
     return ""
@@ -396,9 +388,19 @@ def _run(
             return result
         if enable:
             numbers = active_team_numbers()
+            if event is not None:
+                unassigned = set(numbers).difference(event.team_assignments.values_list("team__team_number", flat=True))
+                if unassigned:
+                    missing = ", ".join(f"{number:02d}" for number in sorted(unassigned))
+                    return CompetitionRunResult(
+                        enable=enable,
+                        error=f"Active team slots have no school: {missing}. "
+                        "Assign a school or deactivate those slots before Start.",
+                        refused=True,
+                    )
             if event is not None and event.roster_state == Event.RosterState.SETUP:
                 try:
-                    roster_problem = _freeze_roster(event, config.applications_enabled, numbers)
+                    roster_problem = _freeze_roster(event, config.applications_enabled)
                 except OperationalError as e:
                     if getattr(e.__cause__, "pgcode", None) != _LOCK_NOT_AVAILABLE:
                         raise

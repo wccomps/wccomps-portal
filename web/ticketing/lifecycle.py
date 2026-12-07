@@ -13,6 +13,8 @@ from datetime import timedelta
 from django.contrib.auth.models import User
 from django.db import transaction
 from django.utils import timezone
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
+from registration.models import Event
 
 from core.auth_utils import has_permission
 from core.models import QueuedTask
@@ -267,6 +269,8 @@ def resolve_ticket(
     """Resolve a ticket, charging the category's points or `points_override` (required for
     variable-point categories), and schedule its thread for archiving."""
     with transaction.atomic():
+        if not try_school_list_read_lock():
+            return None, SCHOOL_LIST_BUSY
         ticket = _lock(ticket_id)
         if not ticket:
             return None, "Ticket not found."
@@ -289,6 +293,14 @@ def resolve_ticket(
             return None, "This category requires an explicit point value."
         else:
             point_penalty = category.points if category else 0
+
+        if (
+            ticket.is_approved
+            and point_penalty
+            and point_penalty != ticket.points_charged
+            and (error := unassigned_charge_problem(ticket.team_id, ticket.ticket_number))
+        ):
+            return None, error
 
         ticket.status = Ticket.STATUS_RESOLVED
         ticket.resolved_at = timezone.now()
@@ -410,6 +422,18 @@ def reopen_ticket(
 areopen_ticket = _make_async(reopen_ticket)
 
 
+def unassigned_charge_problem(team_id: int, ticket_number: str) -> str | None:
+    """Call under the school-list lock before making a nonzero charge count."""
+    if (
+        Event.objects.filter(is_active=True)
+        .exclude(roster_state=Event.RosterState.SETUP)
+        .exclude(team_assignments__team_id=team_id)
+        .exists()
+    ):
+        return f"Cannot charge ticket {ticket_number}: its team slot has no school in the locked event roster."
+    return None
+
+
 def adjust_ticket_points(
     ticket_id: int,
     points_charged: int,
@@ -418,6 +442,8 @@ def adjust_ticket_points(
     user: User | None = None,
 ) -> tuple[Ticket | None, str | None]:
     with transaction.atomic():
+        if not try_school_list_read_lock():
+            return None, SCHOOL_LIST_BUSY
         ticket = _lock(ticket_id)
         if not ticket:
             return None, "Ticket not found."
@@ -431,6 +457,12 @@ def adjust_ticket_points(
         old_points = ticket.points_charged
         if old_points == points_charged:
             return None, f"Ticket {ticket.ticket_number} already has {points_charged} points charged."
+        if (
+            ticket.is_approved
+            and points_charged
+            and (error := unassigned_charge_problem(ticket.team_id, ticket.ticket_number))
+        ):
+            return None, error
         ticket.points_charged = points_charged
         ticket.save(update_fields=["points_charged", "updated_at"])
 
@@ -464,6 +496,8 @@ def change_ticket_category_atomic(
     """Move a ticket to another category atomically, recording both categories' names and points. Only its assignee
     or a ticketing admin (`user` or `discord_id`) does (ticketing.lifecycle.assignee_refusal)."""
     with transaction.atomic():
+        if not try_school_list_read_lock():
+            return None, SCHOOL_LIST_BUSY
         ticket = _lock(ticket_id)
         if not ticket:
             return None, "Ticket not found."
@@ -481,6 +515,13 @@ def change_ticket_category_atomic(
         if old_category_id == new_category_id:
             return None, f"Ticket {ticket.ticket_number} is already in that category."
         old_category = ticket.category
+        if (
+            ticket.is_approved
+            and new_category.points
+            and new_category.points != ticket.points_charged
+            and (error := unassigned_charge_problem(ticket.team_id, ticket.ticket_number))
+        ):
+            return None, error
 
         ticket.category = new_category
         ticket.points_charged = new_category.points

@@ -7,7 +7,7 @@ import discord
 import pytest
 from django.contrib.auth.models import User
 
-from bot.permissions import check_blue_team, has_permission, linked_team_member, permission_check
+from bot.permissions import check_blue_team, has_permission, permission_check
 from core.models import UserGroups
 from core.permission_constants import PERMISSION_MAP
 from team.models import DiscordLink, Team
@@ -33,6 +33,7 @@ def _interaction(discord_id: int) -> Mock:
     interaction = Mock(spec=discord.Interaction)
     interaction.user = Mock(id=discord_id)
     interaction.response = Mock(send_message=AsyncMock())
+    interaction.extras = {}
     return interaction
 
 
@@ -77,7 +78,6 @@ async def test_a_seat_on_a_team_the_groups_no_longer_name_is_no_team() -> None:
     now_on = await Team.objects.acreate(team_number=32, team_name="Team 32")
     discord_id = await _linked([now_on.authentik_group], team=linked_to)
 
-    assert await linked_team_member(discord_id) is None
     assert not await check_blue_team(_interaction(discord_id))
 
 
@@ -85,10 +85,6 @@ async def test_a_seat_the_groups_hold_is_the_members_team() -> None:
     team = await Team.objects.acreate(team_number=35, team_name="Team 35")
     discord_id = await _linked([team.authentik_group], team=team)
 
-    member = await linked_team_member(discord_id)
-
-    assert member is not None and member.team == team
-    assert member.user.username == f"perm{discord_id}"  # who /incident-report records as the submitter
     assert await check_blue_team(_interaction(discord_id))
 
 
@@ -106,7 +102,6 @@ async def test_losing_the_team_group_ends_blue_team_access() -> None:
     discord_id = await _linked(["WCComps_GoldTeam"], team=team)
     interaction = _interaction(discord_id)
 
-    assert await linked_team_member(discord_id) is None
     assert not await check_blue_team(interaction)
     assert "Blue Team membership required" in interaction.response.send_message.await_args.args[0]
 

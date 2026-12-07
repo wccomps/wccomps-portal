@@ -27,7 +27,7 @@ from django.utils import timezone
 from registration.locks import school_list_lock
 
 from core.models import QueuedTask
-from scoring.dispatch import address_listed_only_for_other_schools, scorecard_wire_address
+from scoring.dispatch import address_conflicts_with_other_schools, scorecard_wire_address
 from scoring.models import ScorecardAttempt, ScorecardDelivery, ScorecardDispatch, ScorecardPayload
 from scoring.scorecard_pdf import render_pdf
 
@@ -52,7 +52,7 @@ _TLS = _Outcome(Status.PAUSED, "The SMTP relay requires a verified TLS connectio
 _CONNECT_FAILED = _Outcome(Status.FAILED, "Could not connect to the SMTP relay before submission.")
 _NOT_ACCEPTED = _Outcome(Status.FAILED, "The SMTP relay did not accept the message.")
 _UNKNOWN = _Outcome(Status.UNKNOWN, "The SMTP relay did not confirm whether it accepted the message.")
-_INTERRUPTED = "The worker stopped before recording the submission outcome."
+_INTERRUPTED = "The submission outcome was not recorded."
 _TASK_FAILED = "The delivery job ended before submitting this message."
 
 
@@ -142,10 +142,10 @@ def _begin_body(job: _Job, attempt: ScorecardAttempt) -> ScorecardAttempt.Status
     if dispatch is None or not _still_current(dispatch, job):
         return None
     current = _attempts(job.card_id, job.task_id).filter(pk=attempt.pk, status=Status.QUEUED)
-    if address_listed_only_for_other_schools(attempt.address, job.school_id):
+    if address_conflicts_with_other_schools(attempt.address, job.school_id):
         failed = current.update(
             status=Status.FAILED,
-            detail="The destination is now listed only for other schools. The message was not submitted.",
+            detail="The destination now conflicts with another school's contact. The message was not submitted.",
             finished_at=timezone.now(),
         )
         return Status.FAILED if failed else None

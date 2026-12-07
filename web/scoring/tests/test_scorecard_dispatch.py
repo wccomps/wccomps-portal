@@ -47,7 +47,9 @@ PRIMARY = "coach@example.edu"
 SECONDARY = "alternate@example.edu"
 CORRECTED = "correction@example.edu"
 UNICODE_ADDRESS = "Coach@bücher.example"
-ASCII_ADDRESS = "coach@xn--bcher-kva.example"
+ASCII_ADDRESS = "Coach@XN--BCHER-KVA.EXAMPLE"
+LOCAL_CASE_VARIANT = "coach@xn--bcher-kva.example"
+DOMAIN_CASE_VARIANT = "coach@EXAMPLE.EDU"
 
 
 @pytest.fixture
@@ -127,21 +129,42 @@ def test_unknown_must_be_reconciled_even_after_same_address_is_edited(event: Eve
     row = _row()
     with pytest.raises(DispatchConflictError, match="Reconcile"):
         _act(event, row, _recipient(row), "resend", confirm=True)
-    _act(event, row, _recipient(row), "edit", address=PRIMARY.upper())
+    _act(event, row, _recipient(row), "edit", address=DOMAIN_CASE_VARIANT)
     edited = _row()
     with pytest.raises(DispatchConflictError, match="Reconcile"):
-        _act(event, edited, _recipient(edited, PRIMARY.upper()), "resend", confirm=True)
+        _act(event, edited, _recipient(edited, DOMAIN_CASE_VARIANT), "resend", confirm=True)
     _act(event, edited, _recipient(edited, enabled=False), "reconcile_failed", confirm=True)
     with pytest.raises(DispatchConflictError, match="changed"):
-        _act(event, edited, _recipient(edited, PRIMARY.upper()), "resend", confirm=True)
+        _act(event, edited, _recipient(edited, DOMAIN_CASE_VARIANT), "resend", confirm=True)
 
     reconciled = _row()
-    _act(event, reconciled, _recipient(reconciled, PRIMARY.upper()), "resend", confirm=True)
+    _act(event, reconciled, _recipient(reconciled, DOMAIN_CASE_VARIANT), "resend", confirm=True)
     retry = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
     ambiguous.refresh_from_db()
     assert (ambiguous.status, ambiguous.reconciliation, ambiguous.address) == ("unknown", "failed", PRIMARY)
-    assert retry.address == PRIMARY.upper()
+    assert retry.address == DOMAIN_CASE_VARIANT
     assert retry.payload_id == ambiguous.payload_id
+
+
+def test_case_distinct_local_parts_have_independent_attempts_and_coverage(event: Event) -> None:
+    SchoolInfo.objects.update(contact_email=UNICODE_ADDRESS, secondary_email=LOCAL_CASE_VARIANT)
+    row = _row()
+    _act(event, row, _recipient(row, UNICODE_ADDRESS), "send")
+    accepted = _settle(ScorecardAttempt.Status.ACCEPTED)
+
+    row = _row()
+    other = _recipient(row, LOCAL_CASE_VARIANT)
+    assert other.latest is None
+    coverage = dispatch_coverage(event)
+    assert coverage is not None and coverage.outstanding == 1 and not coverage.complete
+    _act(event, row, other, "send")
+    failed = _settle(ScorecardAttempt.Status.FAILED)
+    assert (failed.address, failed.payload_id) == (LOCAL_CASE_VARIANT, accepted.payload_id)
+    assert failed.recipient_id != accepted.recipient_id
+
+    event.close()
+    coverage = dispatch_coverage(event)
+    assert coverage is not None and coverage.outstanding == 1 and not coverage.complete
 
 
 def test_corrected_address_sends_the_original_card_without_editing_school_contacts(event: Event) -> None:
@@ -281,13 +304,33 @@ def test_two_idna_spellings_share_one_default_even_when_listed_for_both_schools(
     SchoolInfo.objects.update(contact_email=UNICODE_ADDRESS, secondary_email=ASCII_ADDRESS)
     other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
     set_team_school(other, "Other Example School", contact_email=ASCII_ADDRESS)
+    ServiceScore.objects.create(team=other, service_points=Decimal(275))
     event = _freeze(setup_event)
 
     preview = dispatch_overview()
     (recipient,) = preview.rows[0].recipients
     assert not recipient.address_conflict
-    assert _bulk(event, preview.roster_token) == 1
-    assert ScorecardAttempt.objects.get().address == UNICODE_ADDRESS
+    assert _bulk(event, preview.roster_token) == 2
+    with pytest.raises(DispatchConflictError, match="changed"):
+        _bulk(event, preview.roster_token)
+    assert set(ScorecardAttempt.objects.values_list("address", flat=True)) == {UNICODE_ADDRESS, ASCII_ADDRESS}
+
+
+def test_case_distinct_contacts_of_different_schools_both_block_delivery(setup_event: Event) -> None:
+    SchoolInfo.objects.update(contact_email=UNICODE_ADDRESS)
+    other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
+    set_team_school(other, "Other Example School", contact_email=LOCAL_CASE_VARIANT)
+    ServiceScore.objects.create(team=other, service_points=Decimal(275))
+    event = _freeze(setup_event)
+
+    preview = dispatch_overview()
+    for row in preview.rows:
+        (recipient,) = row.recipients
+        assert recipient.address_conflict and not recipient.can_send
+        with pytest.raises(DispatchConflictError, match="conflicts with another school's contact"):
+            _act(event, row, recipient, "send")
+    assert _bulk(event, preview.roster_token) == 0
+    assert not ScorecardAttempt.objects.exists()
 
 
 def test_idna_registered_and_unlisted_overrides(setup_event: Event) -> None:
@@ -295,7 +338,7 @@ def test_idna_registered_and_unlisted_overrides(setup_event: Event) -> None:
     set_team_school(other, "Other Example School", contact_email=ASCII_ADDRESS)
     event = _freeze(setup_event)
     row = _row()
-    with pytest.raises(DispatchConflictError, match="listed only for other schools"):
+    with pytest.raises(DispatchConflictError, match="conflicts with another school's contact"):
         _act(event, row, _recipient(row), "edit", address=UNICODE_ADDRESS)
     assert not ScorecardDelivery.objects.exists()
 
@@ -326,7 +369,7 @@ def test_bulk_skips_transferred_address_without_blocking_other_recipients(setup_
     _act(event, row, _recipient(row), "edit", address=UNICODE_ADDRESS)
     stale = dispatch_overview()
     SchoolInfo.objects.filter(team_id=row.team_id).update(contact_email=CORRECTED)
-    set_team_school(claimant, "Other Example School", contact_email=ASCII_ADDRESS)
+    set_team_school(claimant, "Other Example School", contact_email=LOCAL_CASE_VARIANT)
 
     with pytest.raises(DispatchConflictError, match="changed"):
         _bulk(event, stale.roster_token)
@@ -335,7 +378,7 @@ def test_bulk_skips_transferred_address_without_blocking_other_recipients(setup_
     blocked = _recipient(row, UNICODE_ADDRESS)
     assert blocked.address_conflict and not blocked.can_send
     assert row.bulk_address_keys == {CORRECTED, SECONDARY}
-    with pytest.raises(DispatchConflictError, match="listed only for other schools"):
+    with pytest.raises(DispatchConflictError, match="conflicts with another school's contact"):
         _act(event, row, blocked, "send")
     assert _bulk(event, preview.roster_token) == 2
     assert set(ScorecardAttempt.objects.values_list("address", flat=True)) == {CORRECTED, SECONDARY, unrelated_address}
@@ -647,7 +690,7 @@ def test_resume_checks_destination_of_old_unicode_attempt(event: Event) -> None:
     overview = dispatch_overview(event.pk)
     assert not overview.can_resume
     assert _recipient(overview.rows[0], UNICODE_ADDRESS).resume_conflict
-    with pytest.raises(DispatchConflictError, match="listed only for other schools"):
+    with pytest.raises(DispatchConflictError, match="conflicts with another school's contact"):
         resume_dispatch(event_id=event.pk, revision=paused.revision)
     attempt.refresh_from_db()
     assert attempt.status == ScorecardAttempt.Status.PAUSED
@@ -667,7 +710,7 @@ def test_closed_event_can_cancel_one_paused_address_and_resume_the_other(
         SchoolInfo.objects.update(contact_email=CORRECTED)
         other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
         set_team_school(other, "Other Example School", contact_email=PRIMARY.upper())
-        with pytest.raises(DispatchConflictError, match="listed only for other schools"):
+        with pytest.raises(DispatchConflictError, match="conflicts with another school's contact"):
             resume_dispatch(event_id=event.pk, revision=dispatch.revision)
         assert ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.PAUSED).count() == 2
 

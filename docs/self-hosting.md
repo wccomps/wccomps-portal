@@ -453,8 +453,9 @@ Scorecards require SMTP; non-loopback relays require certificate-verified TLS. T
 
 Before Start, assign each active team number to a school or deactivate the unused number. Start locks the event's
 assignments; Stop does not unlock them. If a slot already had scores, grading in progress, or a ticket that could
-still incur a charge, only a saved school scorecard can be sent for that slot. For events already open at upgrade,
-the same restriction applies to every slot. Start does not reconstruct who earned earlier scores.
+still incur a charge, Gold can queue mail for it only if the matching school scorecard was already saved while
+the event is open. Otherwise no new mail can be queued for that slot. For events already open at upgrade, this
+restriction applies to every slot. Close Out does not reopen mail delivery.
 
 Gold can leave the scorecard delivery page and return to see each address's status. Correcting an address there
 does not change school registration or packet contacts. **Accepted** means the relay acknowledged the message,

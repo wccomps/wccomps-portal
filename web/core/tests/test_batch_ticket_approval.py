@@ -4,8 +4,13 @@ from typing import Any
 
 import pytest
 from django.contrib.auth.models import User
+from django.contrib.messages import get_messages
 from django.test import Client
+from django.urls import reverse
 from django.utils import timezone
+from registration.models import Event
+from registration.services import set_team_school
+from registration.stage import scored_teams
 
 from core.models import UserGroups
 from team.models import Team
@@ -98,6 +103,73 @@ def setup_resolved_tickets(setup_teams: tuple[Team, Team]) -> tuple[Team, Team, 
     )
 
     return team1, team2, [ticket1, ticket2, ticket3, ticket4, ticket5]
+
+
+def test_withdrawn_ticket_charges_are_refused_without_blocking_assigned_approval(
+    current_event, setup_resolved_tickets, ticketing_admin_user
+):
+    assigned, withdrawn, tickets = setup_resolved_tickets
+    set_team_school(assigned, "Competing School", contact_email="coach@example.test")
+    Team.objects.filter(pk=withdrawn.pk).update(is_active=False)
+    Event.objects.filter(pk=current_event.pk).update(roster_state=Event.RosterState.FROZEN)
+    eligible, pending, approved_zero = tickets[0], tickets[2], tickets[3]
+    client = Client()
+    client.force_login(ticketing_admin_user)
+
+    response = client.post(reverse("ops_batch_verify_tickets"), {"ticket_ids": [pending.pk, eligible.pk]})
+
+    assert response.url == reverse("ops_review_tickets")
+    messages = [str(message) for message in get_messages(response.wsgi_request)]
+    assert any(pending.ticket_number in message and "no school" in message for message in messages)
+    assert "Successfully approved 1 ticket(s)" in messages
+    pending.refresh_from_db()
+    eligible.refresh_from_db()
+    assert not pending.is_approved and pending.points_charged == 100
+    assert eligible.is_approved
+    assert not TicketHistory.objects.filter(ticket=pending, action="points_verified").exists()
+
+    response = client.post(reverse("ticket_adjust_points", args=[approved_zero.ticket_number]), {"points_charged": "5"})
+
+    assert response.url == reverse("ticket_detail", args=[approved_zero.ticket_number])
+    assert any("no school" in str(message) for message in get_messages(response.wsgi_request))
+    approved_zero.refresh_from_db()
+    assert approved_zero.is_approved and approved_zero.points_charged == 0
+    assert not TicketHistory.objects.filter(ticket=approved_zero, action="points_adjusted").exists()
+    assert list(scored_teams()) == [assigned]
+
+
+def test_django_admin_cannot_add_an_unassigned_charge_but_can_edit_ticket_text(
+    current_event, setup_resolved_tickets, admin_user
+):
+    _, withdrawn, tickets = setup_resolved_tickets
+    ticket = tickets[3]
+    Team.objects.filter(pk=withdrawn.pk).update(is_active=False)
+    Event.objects.filter(pk=current_event.pk).update(roster_state=Event.RosterState.FROZEN)
+    client = Client()
+    client.force_login(admin_user)
+    url = reverse("admin:ticketing_ticket_change", args=[ticket.pk])
+    page = client.get(url)
+    data = {
+        "team": withdrawn.pk,
+        "status": ticket.status,
+        "title": "Updated wording",
+        "points_charged": 5,
+        "_save": "1",
+    }
+    for inline in page.context["inline_admin_formsets"]:
+        formset = inline.formset
+        data[f"{formset.prefix}-TOTAL_FORMS"] = formset.total_form_count()
+        data[f"{formset.prefix}-INITIAL_FORMS"] = formset.initial_form_count()
+
+    response = client.post(url, data)
+    assert "no school in the locked event roster" in response.context["adminform"].form.non_field_errors()[0]
+    ticket.refresh_from_db()
+    assert ticket.points_charged == 0 and ticket.title != "Updated wording"
+
+    response = client.post(url, {**data, "points_charged": 0})
+    assert response.status_code == 302
+    ticket.refresh_from_db()
+    assert ticket.is_approved and ticket.points_charged == 0 and ticket.title == "Updated wording"
 
 
 @pytest.fixture

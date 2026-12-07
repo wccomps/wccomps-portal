@@ -8,6 +8,7 @@ from core.utils import advisory_lock
 
 # Arbitrary, but fixed (and not prepare_database's): every holder asks for the same lock.
 SCHOOL_LIST_LOCK_ID = 7_261_640_002
+SCHOOL_LIST_BUSY = "The school list is being updated. Try again shortly."
 
 
 def school_list_lock() -> None:

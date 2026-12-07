@@ -284,11 +284,11 @@ def test_settled_pause_requires_conflicting_address_cancellation_and_never_reque
     SchoolInfo.objects.filter(pk=second.pk).update(contact_email=info.contact_email)
     client.post(resume_url, resume_data)
     assert not ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).exists()
-    assert b"Cancel attempts marked as listed only for other schools" in client.get(status_url).content
+    assert b"Cancel paused attempts with a school contact conflict" in client.get(status_url).content
 
     attempt = ScorecardAttempt.objects.get(address=info.contact_email)
     page = client.get(_team_url(event, info))
-    assert b"Listed only for other schools" in page.content
+    assert b"Address conflicts with another school contact" in page.content
     assert b"Cancel Paused Delivery to coach@example.edu" in page.content
     cancel_data = {
         "token": page.context["row"].token,
@@ -345,7 +345,7 @@ def test_resend_refuses_transferred_address_but_keeps_the_right_addresses_card(c
     SchoolInfo.objects.filter(pk=second.pk).update(contact_email=first.contact_email)
 
     page = client.get(url)
-    assert b"Listed only for other schools. Excluded from new delivery." in page.content
+    assert b"Address conflicts with another school contact. Excluded from new delivery." in page.content
     assert b"Resend Captured Scorecard to coach@example.edu" not in page.content
     assert b"Resend Captured Scorecard to alternate@example.edu" in page.content
     data = {"token": page.context["row"].token, "action": "resend"}

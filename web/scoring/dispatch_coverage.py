@@ -41,7 +41,7 @@ def dispatch_coverage(event: Event, *, ranked: Set[tuple[int | None, int]] | Non
     attempts = attempts.filter(recipient__delivery_id__in=deliveries)
     latest: dict[tuple[int, str], tuple[str, str]] = {}
     accepted: dict[tuple[int, str], str] = {}
-    # Recompute address keys so older Unicode and ASCII spellings still share their delivery history.
+    # Attempts keep the reviewed spelling; match them to recipients by the exact SMTP destination.
     for delivery, address, status, resolution, fingerprint in (
         attempts.order_by("-pk")
         .values_list("recipient__delivery_id", "address", "status", "reconciliation", "payload__fingerprint")

@@ -52,13 +52,13 @@ def default_team_name(team_number: int) -> str:
 
 
 class UnassignedActivationError(ValueError):
-    """A frozen event has no school for a slot being activated."""
+    """The open event's locked roster has no school for a slot being activated."""
 
 
 def frozen_activation_problem(team_numbers: Iterable[int]) -> str:
     from registration.models import Event
 
-    event = Event.objects.filter(is_active=True, roster_state=Event.RosterState.FROZEN).first()
+    event = Event.objects.filter(is_active=True).exclude(roster_state=Event.RosterState.SETUP).first()
     if event is None:
         return ""
     requested = set(team_numbers)
@@ -67,7 +67,7 @@ def frozen_activation_problem(team_numbers: Iterable[int]) -> str:
     )
     if missing := requested.difference(assigned):
         numbers = ", ".join(f"{number:02d}" for number in sorted(missing))
-        return f"Cannot activate team slots {numbers}: no school was assigned to them at Start."
+        return f"Cannot activate team slots {numbers}: no school is assigned in the open event."
     return ""
 
 

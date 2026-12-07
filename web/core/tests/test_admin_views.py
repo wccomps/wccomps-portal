@@ -147,8 +147,9 @@ class TestAdminTeamDetailView:
         assert b"not found" in response.content.lower()
 
 
+@pytest.mark.parametrize("state", [Event.RosterState.FROZEN, Event.RosterState.LEGACY])
 @pytest.mark.parametrize("route", ["single", "bulk", "django"])
-def test_frozen_roster_blocks_activation_only_for_unassigned_slots(client, admin_user, route):
+def test_locked_roster_blocks_activation_only_for_unassigned_slots(client, admin_user, route, state):
     client.force_login(admin_user)
     assigned = Team.objects.create(team_number=1, team_name="Assigned slot", is_active=False)
     unassigned = Team.objects.create(team_number=2, team_name="Unassigned slot", is_active=False)
@@ -159,7 +160,7 @@ def test_frozen_roster_blocks_activation_only_for_unassigned_slots(client, admin
         event_type="invitational",
         date=timezone.localdate(),
         is_active=True,
-        roster_state=Event.RosterState.FROZEN,
+        roster_state=state,
     )
     event.team_assignments.create(team=assigned, school=School.for_name("Example School"))
 
@@ -175,7 +176,7 @@ def test_frozen_roster_blocks_activation_only_for_unassigned_slots(client, admin
         )
 
     response = activate(unassigned, mixed=True)
-    refusal = "Cannot activate team slots 02: no school was assigned to them at Start."
+    refusal = "Cannot activate team slots 02: no school is assigned in the open event."
     if route == "django":
         assert response.status_code == 200
         assert response.context["adminform"].form.errors["is_active"] == [refusal]
@@ -187,13 +188,6 @@ def test_frozen_roster_blocks_activation_only_for_unassigned_slots(client, admin
     assert activate(assigned).status_code == (302 if route == "django" else 200)
     assigned.refresh_from_db()
     assert assigned.is_active
-
-    # Legacy events must retain their old team-management behavior.
-    event.roster_state = Event.RosterState.LEGACY
-    event.save(update_fields=["roster_state"])
-    assert activate(unassigned).status_code == (302 if route == "django" else 200)
-    unassigned.refresh_from_db()
-    assert unassigned.is_active
 
 
 class TestAdminBroadcastView:

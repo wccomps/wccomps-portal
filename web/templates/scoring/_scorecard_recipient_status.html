@@ -13,7 +13,7 @@
 {% endif %}
 {% if not recipient.enabled %}· Inactive address{% endif %}
 {% if recipient.resume_conflict %}
-    · Listed only for other schools. Cancel this attempt before resuming.
+    · Address conflicts with another school contact. Cancel this attempt before resuming.
 {% elif recipient.address_conflict %}
-    · Listed only for other schools. Excluded from new delivery.
+    · Address conflicts with another school contact. Excluded from new delivery.
 {% endif %}

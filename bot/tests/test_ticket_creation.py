@@ -2,8 +2,10 @@
 
 import pytest
 from asgiref.sync import sync_to_async
+from django.contrib.auth.models import User
 
-from team.models import Team
+from core.models import UserGroups
+from team.models import DiscordLink, Team
 from ticketing.models import TicketCategory, TicketHistory
 from ticketing.utils import create_ticket_atomic
 
@@ -229,7 +231,11 @@ def test_file_ticket_answers_the_rate_limit_and_staff_file_past_it(staff: bool, 
     for n in range(TEAM_TICKET_LIMIT):
         create_ticket_atomic(team=team, category=category, title=f"t{n}")
 
-    result = file_ticket(team, "95", staff=staff, actor="discord:someone", description="help")
+    if not staff:
+        user = User.objects.create_user("member44")
+        UserGroups.objects.create(user=user, authentik_id="member44-uid", groups=[team.authentik_group])
+        DiscordLink.objects.create(discord_id=44, discord_username="member44", user=user, team=team)
+    result = file_ticket(team if staff else 44, "95", actor="discord:someone", description="help")
 
     assert isinstance(result, str) is not filed
     if not filed:

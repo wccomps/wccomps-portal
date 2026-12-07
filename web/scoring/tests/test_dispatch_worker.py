@@ -24,7 +24,7 @@ from core.models import QueuedTask
 from core.queued_tasks import SendScorecardTeam
 from core.worker_tasks import WorkerQueueProcessor
 from scoring import dispatch_worker
-from scoring.dispatch import delivery_action, dispatch_overview, resume_dispatch
+from scoring.dispatch import delivery_action, dispatch_overview, resume_dispatch, scorecard_wire_address
 from scoring.models import ScorecardAttempt, ScorecardDelivery, ScorecardDispatch, ScorecardPayload, ScorecardRecipient
 from team.models import Team
 
@@ -180,7 +180,9 @@ def _queue(dispatch, team_number, *names):
     card.save(update_fields=["payload"])
     for name in names:
         address = name if "@" in name else f"{name}@example.test"
-        contact = ScorecardRecipient.objects.create(delivery=card, address=address, address_key=address)
+        contact = ScorecardRecipient.objects.create(
+            delivery=card, address=address, address_key=scorecard_wire_address(address)
+        )
         ScorecardAttempt.objects.create(
             recipient=contact, payload=payload, task=task, address=address, requested_by="fixture"
         )
@@ -477,9 +479,10 @@ async def test_paused_then_resumed_while_stale_job_waits_to_send_body(dispatch, 
     assert sorted(address for address, _ in relay.received) == ["first@example.test", "second@example.test"]
 
 
-async def test_recipient_reassigned_after_envelope_is_not_sent(dispatch, relay):
+@pytest.mark.parametrize("case_alias", [False, True], ids=["exact-transfer", "ambiguous-alias"])
+async def test_recipient_conflict_after_envelope_withholds_body(dispatch, relay, case_alias):
     transferred = "transferred@例え.test"
-    unlisted = "Override@例え.test"
+    unlisted = "Override@例え.TEST"
     await _queue(dispatch, 1, transferred, unlisted)
     old_team = await Team.objects.aget(team_number=1)
     new_team = await Team.objects.acreate(team_number=2, team_name="Example slot 2")
@@ -493,15 +496,18 @@ async def test_recipient_reassigned_after_envelope_is_not_sent(dispatch, relay):
         group.create_task(WorkerQueueProcessor().process_pending())
         try:
             await asyncio.wait_for(relay.data_arrived.wait(), 5)
-            await set_school(old_team, "Example school 1", contact_email="replacement@example.test")
-            await set_school(new_team, "Example school 2", contact_email="transferred@xn--r8jz45g.test")
+            if case_alias:
+                await set_school(new_team, "Example school 2", contact_email="Transferred@XN--R8JZ45G.test")
+            else:
+                await set_school(old_team, "Example school 1", contact_email="replacement@example.test")
+                await set_school(new_team, "Example school 2", contact_email="transferred@xn--r8jz45g.test")
         finally:
             relay.release_354.set()
 
     rejected = await ScorecardAttempt.objects.aget(address=transferred)
     assert rejected.status == Status.FAILED
     assert rejected.started_at is None
-    assert "listed only for other schools" in rejected.detail
+    assert "conflicts with another school's contact" in rejected.detail
     ((address, body),) = relay.received
     assert address == "Override@xn--r8jz45g.test"
     assert message_from_bytes(body, policy=policy.default)["To"] == address
