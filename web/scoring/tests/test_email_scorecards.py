@@ -261,6 +261,29 @@ def test_rollout_switch_blocks_reviewed_posts_and_displays_settled_pause(client,
     assert ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.PAUSED).count() == 3
 
 
+def test_paused_dispatch_keeps_polling_only_the_team_with_a_submission_in_progress(client, roster):
+    event, (first, second, _) = roster
+    _bulk_post(client, event)
+    ScorecardDispatch.objects.filter(event=event).update(paused_at=timezone.now())
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
+    ScorecardAttempt.objects.filter(address=first.contact_email).update(status=ScorecardAttempt.Status.SENDING)
+
+    overview_url = reverse("scoring:scorecard_delivery_status", args=[event.pk])
+    overview = client.get(overview_url)
+    assert f'hx-get="{overview_url}"'.encode() in overview.content
+    assert b"Wait for in-progress submissions to settle before resuming." in overview.content
+    assert b"Scorecard delivery in progress." not in overview.content
+
+    first_url = _team_url(event, first, "scorecard_team_delivery_status")
+    first_status = client.get(first_url)
+    assert f'hx-get="{first_url}"'.encode() in first_status.content
+    assert b"Delivery in progress." in first_status.content
+    assert b"Mail is paused." in first_status.content
+    second_status = client.get(_team_url(event, second, "scorecard_team_delivery_status"))
+    assert b"hx-trigger" not in second_status.content
+    assert b"Delivery in progress." not in second_status.content
+
+
 def test_settled_pause_requires_conflicting_address_cancellation_and_never_requeues_unknown(client, roster):
     event, (info, second, _) = roster
     _bulk_post(client, event)

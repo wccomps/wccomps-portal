@@ -1,12 +1,11 @@
 {% load cotton %}
+{% url 'scoring:scorecard_delivery_action' row.team_number as address_action_url %}
 <div id="scorecard-delivery-status"
      {% if row.processing %}hx-get="{% url 'scoring:scorecard_team_delivery_status' overview.event.pk row.team_number row.school_id %}" hx-trigger="load delay:2s" hx-swap="outerHTML"{% endif %}>
     {% if row.processing %}
         <p role="status">Delivery in progress. You can leave this page and return to check the results.</p>
     {% endif %}
-    {% if not overview.delivery_enabled %}
-        <c-alert variant="warning">Scorecard delivery is disabled for rollout. You cannot queue new mail or resume paused mail.</c-alert>
-    {% endif %}
+    {% include "scoring/_scorecard_event_notices.html" %}
     {% if overview.dispatch.paused_at %}
         <c-alert variant="warning">
             Mail is paused. Check the affected addresses for details and fix the mail configuration before resuming.
@@ -14,36 +13,36 @@
             <a href="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">Scorecard Delivery</a> to resume.
         </c-alert>
     {% endif %}
-    {% if not overview.live %}
-        <p>No new deliveries can be queued for this closed event. Deliveries already queued can still be sent.</p>
-    {% elif not row.available %}
-        <p>This school is unavailable for new delivery. Review any existing attempts below.</p>
-    {% elif row.source_error %}
-        <p>{{ row.source_error }}</p>
-    {% elif not row.ranked %}
-        <p>New deliveries can be queued only for ranked teams. This team is not ranked.</p>
-    {% else %}
-        {% if row.current_saved %}
-            <p>Current scorecards use this school's saved event result, not the live leaderboard.</p>
+    {% if overview.live %}
+        {% if not row.available %}
+            <p>This school is unavailable for new delivery. Review any existing attempts below.</p>
+        {% elif row.source_error %}
+            <p>{{ row.source_error }}</p>
+        {% elif not row.ranked %}
+            <p>New deliveries can be queued only for ranked teams. This team is not ranked.</p>
         {% else %}
-            <p><a href="{% url 'leaderboard_scorecard' row.team_number %}">View Current Team {{ row.team_number }} Scorecard</a></p>
-        {% endif %}
-        {% if overview.delivery_enabled %}
-            <c-form id="scorecard-dispatch-form" action="{% url 'scoring:queue_team_scorecard_delivery' row.team_number %}">
-                {% csrf_token %}
-                <c-form_field label="Advisory message"
-                              id="id_custom_message"
-                              help_text="Optional message when capturing a scorecard. Resending a captured card keeps its saved advisory.">
-                    <textarea name="custom_message" id="id_custom_message" rows="4" hx-preserve></textarea>
-                </c-form_field>
-            </c-form>
-            {% if row.has_capture %}
-                <p>
-                    Resend Captured Scorecard keeps the card from the last attempt to that address (or uses the latest captured card if there was no attempt).
-                    Choose Send Current Scorecard to capture the current card with the advisory you enter here.
-                </p>
-            {% elif overview.legacy %}
-                <p>Earlier untracked mail has no saved scorecard to resend. Sending the current scorecard may duplicate earlier mail.</p>
+            {% if row.current_saved %}
+                <p>Current scorecards use this school's saved event result, not the live leaderboard.</p>
+            {% else %}
+                <p><a href="{% url 'leaderboard_scorecard' row.team_number %}">View Current Team {{ row.team_number }} Scorecard</a></p>
+            {% endif %}
+            {% if overview.delivery_enabled %}
+                <c-form id="scorecard-dispatch-form" action="{% url 'scoring:queue_team_scorecard_delivery' row.team_number %}">
+                    {% csrf_token %}
+                    <c-form_field label="Advisory message"
+                                  id="id_custom_message"
+                                  help_text="Optional message when capturing a scorecard. Resending a captured card keeps its saved advisory.">
+                        <textarea name="custom_message" id="id_custom_message" rows="4" hx-preserve></textarea>
+                    </c-form_field>
+                </c-form>
+                {% if row.has_capture %}
+                    <p>
+                        Resend Captured Scorecard keeps the card from the last attempt to that address (or uses the latest captured card if there was no attempt).
+                        Choose Send Current Scorecard to capture the current card with the advisory you enter here.
+                    </p>
+                {% elif overview.legacy %}
+                    <p>Earlier untracked mail has no saved scorecard to resend. Sending the current scorecard may duplicate earlier mail.</p>
+                {% endif %}
             {% endif %}
         {% endif %}
     {% endif %}
@@ -105,8 +104,7 @@
             {% for recipient in row.recipients %}
                 {% if recipient.enabled %}
                     <div class="d-flex gap-10 items-center mb-10">
-                        <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}">
-                            {% csrf_token %}
+                        <c-form action="{{ address_action_url }}">
                             {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
                             <c-form_field label="Delivery address {{ forloop.counter }}" id="address-{{ forloop.counter }}">
                                 <input type="email"
@@ -118,9 +116,8 @@
                             </c-form_field>
                             <c-button type="submit" name="action" value="edit">Save Address</c-button>
                         </c-form>
-                        <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}"
+                        <c-form action="{{ address_action_url }}"
                                 data-confirm="Remove {{ recipient.address }} from future scorecard mail? Its history will be kept.">
-                            {% csrf_token %}
                             {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
                             <c-button type="submit" name="action" value="remove">Remove {{ recipient.address }}</c-button>
                         </c-form>
@@ -130,8 +127,7 @@
         {% else %}
             <p>Wait for pending deliveries to finish, or cancel paused deliveries before saving address changes.</p>
         {% endif %}
-        <c-form action="{% url 'scoring:scorecard_delivery_action' row.team_number %}">
-            {% csrf_token %}
+        <c-form action="{{ address_action_url }}">
             {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
             <c-form_field label="New delivery address" id="new-address">
                 <input type="email" id="new-address" name="address" maxlength="254" required hx-preserve>

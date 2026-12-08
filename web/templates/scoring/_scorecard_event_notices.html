@@ -1,0 +1,7 @@
+{% load cotton %}
+{% if not overview.live %}
+    <p>No new deliveries can be queued for this closed event. Deliveries already queued can still be sent.</p>
+{% endif %}
+{% if not overview.delivery_enabled %}
+    <c-alert variant="warning">Scorecard delivery is disabled for rollout. You cannot queue new mail or resume paused mail.</c-alert>
+{% endif %}

@@ -1,3 +1,4 @@
+{% csrf_token %}
 <input type="hidden" name="confirm" value="1">
 <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
 <input type="hidden" name="school_id" value="{{ row.school_id }}">
@@ -6,4 +7,7 @@
     <input type="hidden" name="recipient_id" value="{{ recipient.id }}">
 {% elif recipient %}
     <input type="hidden" name="source_address" value="{{ recipient.address }}">
+{% endif %}
+{% if reviewed_attempt %}
+    <input type="hidden" name="attempt_id" value="{{ reviewed_attempt.pk }}">
 {% endif %}

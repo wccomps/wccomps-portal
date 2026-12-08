@@ -65,6 +65,10 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     draft = page.get_by_label("New delivery address")
     draft.fill("draft@example.edu")
     status = page.locator("#scorecard-delivery-status")
+    progress = status.get_by_text(
+        "Delivery in progress. You can leave this page and return to check the results.", exact=True
+    )
+    expect(progress).to_be_visible()
     expect(status).to_have_attribute("hx-trigger", "load delay:2s")
     original = ScorecardAttempt.objects.get(address=info.contact_email)
     assert "Review the scoring notes." in original.payload.text_body
@@ -72,6 +76,7 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
     target = page.get_by_role("row").filter(has_text=info.contact_email)
     expect(target.get_by_role("cell").nth(1)).to_contain_text("Accepted by mail relay")
+    expect(progress).to_have_count(0)
     expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
     expect(draft).to_have_value("draft@example.edu")
     expect(page.get_by_role("button", name="Add Address")).to_be_enabled()
@@ -137,6 +142,7 @@ def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(deli
     expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
     page.get_by_role("link", name="View Delivery History for Team 01").click()
     expect(page.get_by_role("button", name="Add Address")).to_have_count(0)
+    expect(page.get_by_text("No new deliveries can be queued for this closed event.", exact=False)).to_be_visible()
     expect(page.get_by_role("button", name=f"Send Current Scorecard to {info.contact_email}")).to_have_count(0)
     page.get_by_role("button", name=f"Cancel Paused Delivery to {info.contact_email}").click()
     expect(page.get_by_text("Paused delivery canceled.", exact=False)).to_be_visible()

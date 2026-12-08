@@ -1,12 +1,7 @@
 {% load cotton %}
 <div id="scorecard-delivery-status"
      {% if overview.processing %}hx-get="{% url 'scoring:scorecard_delivery_status' overview.event.pk %}" hx-trigger="load delay:2s" hx-swap="outerHTML"{% endif %}>
-    {% if not overview.live %}
-        <p>No new deliveries can be queued for this closed event. Deliveries already queued can still be sent.</p>
-    {% endif %}
-    {% if not overview.delivery_enabled %}
-        <c-alert variant="warning">Scorecard delivery is disabled for rollout. You cannot queue new mail or resume paused mail.</c-alert>
-    {% endif %}
+    {% include "scoring/_scorecard_event_notices.html" %}
     {% if overview.dispatch.paused_at %}
         <c-alert variant="warning">
             Scorecard delivery is paused. Check the affected addresses for details and fix the mail configuration before resuming.
