@@ -337,19 +337,19 @@ def filter_sort_paginate[M: Model](
     return FilterSortPage(page_obj=page_obj, current_sort=sort_by)
 
 
-def bulk_approve(  # type: ignore[explicit-any]
+def bulk_approve[M: Model](
     request: HttpRequest,
     *,
     field_name: str,
-    queryset: QuerySet,  # type: ignore[type-arg]
+    queryset: QuerySet[M],
     redirect_url: str,
     item_label: str,
-    on_item: Callable[..., None],
+    on_item: Callable[[M], str | None],
 ) -> HttpResponse:
     """Extract IDs from POST, apply per-item approval, redirect with message.
 
     The caller provides a pre-filtered *queryset* and an *on_item* callback
-    that mutates and saves each instance.
+    that mutates and saves each instance or returns a refusal to show without counting it as approved.
     """
     raw_ids = request.POST.getlist(field_name)
 
@@ -366,13 +366,17 @@ def bulk_approve(  # type: ignore[explicit-any]
     with transaction.atomic():
         items = queryset.select_for_update(of=("self",)).filter(id__in=valid_ids)
         count = 0
+        refused = False
         for item in items:
-            on_item(item)
+            if problem := on_item(item):
+                refused = True
+                messages.warning(request, problem)
+                continue
             count += 1
 
     if count > 0:
         messages.success(request, f"Successfully approved {count} {item_label}(s)")
-    else:
+    elif not refused:
         messages.info(request, f"No unapproved {item_label}s found to approve")
 
     return redirect(redirect_url)

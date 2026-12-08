@@ -8,11 +8,11 @@ from django.db.migrations.executor import MigrationExecutor
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
-BEFORE_DROPS = {
-    "orange_team": "0009_point_limits",
-    "registration": "0011_event_clash_message",
-    "team": "0015_discordlink_forget_student_helper",
-}
+BEFORE_DROPS = [
+    ("orange_team", "0009_point_limits"),
+    ("registration", "0011_event_clash_message"),
+    ("team", "0015_discordlink_forget_student_helper"),
+]
 
 # (table, column): (nullable, default) as the keeping migrations left them
 KEPT = {
@@ -87,7 +87,8 @@ def _fails_on_the_lock_timeout(target: tuple[str, str], table: str) -> None:
 def test_the_drops_roll_back_to_the_kept_columns_and_forward_again() -> None:
     latest = _latest()
     try:
-        _migrate([(app, BEFORE_DROPS.get(app, name)) for app, name in latest])
+        # Roll back the drops and their dependents without asking for any of those dependents' latest leaves.
+        _migrate(BEFORE_DROPS)
         assert _kept_columns() == KEPT
         assert _helper_index() == [
             f"CREATE INDEX {HELPER_INDEX} ON public.team_discordlink USING btree (is_student_helper)"

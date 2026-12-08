@@ -793,6 +793,35 @@ class TestAdminCommands:
         audit_logs = await AuditLog.objects.filter(action="teams_activated").acount()
         assert audit_logs == 1
 
+    async def test_activate_teams_skips_slots_without_a_school_in_the_frozen_event(
+        self, mock_interaction: Any, mock_bot: Any
+    ) -> None:
+        from django.utils import timezone
+        from registration.models import Event, School, Season
+
+        assigned = await Team.objects.acreate(team_number=1, team_name="Assigned slot", is_active=False)
+        unassigned = await Team.objects.acreate(team_number=2, team_name="Unassigned slot", is_active=False)
+        season = await Season.objects.acreate(name="Example season", year=2026)
+        event = await Event.objects.acreate(
+            season=season,
+            name="Example event",
+            date=timezone.localdate(),
+            event_type="invitational",
+            is_active=True,
+            roster_state=Event.RosterState.FROZEN,
+        )
+        school = await School.objects.acreate(name="Example School", name_key="example school")
+        await event.team_assignments.acreate(team=assigned, school=school)
+        callback = AdminTeamsCog.admin_activate_teams.callback
+        with patch_globals(callback, {"log_to_ops_channel": AsyncMock()}):
+            await callback(AdminTeamsCog(mock_bot), mock_interaction, teams="1,2")
+
+        await assigned.arefresh_from_db()
+        await unassigned.arefresh_from_db()
+        assert assigned.is_active
+        assert not unassigned.is_active
+        assert "Activated: 1/2" in mock_interaction.followup.send.call_args.args[0]
+
     async def test_deactivate_teams(self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any) -> None:
         """Test /teams deactivate command."""
         mock_interaction.user.id = mock_admin_user._discord_id

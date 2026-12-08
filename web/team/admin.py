@@ -1,9 +1,12 @@
 from django.contrib import admin
-from django.db.models import QuerySet
+from django.db import transaction
+from django.db.models import Q, QuerySet
 from django.forms import ModelForm
 from django.http import HttpRequest, HttpResponse
 from django.template.loader import render_to_string
 from django.utils.html import format_html
+from registration.locks import school_list_lock
+from registration.models import Event
 
 from core.admin import PortalModelAdmin
 
@@ -14,6 +17,7 @@ from .models import (
     LinkToken,
     SchoolInfo,
     Team,
+    frozen_activation_problem,
     single_account,
 )
 
@@ -25,8 +29,18 @@ def _password_reset_button(team: Team) -> str:
     return render_to_string("admin/includes/team_password_reset.html", {"team_number": team.team_number})
 
 
+class TeamAdminForm(ModelForm[Team]):
+    def clean(self) -> dict[str, object]:
+        cleaned = super().clean() or {}
+        number = cleaned.get("team_number", self.instance.team_number)
+        if cleaned.get("is_active") and isinstance(number, int) and (problem := frozen_activation_problem([number])):
+            self.add_error("is_active", problem)
+        return cleaned
+
+
 @admin.register(Team)
 class TeamAdmin(PortalModelAdmin[Team]):
+    form = TeamAdminForm
     list_display = [
         "team_number",
         "team_name",
@@ -39,6 +53,27 @@ class TeamAdmin(PortalModelAdmin[Team]):
     search_fields = ["team_name", "authentik_group"]
     ordering = ["team_number"]
     readonly_fields = ["created_at", "updated_at", "ticket_counter", "password_reset"]
+
+    def get_readonly_fields(self, request: HttpRequest, obj: Team | None = None) -> list[str]:
+        if (
+            obj is not None
+            and Event.objects.with_locked_roster().filter(Q(is_active=True) | Q(team_assignments__team=obj)).exists()
+        ):
+            return [*self.readonly_fields, "team_number"]
+        return self.readonly_fields
+
+    def changeform_view(
+        self,
+        request: HttpRequest,
+        object_id: str | None = None,
+        form_url: str = "",
+        extra_context: dict[str, object] | None = None,
+    ) -> HttpResponse:
+        if request.method == "POST":
+            with transaction.atomic():
+                school_list_lock()
+                return super().changeform_view(request, object_id, form_url, extra_context)
+        return super().changeform_view(request, object_id, form_url, extra_context)
 
     def has_delete_permission(self, request: HttpRequest, obj: Team | None = None) -> bool:
         # Teams are fixed slots from init_teams; deleting one would take its season history with it

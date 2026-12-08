@@ -30,7 +30,7 @@ from core.models import AuditLog, CompetitionConfig
 from core.services.linking import ADMIN_UNLINK, TEAM_REMOVED, unlink_discord_links, unlink_teams
 from core.team_accounts import SEVERAL_ACCOUNTS
 from core.utils import run_blocking, shorten
-from team.models import MAX_TEAMS, DiscordLink, Team
+from team.models import MAX_TEAMS, DiscordLink, Team, UnassignedActivationError
 
 logger = logging.getLogger(__name__)
 
@@ -295,12 +295,14 @@ class AdminTeamsCog(commands.Cog):
                 results.append(f"Team {team_number:02d}: not found")
                 continue
 
-            if team.is_active is active:
+            try:
+                changed = await sync_to_async(Team.objects.filter(pk=team.pk, is_active=not active).set_active)(active)
+            except UnassignedActivationError as e:
+                results.append(str(e))
+                continue
+            if not changed:
                 results.append(f"Team {team_number:02d}: already {already_state}")
                 continue
-
-            team.is_active = active
-            await team.asave(update_fields=["is_active"])
             if interaction.guild:
                 async for link in DiscordLink.objects.filter(team=team, is_active=True):
                     member = interaction.guild.get_member(link.discord_id)

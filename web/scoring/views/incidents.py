@@ -7,8 +7,9 @@ from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 
-from core.auth_utils import get_user_team, has_permission, require_permission, team_record_or_404
+from core.auth_utils import get_user_team, has_permission, require_permission, signed_out_since, team_record_or_404
 from core.stored_files import UploadError, read_screenshots
 from core.utils import by_approval, by_team, chosen_team, list_filters, requested_sort, stable_order, team_numbers
 from team.models import Team
@@ -23,6 +24,9 @@ from ..quotient_sync import affected_box_labels, get_incident_box_metadata
 def submit_incident_report(request: HttpRequest) -> HttpResponse:
     """Submit incident report (blue team or admin)."""
 
+    # Resolve the slot under the school-list lock, before the submission limit locks a team row.
+    roster_available = request.method != "POST" or try_school_list_read_lock()
+
     user = cast(User, request.user)
     is_admin = has_permission(user, INCIDENT_STAFF)
     team: Team | None = None
@@ -31,8 +35,13 @@ def submit_incident_report(request: HttpRequest) -> HttpResponse:
         team = get_user_team(user)
         if not team:
             raise PermissionDenied("You must be assigned to a team to submit incident reports.")
+        if request.method == "POST" and signed_out_since(user):
+            raise PermissionDenied("Your team session ended. Sign in again to submit an incident report.")
 
     if request.method == "POST":
+        if not roster_available:
+            messages.warning(request, SCHOOL_LIST_BUSY)
+            return redirect("scoring:submit_incident_report")
         form = IncidentReportForm(team, is_admin, request.POST, request.FILES)
 
         if form.is_valid():

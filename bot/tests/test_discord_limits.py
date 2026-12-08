@@ -108,15 +108,12 @@ async def test_ticket_reply_fits_a_long_description(mock_interaction: Any) -> No
     from bot.cogs.ticketing import TicketingCog
 
     description = "w" * 3000
-    member = SimpleNamespace(team=SimpleNamespace(team_name="Team 05"))
+    team = SimpleNamespace(team_name="Team 05")
     category = SimpleNamespace(display_name="Other", points=0, points_display="0 points")
-    ticket = SimpleNamespace(ticket_number="T005-001", description=description, category=category)
+    ticket = SimpleNamespace(ticket_number="T005-001", description=description, category=category, team=team)
     cog = TicketingCog.__new__(TicketingCog)
     cog.bot = MagicMock()
-    with (
-        patch("bot.cogs.ticketing.linked_team_member", AsyncMock(return_value=member)),
-        patch("bot.cogs.ticketing.file_ticket", return_value=(ticket, category)),
-    ):
+    with patch("bot.cogs.ticketing.file_ticket", return_value=(ticket, category)):
         await TicketingCog.create_ticket.callback(cog, mock_interaction, category="6", description=description)
 
     embed = mock_interaction.followup.send.call_args.kwargs["embed"]

@@ -128,11 +128,11 @@ class Changed:
 
     def describe(self) -> str:
         if self.sessions_error:
-            parts = [f"could not end the team's Authentik sessions ({self.sessions_error}), so {STILL_OPEN}"]
+            parts = [f"could not end the account's Authentik sessions ({self.sessions_error}), so {STILL_OPEN}"]
         elif self.sessions_found is None:
-            parts = ["ended the team's Authentik sessions, but could not count them first"]
+            parts = ["ended the account's Authentik sessions, but could not count them first"]
         else:
-            parts = ["ended the team's Authentik sessions"]
+            parts = ["ended the account's Authentik sessions"]
         parts += self.problems()
         if isinstance(self.followup, SignedOut):
             parts.append("signed the team account out of the portal")

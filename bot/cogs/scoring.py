@@ -3,7 +3,6 @@
 import logging
 
 import discord
-from asgiref.sync import sync_to_async
 from discord import app_commands
 from discord.ext import commands
 from django.core.exceptions import ValidationError
@@ -11,23 +10,58 @@ from django.db import transaction
 from django.utils import timezone
 from scoring.models import INCIDENT_STAFF, IncidentReport
 
-from bot.permissions import check_blue_team, linked_team_member
+from bot.permissions import SUBMISSION_BINDING, TeamBinding, check_blue_team, team_submission
 from bot.ticket_input import form_errors
 from bot.utils import add_field
 from core.auth_utils import has_permission
+from core.utils import run_blocking
 
 logger = logging.getLogger(__name__)
 
 
-def _save_within_limit(incident: IncidentReport) -> bool:
-    """Save the report unless its team is over IncidentReport's submission limit, as the web form does: counted and
-    saved in one transaction under the team's lock, staff exempt. Whether it was saved."""
-    with transaction.atomic():
-        staff = incident.submitted_by is not None and has_permission(incident.submitted_by, INCIDENT_STAFF)
-        if not staff and IncidentReport.over_submission_limit(incident.team_id):
-            return False
-        incident.save()
-    return True
+@transaction.atomic
+def _submit_incident(
+    discord_id: int,
+    expected: TeamBinding | None,
+    affected_box: str,
+    affected_service: str,
+    source_ip: str,
+    attack_vector: str,
+    description: str,
+) -> IncidentReport | str:
+    member = team_submission(discord_id, expected)
+    if isinstance(member, str):
+        return member
+
+    if not source_ip.strip():
+        return "Source IP address is required. Please include the IP address from your evidence."
+    if len(description) < 50:
+        return (
+            "Description too short. Please provide a detailed explanation (at least 50 characters) including:\n"
+            "• How you detected the attack\n"
+            "• Evidence you collected (timestamp, IP, logs)\n"
+            "• Mitigation steps you took"
+        )
+
+    incident = IncidentReport(
+        team=member.team,
+        affected_boxes=[affected_box] if affected_box else [],
+        affected_service=affected_service,
+        source_ip=source_ip.strip(),
+        destination_ip=None,
+        attack_description=f"{attack_vector}\n\n{description}",
+        attack_detected_at=timezone.now(),
+        submitted_by=member.user,
+    )
+    try:
+        incident.full_clean()
+    except ValidationError as e:
+        return form_errors(e.message_dict)
+
+    if not has_permission(member.user, INCIDENT_STAFF) and IncidentReport.over_submission_limit(incident.team_id):
+        return IncidentReport.limit_reached_message()
+    incident.save()
+    return incident
 
 
 class ScoringCog(commands.Cog):
@@ -56,49 +90,21 @@ class ScoringCog(commands.Cog):
         attack_vector: app_commands.Range[str, 1, 200],
         description: str,
     ) -> None:
-        member = await linked_team_member(interaction.user.id)
-        if not member:
-            return
-        team, submitted_by_user = member.team, member.user
-
-        if not source_ip.strip():
-            await interaction.response.send_message(
-                "Source IP address is required. Please include the IP address from your evidence.",
-                ephemeral=True,
-            )
-            return
-
-        if len(description) < 50:
-            await interaction.response.send_message(
-                "Description too short. Please provide a detailed explanation (at least 50 characters) including:\n"
-                "• How you detected the attack\n"
-                "• Evidence you collected (timestamp, IP, logs)\n"
-                "• Mitigation steps you took",
-                ephemeral=True,
-            )
-            return
-
-        incident = IncidentReport(
-            team=team,
-            affected_boxes=[affected_box] if affected_box else [],
-            affected_service=affected_service,
-            source_ip=source_ip.strip(),
-            destination_ip=None,
-            attack_description=f"{attack_vector}\n\n{description}",
-            attack_detected_at=timezone.now(),
-            submitted_by=submitted_by_user,
-        )
         try:
-            # Validates source_ip as an IP address, as the web form does
-            await sync_to_async(incident.full_clean)()
-        except ValidationError as e:
-            await interaction.response.send_message(form_errors(e.message_dict), ephemeral=True)
-            return
-
-        try:
-            if not await sync_to_async(_save_within_limit)(incident):
-                await interaction.response.send_message(IncidentReport.limit_reached_message(), ephemeral=True)
+            incident = await run_blocking(
+                _submit_incident,
+                interaction.user.id,
+                interaction.extras.get(SUBMISSION_BINDING),
+                affected_box,
+                affected_service,
+                source_ip,
+                attack_vector,
+                description,
+            )
+            if isinstance(incident, str):
+                await interaction.response.send_message(incident, ephemeral=True)
                 return
+            team = incident.team
 
             embed = discord.Embed(
                 title="Incident Report Submitted",

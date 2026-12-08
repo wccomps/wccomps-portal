@@ -14,6 +14,7 @@ from core.tests.shared_thread import shared_thread_answers_while
 def _interaction() -> AsyncMock:
     interaction = AsyncMock(spec=discord.Interaction)
     interaction.response, interaction.followup = AsyncMock(), AsyncMock()
+    interaction.extras = {}
     interaction.created_at = discord.utils.utcnow()
     return interaction
 
@@ -39,21 +40,14 @@ async def _ticket_command(blocked: Callable[..., Any]) -> None:
     from bot.cogs import ticketing
 
     cog = ticketing.TicketingCog.__new__(ticketing.TicketingCog)
-    member = MagicMock()
-    with (
-        patch.object(ticketing, "linked_team_member", AsyncMock(return_value=member)),
-        patch.object(ticketing, "file_ticket", blocked),
-    ):
+    with patch.object(ticketing, "file_ticket", blocked):
         await ticketing.TicketingCog.create_ticket.callback(cog, _interaction(), category="2", description="x")
 
 
 async def _help_panel_ticket(blocked: Callable[..., Any]) -> None:
     from bot.cogs import help_panels
 
-    with (
-        patch.object(help_panels, "linked_team_member", AsyncMock(return_value=MagicMock())),
-        patch.object(help_panels, "file_ticket", blocked),
-    ):
+    with patch.object(help_panels, "file_ticket", blocked):
         await help_panels.create_ticket(_interaction(), category_id="2", description="x")
 
 

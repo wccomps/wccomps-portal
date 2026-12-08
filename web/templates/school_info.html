@@ -8,8 +8,10 @@
         <c-page_header title="School Information" />
         <c-module id="changelist" filtered="true">
             <c-slot name="toolbar">
-                {% if event_open %}<c-link href="{% url 'school_info_add' %}" variant="add">Add school</c-link>{% endif %}
-                <c-link href="{% url 'school_info_import' %}" variant="add">Import from CSV</c-link>
+                {% if not roster_locked %}
+                    {% if event_open %}<c-link href="{% url 'school_info_add' %}" variant="add">Add school</c-link>{% endif %}
+                    <c-link href="{% url 'school_info_import' %}" variant="add">Import from CSV</c-link>
+                {% endif %}
                 <c-link href="{% url 'school_info_export' %}" class="ml-auto">Export CSV</c-link>
             </c-slot>
             <c-filter_toolbar form_id="school-info-filter"
@@ -36,9 +38,11 @@
                 </c-filter_field>
             </c-filter_toolbar>
             {% include "school_info_table.html" %}
-            <c-button_row class="mt-20 justify-end">
-                <c-link href="{% url 'school_info_clear' %}" variant="danger">Clear All</c-link>
-            </c-button_row>
+            {% if not roster_locked %}
+                <c-button_row class="mt-20 justify-end">
+                    <c-link href="{% url 'school_info_clear' %}" variant="danger">Clear All</c-link>
+                </c-button_row>
+            {% endif %}
         </c-module>
     </div>
 {% endblock admin_content %}
