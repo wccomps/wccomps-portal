@@ -107,6 +107,9 @@
                         <td>
                             {% if item.assignment %}
                                 <strong>Team {{ item.assignment.team.team_number|stringformat:"02d" }}</strong>
+                                {% if item.assignment.prestart_score_evidence %}
+                                    <p>This team number had activity before Start. Verify which school earned the scores before sharing them.</p>
+                                {% endif %}
                             {% elif item.can_assign %}
                                 <span class="text-muted">Ready to assign</span>
                             {% else %}
