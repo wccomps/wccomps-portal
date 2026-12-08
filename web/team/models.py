@@ -59,14 +59,7 @@ def frozen_activation_problem(team_numbers: Iterable[int]) -> str:
     from registration.models import Event
 
     event = Event.objects.with_locked_roster().filter(is_active=True).first()
-    if event is None:
-        return ""
-    requested = set(team_numbers)
-    assigned = event.team_assignments.filter(team__team_number__in=requested).values_list(
-        "team__team_number", flat=True
-    )
-    if missing := requested.difference(assigned):
-        numbers = ", ".join(f"{number:02d}" for number in sorted(missing))
+    if event is not None and (numbers := event.unassigned_slots_text(team_numbers)):
         return f"Cannot activate team slots {numbers}: no school is assigned in the open event."
     return ""
 

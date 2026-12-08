@@ -57,9 +57,7 @@ class TeamAdmin(PortalModelAdmin[Team]):
     def get_readonly_fields(self, request: HttpRequest, obj: Team | None = None) -> list[str]:
         if (
             obj is not None
-            and Event.objects.with_locked_roster()
-            .filter(Q(is_active=True) | Q(team_assignments__team=obj))
-            .exists()
+            and Event.objects.with_locked_roster().filter(Q(is_active=True) | Q(team_assignments__team=obj)).exists()
         ):
             return [*self.readonly_fields, "team_number"]
         return self.readonly_fields

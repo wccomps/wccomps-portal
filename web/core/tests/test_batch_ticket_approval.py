@@ -187,7 +187,7 @@ def test_django_admin_cannot_add_an_unassigned_charge_but_can_edit_ticket_text(
         (Event.RosterState.FROZEN, [1], False, True),
     ],
 )
-def test_django_admin_can_only_move_existing_tickets_before_roster_lock(
+def test_django_admin_can_move_existing_tickets_unless_the_open_event_roster_is_locked(
     current_event, setup_teams, admin_user, client, roster_state, assigned_slots, open_now, can_move
 ):
     source, target = setup_teams
