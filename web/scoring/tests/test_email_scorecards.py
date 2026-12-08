@@ -224,6 +224,8 @@ def test_unranked_team_cannot_send_from_a_valid_address_review(client, roster):
     ScoringExclusion.objects.create(team=info.team)
     page = client.get(_team_url(event, info))
     assert b"This team is not ranked." in page.content
+    overview = client.get(reverse("scoring:scorecard_delivery_status", args=[event.pk]))
+    assert b"This team is not ranked." in overview.content
     assert b"Send to coach@example.edu" not in page.content
     _address_post(
         client,
@@ -240,8 +242,11 @@ def test_rollout_switch_blocks_reviewed_posts_and_displays_settled_pause(client,
     team_url = _team_url(event, info)
     token = client.get(team_url).context["row"].token
     settings.SCORECARD_DELIVERY_ENABLED = False
+    disabled_notice = (
+        b"Queuing new scorecards and resuming paused mail are disabled. Already queued mail may still be sent."
+    )
     page = client.get(team_url)
-    assert b"disabled for rollout" in page.content
+    assert disabled_notice in page.content
     assert b"Send to coach@example.edu" not in page.content
     _address_post(client, event, info, {"action": "send", "source_address": info.contact_email, "token": token})
     _bulk_post(client, event)
@@ -253,7 +258,7 @@ def test_rollout_switch_blocks_reviewed_posts_and_displays_settled_pause(client,
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
     settings.SCORECARD_DELIVERY_ENABLED = False
     status = client.get(reverse("scoring:scorecard_delivery_status", args=[event.pk]))
-    assert b"disabled for rollout" in status.content
+    assert disabled_notice in status.content
     assert b"Resume Delivery" not in status.content
     assert b"hx-trigger" not in status.content
     assert b"Cancel Paused Delivery to coach@example.edu" in client.get(team_url).content
@@ -271,12 +276,14 @@ def test_paused_dispatch_keeps_polling_only_the_team_with_a_submission_in_progre
     overview_url = reverse("scoring:scorecard_delivery_status", args=[event.pk])
     overview = client.get(overview_url)
     assert f'hx-get="{overview_url}"'.encode() in overview.content
+    assert b'hx-trigger="load delay:2s"' in overview.content
     assert b"Wait for in-progress submissions to settle before resuming." in overview.content
     assert b"Scorecard delivery in progress." not in overview.content
 
     first_url = _team_url(event, first, "scorecard_team_delivery_status")
     first_status = client.get(first_url)
     assert f'hx-get="{first_url}"'.encode() in first_status.content
+    assert b'hx-trigger="load delay:2s"' in first_status.content
     assert b"Delivery in progress." in first_status.content
     assert b"Mail is paused." in first_status.content
     second_status = client.get(_team_url(event, second, "scorecard_team_delivery_status"))

@@ -14,12 +14,8 @@
         </c-alert>
     {% endif %}
     {% if overview.live %}
-        {% if not row.available %}
-            <p>This school is unavailable for new delivery. Review any existing attempts below.</p>
-        {% elif row.source_error %}
-            <p>{{ row.source_error }}</p>
-        {% elif not row.ranked %}
-            <p>New deliveries can be queued only for ranked teams. This team is not ranked.</p>
+        {% if row.new_delivery_blocker %}
+            <p>{{ row.new_delivery_blocker }}</p>
         {% else %}
             {% if row.current_saved %}
                 <p>Current scorecards use this school's saved event result, not the live leaderboard.</p>
@@ -105,6 +101,7 @@
                 {% if recipient.enabled %}
                     <div class="d-flex gap-10 items-center mb-10">
                         <c-form action="{{ address_action_url }}">
+                            {% csrf_token %}
                             {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
                             <c-form_field label="Delivery address {{ forloop.counter }}" id="address-{{ forloop.counter }}">
                                 <input type="email"
@@ -118,6 +115,7 @@
                         </c-form>
                         <c-form action="{{ address_action_url }}"
                                 data-confirm="Remove {{ recipient.address }} from future scorecard mail? Its history will be kept.">
+                            {% csrf_token %}
                             {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
                             <c-button type="submit" name="action" value="remove">Remove {{ recipient.address }}</c-button>
                         </c-form>
@@ -128,6 +126,7 @@
             <p>Wait for pending deliveries to finish, or cancel paused deliveries before saving address changes.</p>
         {% endif %}
         <c-form action="{{ address_action_url }}">
+            {% csrf_token %}
             {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
             <c-form_field label="New delivery address" id="new-address">
                 <input type="email" id="new-address" name="address" maxlength="254" required hx-preserve>

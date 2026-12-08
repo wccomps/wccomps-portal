@@ -410,7 +410,7 @@ def test_approved_zero_ticket_charged_after_handover_cannot_enter_a_live_scoreca
     assert replacement.source_error == (
         "This team has scoring or grading evidence from before Start. Only its saved scorecard can be sent."
     )
-    assert other.ranked
+    assert not other.new_delivery_blocker
 
 
 @pytest.mark.parametrize(

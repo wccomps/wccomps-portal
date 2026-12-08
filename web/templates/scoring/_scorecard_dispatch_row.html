@@ -4,12 +4,8 @@
     <td>
         {% if row.processing %}
             Delivery in progress
-        {% elif overview.live and not row.available %}
-            Unavailable for new delivery
-        {% elif overview.live and row.source_error %}
-            {{ row.source_error }}
-        {% elif overview.live and not row.ranked %}
-            Not ranked
+        {% elif overview.live and row.new_delivery_blocker %}
+            {{ row.new_delivery_blocker }}
         {% elif not row.recipients %}
             No contact addresses
         {% endif %}

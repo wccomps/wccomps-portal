@@ -36,7 +36,6 @@ from .snapshot import context_from_snapshot, read_frozen_scorecard, serialize_sc
 
 Status = ScorecardAttempt.Status
 Reconciliation = ScorecardAttempt.Reconciliation
-IN_FLIGHT = (Status.QUEUED, Status.SENDING, Status.PAUSED)
 _REFRESH = "This event or its deliveries changed. Reload the page and try again."
 _DISABLED = "Scorecard delivery is disabled. Ask an administrator to enable it after updating the mail worker."
 
@@ -124,9 +123,10 @@ class DeliveryRow:
     recipients: list[RecipientRow]
     token: str
     edit_token: str
-    ranked: bool
+    new_delivery_blocker: str
     available: bool
     working: bool
+    processing: bool
     bulk_address_keys: frozenset[str]
     source: _CardSource
 
@@ -145,14 +145,6 @@ class DeliveryRow:
     @property
     def can_edit(self) -> bool:
         return self.available and not self.working
-
-    @property
-    def processing(self) -> bool:
-        return any(
-            attempt.status in (Status.QUEUED, Status.SENDING)
-            for recipient in self.recipients
-            for attempt in recipient.attempts
-        )
 
 
 @dataclass(frozen=True)
@@ -388,7 +380,8 @@ def _delivery_row(  # noqa: PLR0913
     contacts: _Contacts,
     scores: _EventScores | None,
     *,
-    working: bool,
+    busy_teams: set[int],
+    processing_deliveries: set[tuple[int, int]],
     legacy: bool,
 ) -> DeliveryRow:
     defaults: dict[str, str] = {}
@@ -410,8 +403,17 @@ def _delivery_row(  # noqa: PLR0913
             defaults = contact_addresses
         available = assignment.team.is_active and contact_school == school_id
     ranked = isinstance(source, (Standing, _SavedCard)) and source.rank is not None
+    source_error = source if isinstance(source, str) else ""
+    new_delivery_blocker = ""
+    if not available:
+        new_delivery_blocker = "This school is unavailable for new delivery."
+    elif source_error:
+        new_delivery_blocker = source_error
+    elif not ranked:
+        new_delivery_blocker = "New deliveries can be queued only for ranked teams. This team is not ranked."
+    working = team_number in busy_teams
     paused = bool(dispatch and dispatch.paused_at)
-    sendable = available and ranked and not working and not paused and settings.SCORECARD_DELIVERY_ENABLED
+    sendable = not new_delivery_blocker and not working and not paused and settings.SCORECARD_DELIVERY_ENABLED
     recipients = _recipient_rows(
         delivery,
         defaults,
@@ -440,7 +442,7 @@ def _delivery_row(  # noqa: PLR0913
             working,
             ranked,
             source.pk if isinstance(source, _SavedCard) else None,
-            source if isinstance(source, str) else "",
+            source_error,
             sorted(bulk_address_keys),
             [
                 (r.address_conflict, r.latest.pk, r.latest.status, r.latest.reconciliation)
@@ -459,9 +461,10 @@ def _delivery_row(  # noqa: PLR0913
         recipients,
         token,
         edit_token,
-        ranked,
+        new_delivery_blocker,
         available,
         working,
+        (team_number, school_id) in processing_deliveries,
         bulk_address_keys,
         source,
     )
@@ -478,15 +481,18 @@ def _overview(
 
     legacy = bool((dispatch and dispatch.legacy) or ScorecardsEmailed.sends(event).exists())
     busy_teams = set()
-    processing = False
+    processing_deliveries = set()
     sending = False
-    for card in deliveries.values():
+    for key, card in deliveries.items():
         for recipient in card.recipients.all():
             for attempt in recipient.attempts.all():
-                if attempt.status in IN_FLIGHT:
-                    busy_teams.add(card.team_number)
-                processing |= attempt.status in (Status.QUEUED, Status.SENDING)
-                sending |= attempt.status == Status.SENDING
+                status = attempt.status
+                if status in (Status.QUEUED, Status.SENDING):
+                    processing_deliveries.add(key)
+                elif status != Status.PAUSED:
+                    continue
+                busy_teams.add(card.team_number)
+                sending |= status == Status.SENDING
     paused = bool(dispatch and dispatch.paused_at)
     if scores is not None:
         assignments = event.team_assignments.select_related("school", "team").order_by("team__team_number")
@@ -498,7 +504,8 @@ def _overview(
                 deliveries.pop((assignment.team.team_number, assignment.school_id), None),
                 contacts,
                 scores,
-                working=assignment.team.team_number in busy_teams,
+                busy_teams=busy_teams,
+                processing_deliveries=processing_deliveries,
                 legacy=legacy,
             )
             for assignment in assignments
@@ -513,7 +520,8 @@ def _overview(
             card,
             contacts,
             scores,
-            working=card.team_number in busy_teams,
+            busy_teams=busy_teams,
+            processing_deliveries=processing_deliveries,
             legacy=legacy,
         )
         for card in sorted(deliveries.values(), key=lambda card: (card.team_number, card.pk))
@@ -533,7 +541,7 @@ def _overview(
         settings.SCORECARD_DELIVERY_ENABLED,
         live=scores is not None,
         legacy=legacy,
-        processing=processing,
+        processing=bool(processing_deliveries),
         can_resume=settings.SCORECARD_DELIVERY_ENABLED and paused and not sending and not resume_conflict,
         resume_conflict=resume_conflict,
         historical_rows=historical_rows,

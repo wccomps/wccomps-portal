@@ -491,7 +491,6 @@ def test_unranked_school_cannot_send_via_bulk_or_individual_action(event: Event)
     ScoringExclusion.objects.create(team=Team.objects.get(team_number=1))
     overview = dispatch_overview()
     row = overview.rows[0]
-    assert not row.ranked
     assert not _recipient(row).can_send
     with pytest.raises(DispatchConflictError, match="not ready"):
         _act(event, row, _recipient(row), "send")
