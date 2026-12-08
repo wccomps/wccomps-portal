@@ -1,6 +1,6 @@
 import ipaddress
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import timedelta
 from typing import TypedDict
@@ -266,6 +266,15 @@ class Event(models.Model):
     @property
     def roster_is_locked(self) -> bool:
         return self.roster_state != self.RosterState.SETUP
+
+    def unassigned_slots_text(self, team_numbers: Iterable[int]) -> str:
+        """The requested slots without a school in this event, listed by team number, or ''."""
+        missing = set(team_numbers)
+        assigned = self.team_assignments.filter(team__team_number__in=missing).values_list(
+            "team__team_number", flat=True
+        )
+        missing.difference_update(assigned)
+        return ", ".join(f"{number:02d}" for number in sorted(missing))
 
     def reopen_problem(self) -> str:
         """Why this closed event cannot be opened, based on this instance's state."""

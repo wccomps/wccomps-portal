@@ -388,20 +388,17 @@ def _run(
             return result
         if enable:
             numbers = active_team_numbers()
-            if event is not None:
-                unassigned = set(numbers).difference(event.team_assignments.values_list("team__team_number", flat=True))
-                if unassigned:
-                    missing = ", ".join(f"{number:02d}" for number in sorted(unassigned))
-                    remedy = (
-                        "Deactivate those slots before restarting this event."
-                        if event.roster_is_locked
-                        else "Assign a school or deactivate those slots before Start."
-                    )
-                    return CompetitionRunResult(
-                        enable=enable,
-                        error=f"Active team slots have no school: {missing}. {remedy}",
-                        refused=True,
-                    )
+            if event is not None and (missing := event.unassigned_slots_text(numbers)):
+                remedy = (
+                    "Deactivate those slots before restarting this event."
+                    if event.roster_is_locked
+                    else "Assign a school or deactivate those slots before Start."
+                )
+                return CompetitionRunResult(
+                    enable=enable,
+                    error=f"Active team slots have no school: {missing}. {remedy}",
+                    refused=True,
+                )
             if event is not None and not event.roster_is_locked:
                 try:
                     roster_problem = _freeze_roster(event, config.applications_enabled)
