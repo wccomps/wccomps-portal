@@ -604,8 +604,8 @@ def import_problem(event: Event | NewEvent) -> str:
         target = Event.objects.filter(pk=event.pk).first()
         if target is None:
             return "This event no longer exists."
-        if target.roster_is_locked or target.is_finalized:
-            return f"{target} is closed and cannot be reopened."
+        if problem := target.reopen_problem():
+            return problem
     if packets_sent(open_now):
         return (
             f"Packets have already been sent for {open_now}. Re-importing reassigns team numbers, so sent credentials "

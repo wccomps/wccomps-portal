@@ -402,7 +402,7 @@ def _run(
                         error=f"Active team slots have no school: {missing}. {remedy}",
                         refused=True,
                     )
-            if event is not None and event.roster_state == Event.RosterState.SETUP:
+            if event is not None and not event.roster_is_locked:
                 try:
                     roster_problem = _freeze_roster(event, config.applications_enabled)
                 except OperationalError as e:

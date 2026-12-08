@@ -58,7 +58,7 @@ class UnassignedActivationError(ValueError):
 def frozen_activation_problem(team_numbers: Iterable[int]) -> str:
     from registration.models import Event
 
-    event = Event.objects.filter(is_active=True).exclude(roster_state=Event.RosterState.SETUP).first()
+    event = Event.objects.with_locked_roster().filter(is_active=True).first()
     if event is None:
         return ""
     requested = set(team_numbers)

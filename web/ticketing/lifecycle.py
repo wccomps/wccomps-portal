@@ -424,12 +424,7 @@ areopen_ticket = _make_async(reopen_ticket)
 
 def unassigned_charge_problem(team_id: int, ticket_number: str) -> str | None:
     """Call under the school-list lock before making a nonzero charge count."""
-    if (
-        Event.objects.filter(is_active=True)
-        .exclude(roster_state=Event.RosterState.SETUP)
-        .exclude(team_assignments__team_id=team_id)
-        .exists()
-    ):
+    if Event.objects.with_locked_roster().filter(is_active=True).exclude(team_assignments__team_id=team_id).exists():
         return f"Cannot charge ticket {ticket_number}: its team slot has no school in the locked event roster."
     return None
 
