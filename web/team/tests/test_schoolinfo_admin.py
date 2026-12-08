@@ -145,7 +145,7 @@ def test_admin_cannot_move_school_info_to_another_team():
     assert info.team == team
 
 
-def test_admin_save_writes_only_contact_fields():
+def test_admin_save_serializes_contact_edits_and_writes_only_contact_fields():
     from django.db import connection
     from django.test.utils import CaptureQueriesContext
 
@@ -158,6 +158,9 @@ def test_admin_save_writes_only_contact_fields():
         client.post(url, {"contact_email": "new@e.com", "secondary_email": "", "notes": "late"})
 
     sql = [q["sql"] for q in queries.captured_queries]
+    lock = next(i for i, q in enumerate(sql) if "pg_advisory_xact_lock" in q)
+    read = next(i for i, q in enumerate(sql) if 'FROM "team_schoolinfo"' in q)
+    assert lock < read
     updates = [q for q in sql if q.startswith('UPDATE "team_schoolinfo"')]
     assert len(updates) == 1
     for column in ('"password"', '"school_id"', '"team_id"'):

@@ -1,0 +1,58 @@
+{% load cotton %}
+{% if recipient.can_reconcile %}
+    <p>Check the mail relay's records for this attempt. If the outcome is still unknown, leave it unresolved. Recording an outcome does not send mail.</p>
+    <c-form action="{{ address_action_url }}">
+        {% csrf_token %}
+        {% include "scoring/_scorecard_action_fields.html" with token=row.token reviewed_attempt=recipient.latest %}
+        <c-button type="submit"
+                  name="action"
+                  value="reconcile_accepted"
+                  data-confirm="Do the provider records confirm that this submission to {{ recipient.latest.address }} was accepted?">
+            Record Accepted
+        </c-button>
+        <c-button type="submit"
+                  name="action"
+                  value="reconcile_failed"
+                  data-confirm="Do the provider records confirm that the relay did not accept this message to {{ recipient.latest.address }}?">
+            Record Not Accepted
+        </c-button>
+    </c-form>
+{% endif %}
+{% if recipient.can_cancel %}
+    <c-form action="{{ address_action_url }}"
+            data-confirm="Cancel the paused scorecard to {{ recipient.latest.address }}? Resuming delivery will not send this attempt.">
+        {% csrf_token %}
+        {% include "scoring/_scorecard_action_fields.html" with token=row.token reviewed_attempt=recipient.latest %}
+        <c-button type="submit" name="action" value="cancel_paused" variant="danger">
+            Cancel Paused Delivery to {{ recipient.latest.address }}
+        </c-button>
+    </c-form>
+{% endif %}
+{% if recipient.can_send %}
+    <c-form action="{{ address_action_url }}"
+            data-scorecard-advisory="{% if not row.has_capture %}true{% endif %}"
+            data-confirm="Queue this scorecard for delivery to {{ recipient.address }}?">
+        {% csrf_token %}
+        {% include "scoring/_scorecard_action_fields.html" with token=row.token %}
+        <c-button type="submit" name="action" value="send">
+            {% if row.has_capture %}Send Captured Scorecard to{% else %}Send to{% endif %} {{ recipient.address }}
+        </c-button>
+    </c-form>
+{% endif %}
+{% if recipient.can_resend %}
+    <c-form action="{{ address_action_url }}"
+            data-confirm="Resend the captured scorecard to {{ recipient.address }}? This may send a duplicate email.">
+        {% csrf_token %}
+        {% include "scoring/_scorecard_action_fields.html" with token=row.token reviewed_attempt=recipient.latest %}
+        <c-button type="submit" name="action" value="resend">Resend Captured Scorecard to {{ recipient.address }}</c-button>
+    </c-form>
+{% endif %}
+{% if recipient.can_send_current %}
+    <c-form action="{{ address_action_url }}"
+            data-scorecard-advisory="true"
+            data-confirm="Capture the current scorecard with the advisory entered here and send it to {{ recipient.address }}? This may send a new version or duplicate an earlier email.">
+        {% csrf_token %}
+        {% include "scoring/_scorecard_action_fields.html" with token=row.token reviewed_attempt=recipient.latest %}
+        <c-button type="submit" name="action" value="send_current">Send Current Scorecard to {{ recipient.address }}</c-button>
+    </c-form>
+{% endif %}

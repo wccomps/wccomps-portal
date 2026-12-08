@@ -18,7 +18,7 @@ import os
 import re
 import ssl
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from enum import StrEnum
@@ -371,6 +371,11 @@ def build_world() -> World:
         "final_result_id": [result.pk],
         "final_report_id": [report.pk],
         "event_assignment_id": list(EventTeamAssignment.objects.values_list("pk", flat=True)),
+        "school_id": list(
+            EventTeamAssignment.objects.filter(event=event)
+            .order_by("team__team_number")
+            .values_list("school_id", flat=True)
+        ),
         "link_token": [link_token.token],
         "app_label": sorted({model._meta.app_label for model in admin.site._registry}),
         "pk:contenttypes.ContentType": list(ContentType.objects.values_list("pk", flat=True)),
@@ -484,6 +489,7 @@ class ViewCase:
     # Why the view answers 404 to every role it lets in (every_allowed_role_gets_in can't see one get in)
     finds_none: str = ""
     patches: Callable[[World], ExitStack] | None = None  # what the case needs from outside (Quotient's injects)
+    example_scope: Callable[[], AbstractContextManager[None]] = rolled_back
 
     @property
     def route(self) -> str:
@@ -726,12 +732,16 @@ IGNORED_TABLES = {"django_session"}  # signing in and messages write the session
 
 
 def table_writes() -> dict[str, tuple[int, int, int]]:
-    """Rows inserted, updated and deleted in each table so far in this transaction (PostgreSQL's own counts)."""
+    """PostgreSQL's table-write counts, including committed writes for autocommit examples."""
     with connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT relname, n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_xact_user_tables "
-            "WHERE n_tup_ins + n_tup_upd + n_tup_del > 0"
-        )
+        if connection.get_autocommit():
+            cursor.execute("SELECT pg_stat_force_next_flush()")
+            cursor.execute("SELECT relname, n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_user_tables")
+        else:
+            cursor.execute(
+                "SELECT relname, n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_xact_user_tables "
+                "WHERE n_tup_ins + n_tup_upd + n_tup_del > 0"
+            )
         return {name: tuple(counts) for name, *counts in cursor.fetchall() if name not in IGNORED_TABLES}
 
 
@@ -983,7 +993,7 @@ def any_request_is_answered_safely(case: ViewCase, world: World) -> None:
     @views_profile()
     @given(data=st.data())
     def run(data: st.DataObject) -> None:
-        with rolled_back(), case.patches(world) if case.patches else ExitStack():
+        with case.example_scope(), case.patches(world) if case.patches else ExitStack():
             drawn = data.draw(requests(case, world), label="request")
             check_answer(case, drawn, send(world, drawn))
 
@@ -1006,7 +1016,7 @@ def echo_sweep(case: ViewCase, world: World) -> None:
         for role in sorted(case.allowed):
             for method in case.methods:
                 drawn = build(case, role=role, method=method, name=name, kwargs=kwargs, query=query, fields=fields)
-                with rolled_back(), case.patches(world) if case.patches else ExitStack():
+                with case.example_scope(), case.patches(world) if case.patches else ExitStack():
                     check_answer(case, drawn, send(world, drawn))
 
 
@@ -1028,7 +1038,7 @@ def every_allowed_role_gets_in(case: ViewCase, world: World) -> None:
                         continue
                     query = case.entry_query(world) if case.entry_query else {}
                     drawn = build(case, role=role, method=method, name=name, kwargs=kwargs, query=query, fields={})
-                    with rolled_back(), case.patches(world) if case.patches else ExitStack():
+                    with case.example_scope(), case.patches(world) if case.patches else ExitStack():
                         answer = send(world, drawn)
                         shape = unknown_refusal(answer)
                     answers.append((drawn.path, method, answer.response.status_code, *([shape] if shape else [])))

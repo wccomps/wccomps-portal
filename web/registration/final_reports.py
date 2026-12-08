@@ -20,8 +20,8 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_GET, require_http_methods
+from scoring.scorecard_pdf import render_scorecard_pdf
 from scoring.snapshot import read_frozen_scorecard
-from scoring.views.export import render_scorecard_pdf
 
 from core.auth_utils import require_permission
 from core.models import AuditLog

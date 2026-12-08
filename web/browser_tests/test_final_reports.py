@@ -206,7 +206,7 @@ def test_school_report_template_explains_its_correction_without_peer_data(result
     original, _ = results
     gold = Client()
     gold.force_login(gold_team_user)
-    with patch("scoring.views.export.render_to_string", wraps=render_to_string) as rendered:
+    with patch("scoring.scorecard_pdf.render_to_string", wraps=render_to_string) as rendered:
         _prepare(gold, original)
     template, context = rendered.call_args.args
     html = render_to_string(template, context)

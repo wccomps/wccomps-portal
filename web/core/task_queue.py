@@ -117,8 +117,9 @@ class QueueProcessor[P: TaskPayload](ABC):
     QUEUE_POLL_INTERVAL_SECONDS = 2
     QUEUE_BATCH_SIZE = 10
     MAX_BACKOFF_SECONDS = 300
-    # A task left in "processing" by a dead process is retried if younger than this, failed if older.
+    # After a restart, only task types not marked replayable are failed when older than this.
     STRANDED_TASK_MAX_AGE = timedelta(hours=1)
+    REPLAYABLE_AFTER_RESTART: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, *, on_start: Callable[[str], None] = _nothing, on_pass: Callable[[], None] = _nothing) -> None:
         self.on_start = on_start
@@ -150,14 +151,13 @@ class QueueProcessor[P: TaskPayload](ABC):
     async def run(self) -> None:
         """Recover stranded rows, then poll until cancelled; a failed poll is logged and the next one tried."""
         self.on_start(self.heartbeat_name)
-        try:
-            await self.recover_stranded()
-        except Exception:
-            logger.exception(f"Failed to recover stranded {self.backend} queue tasks")
-
+        recovered = False
         while True:
             try:
                 await recycle_db_connection()
+                if not recovered:
+                    await self.recover_stranded()
+                    recovered = True
                 await self.process_pending()
             except Exception as e:
                 logger.exception(f"Error in {self.backend} queue processor: {e}")
@@ -175,8 +175,9 @@ class QueueProcessor[P: TaskPayload](ABC):
         @sync_to_async
         def recover() -> tuple[int, int]:
             stranded = QueuedTask.objects.filter(backend=backend, status="processing")
-            requeued = stranded.filter(created_at__gte=cutoff).update(status="pending", next_retry_at=None)
-            failed = stranded.filter(created_at__lt=cutoff).update(
+            recent_or_replayable = Q(created_at__gte=cutoff) | Q(task_type__in=self.REPLAYABLE_AFTER_RESTART)
+            requeued = stranded.filter(recent_or_replayable).update(status="pending", next_retry_at=None)
+            failed = stranded.exclude(recent_or_replayable).update(
                 status="failed", error_message="Left in processing by a restart; too old to retry"
             )
             return requeued, failed
@@ -198,7 +199,9 @@ class QueueProcessor[P: TaskPayload](ABC):
                 .order_by("created_at")[:batch]
             )
 
-        tasks = await get_pending_tasks()
+        await self._process_batch(await get_pending_tasks())
+
+    async def _process_batch(self, tasks: list[QueuedTask]) -> None:
         self.on_pass()
 
         for task in tasks:
@@ -213,13 +216,22 @@ class QueueProcessor[P: TaskPayload](ABC):
         return cast(P, payload)
 
     async def _process_task(self, task: QueuedTask) -> None:
-
-        # Claim with a conditional UPDATE so a task is never handled twice.
         claimed = await QueuedTask.objects.filter(pk=task.pk, status="pending").aupdate(status="processing")
         if not claimed:
             return
         task.status = "processing"
 
+        try:
+            await self._run_claimed_task(task)
+        except Exception:
+            self._on_claim_escaped(task)
+            raise
+
+    def _on_claim_escaped(self, task: QueuedTask) -> None:
+        """A handler or an outcome write raised after a successful claim."""
+        return None
+
+    async def _run_claimed_task(self, task: QueuedTask) -> None:
         try:
             task_result = await self.dispatch(self._payload(task), task)
         except PermanentTaskError as error:
@@ -249,13 +261,20 @@ class QueueProcessor[P: TaskPayload](ABC):
             if await self._record(task, status="completed", completed_at=timezone.now(), result=result):
                 logger.info(f"Completed task {task.id}: {task.task_type}")
 
-    @staticmethod
-    async def _record(task: QueuedTask, **outcome: object) -> bool:
+    def _on_failed(self, task: QueuedTask) -> None:
+        """Record a permanent failure in the backend's domain, in the queue outcome transaction."""
+        return None
+
+    @sync_to_async
+    @transaction.atomic
+    def _record(self, task: QueuedTask, **outcome: object) -> bool:
         """Write the task's outcome only while the row is still this processor's to finish: False when deleted or when
         a reset failed or scrubbed it meanwhile."""
-        if not await _running(task.pk).aupdate(**outcome):
+        if not _running(task.pk).update(**outcome):
             logger.info(f"Task {task.id} ({task.task_type}) was deleted or ended while it ran")
             return False
+        if outcome["status"] == "failed":
+            self._on_failed(task)
         for name, value in outcome.items():
             setattr(task, name, value)
         return True

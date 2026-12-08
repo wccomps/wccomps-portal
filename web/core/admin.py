@@ -4,13 +4,14 @@ from typing import TYPE_CHECKING, cast
 
 from django import forms
 from django.conf import settings
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.contrib.admin.exceptions import DisallowedModelAdminToField
 from django.contrib.admin.options import TO_FIELD_VAR
 from django.contrib.admin.widgets import RelatedFieldWidgetWrapper
 from django.contrib.auth import REDIRECT_FIELD_NAME
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
 from django.db.models import Model, QuerySet
 from django.forms.models import BaseInlineFormSet
 from django.forms.utils import pretty_name
@@ -28,6 +29,7 @@ from .models import (
     QueuedTask,
     UserGroups,
 )
+from .queued_tasks import SendScorecardTeam
 
 
 class AuthentikAdminSite(admin.AdminSite):
@@ -144,12 +146,51 @@ class QueuedTaskAdmin(PortalModelAdmin[QueuedTask]):
 
     actions = ["retry_failed_tasks"]
 
+    @staticmethod
+    def _active_scorecard_task(task_type: str, status: str) -> bool:
+        return task_type == SendScorecardTeam.task_type and status in ("pending", "processing")
+
+    def has_change_permission(self, request: HttpRequest, obj: QueuedTask | None = None) -> bool:
+        # Scorecard jobs can only be changed through the recipient controls.
+        if obj is not None and obj.task_type == SendScorecardTeam.task_type:
+            return False
+        return super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request: HttpRequest, obj: QueuedTask | None = None) -> bool:
+        if obj is not None and self._active_scorecard_task(obj.task_type, obj.status):
+            return False
+        return super().has_delete_permission(request, obj)
+
+    @transaction.atomic
+    def delete_model(self, request: HttpRequest, obj: QueuedTask) -> None:
+        state = (
+            QueuedTask.objects.select_for_update(no_key=True)
+            .filter(pk=obj.pk)
+            .values_list("task_type", "status")
+            .first()
+        )
+        if state is not None and self._active_scorecard_task(*state):
+            raise PermissionDenied
+        super().delete_model(request, obj)
+
+    @transaction.atomic
+    def delete_queryset(self, request: HttpRequest, queryset: QuerySet[QueuedTask]) -> None:
+        # The confirmation page is not a lock. Recheck the exact rows being deleted.
+        ids = []
+        for pk, task_type, status in (
+            queryset.select_for_update(no_key=True).order_by("pk").values_list("pk", "task_type", "status")
+        ):
+            if self._active_scorecard_task(task_type, status):
+                raise PermissionDenied
+            ids.append(pk)
+        super().delete_queryset(request, queryset.filter(pk__in=ids))
+
     @admin.action(description="Retry failed tasks")
     def retry_failed_tasks(self, request: HttpRequest, queryset: QuerySet[QueuedTask]) -> None:
         from django.utils import timezone
         from registration.services import START_MESSAGE_SCRUBBED
 
-        failed = queryset.filter(status="failed")
+        failed = queryset.filter(status="failed").exclude(task_type=SendScorecardTeam.task_type)
         scrubbed = failed.filter(task_type="broadcast_message", payload__message=START_MESSAGE_SCRUBBED)
         skipped = scrubbed.count()
         updated = failed.exclude(pk__in=scrubbed.values("pk")).update(
@@ -160,6 +201,10 @@ class QueuedTaskAdmin(PortalModelAdmin[QueuedTask]):
         )
         note = f"; {skipped} start broadcasts scrubbed when the event ended are not retried" if skipped else ""
         self.message_user(request, f"{updated} tasks reset for retry{note}")
+        if queryset.filter(status="failed", task_type=SendScorecardTeam.task_type).exists():
+            self.message_user(
+                request, "Retry scorecard deliveries from the scorecard recipient controls.", messages.WARNING
+            )
 
 
 @admin.register(BotState)

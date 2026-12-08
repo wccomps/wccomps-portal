@@ -18,9 +18,9 @@ from registration.close_out_checks import (
     scorecards_fingerprint,
 )
 from registration.models import Event, Season
-from registration.services import set_team_school
+from registration.services import close_out_capture, set_team_school
 from registration.stage import ScorecardsEmailed
-from registration.tests.shown import close_reviewed_event
+from registration.tests.shown import close_reviewed_event, legacy_bulk_receipt
 from team.models import Team
 from ticketing.models import Ticket
 
@@ -31,20 +31,27 @@ NOT_EMAILED = CloseOutWarning("No bulk scorecard send is recorded for this event
 
 
 @pytest.fixture
-def event():
+def setup_event():
     season = Season.objects.create(name="2026", year=2026, is_active=True)
     event = Event.objects.create(
         season=season, name="Inv", event_type="invitational", date=date(2026, 10, 3), is_active=True
     )
     for number, points in ((1, 300), (2, 200)):
         team = Team.objects.create(team_number=number, team_name=f"Team {number:02d}", is_active=True)
-        ServiceScore.objects.create(team=team, service_points=Decimal(points))
         set_team_school(team, f"School {number}", contact_email=f"c{number}@example.edu")
+        ServiceScore.objects.create(team=team, service_points=Decimal(points))
     return event
 
 
+@pytest.fixture
+def event(setup_event):
+    setup_event.roster_state = Event.RosterState.FROZEN
+    setup_event.save(update_fields=["roster_state"])
+    return setup_event
+
+
 def _emailed(event, sent=2, failed=0):
-    ScorecardsEmailed(event.pk if event else None, sent, failed, scorecards_fingerprint(event)).record("gold")
+    legacy_bulk_receipt(event, sent, failed, scorecards_fingerprint(event))
 
 
 def _team(number=1):
@@ -55,6 +62,53 @@ def test_finished_work_emailed_and_unchanged_has_no_warnings(event):
     _emailed(event)
 
     assert close_out_warnings(event) == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_one_tracked_send_does_not_complete_the_event_and_changed_cards_still_warn(event):
+    from scoring.dispatch import dispatch_overview, queue_unsent
+    from scoring.models import ScorecardAttempt
+
+    from registration.stage import event_stage
+
+    def queue(team_number):
+        return queue_unsent(
+            event_id=event.pk, roster_token=dispatch_overview().roster_token, actor="gold", team_number=team_number
+        )
+
+    assert queue(1) == 1
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED)
+    assert not event_stage().scorecards_emailed
+    assert close_out_warnings(event)
+    assert queue(None) == 1
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED)
+    assert event_stage().scorecards_emailed
+    assert close_out_warnings(event) == []
+    ServiceScore.objects.filter(team=_team()).update(service_points=Decimal(500))
+    assert close_out_warnings(event, close_out_capture(event)) == [
+        CloseOutWarning("An accepted scorecard differs from the card being closed out.", EMAIL)
+    ]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_delivery_coverage_counts_newly_ranked_school(setup_event):
+    from scoring.dispatch import dispatch_overview, queue_unsent
+    from scoring.models import ScorecardAttempt
+
+    from registration.stage import event_stage
+
+    later = Team.objects.create(team_number=3, team_name="Team 03", is_active=True)
+    set_team_school(later, "School 3", contact_email="c3@example.edu")
+    event = setup_event
+    event.roster_state = Event.RosterState.FROZEN
+    event.save(update_fields=["roster_state"])
+    assert queue_unsent(event_id=event.pk, roster_token=dispatch_overview().roster_token, actor="gold") == 2
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED)
+    assert event_stage().scorecards_emailed
+
+    ServiceScore.objects.create(team=later, service_points=Decimal(125))
+    assert not event_stage().scorecards_emailed
+    assert CloseOutWarning("1 ranked school has no delivery record.", EMAIL) in close_out_warnings(event)
 
 
 def test_each_kind_of_unfinished_work_is_counted_with_the_page_that_finishes_it(event):
@@ -133,7 +187,7 @@ def test_card_difference_after_bulk_email_can_be_feedback_alone(event):
 def test_the_latest_scorecard_email_decides(event):
     stale = scorecards_fingerprint(event)
     ServiceScore.objects.filter(team__team_number=2).update(service_points=Decimal(400))
-    ScorecardsEmailed(event.pk, 2, 0, stale).record("gold")
+    legacy_bulk_receipt(event, 2, 0, stale)
     _emailed(event)
 
     assert close_out_warnings(event) == []
@@ -166,9 +220,7 @@ def test_sends_with_no_event_open_never_count(event):
     _emailed(None)
 
     assert close_out_warnings(None) == [
-        CloseOutWarning(
-            "No event is open, so scorecard emails can't be checked: make sure the scorecards went out.", EMAIL
-        )
+        CloseOutWarning("Finish grading before Close Out. Scorecard delivery needs an open event and a school roster.")
     ]
 
 

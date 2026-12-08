@@ -489,6 +489,22 @@ def rolled_back() -> Iterator[None]:
         transaction.set_rollback(True)
 
 
+@contextmanager
+def isolated_scorecard_ledger() -> Iterator[None]:
+    """The fixture has no ledger; restore it after a request that must own its transaction."""
+    from scoring.models import ScorecardAttempt, ScorecardDispatch
+
+    from core.models import QueuedTask
+    from core.queued_tasks import SendScorecardTeam
+
+    try:
+        yield
+    finally:
+        ScorecardAttempt.objects.all().delete()
+        ScorecardDispatch.objects.all().delete()
+        QueuedTask.objects.filter(task_type=SendScorecardTeam.task_type).delete()
+
+
 def assert_storable(field: models.Field[Any, Any], value: object) -> None:
     """The column for this model field takes the value: its type, length, range and NOT NULL, as the database
     checks them on an INSERT (lengths and ranges a plain form field doesn't know about). Fails on a database error."""

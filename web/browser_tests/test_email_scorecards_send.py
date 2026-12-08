@@ -1,39 +1,155 @@
-"""Emailing the scorecards keeps the result on the page: no reload, no clearing."""
+"""Scorecard delivery survives reload and updates status without replacing address drafts."""
 
-import json
+from datetime import date
+from decimal import Decimal
 
 import pytest
+from django.db import transaction
 from django.urls import reverse
+from django.utils import timezone
+from playwright.sync_api import expect
+from registration.models import Event, Season
+from registration.services import set_team_school
+from scoring.models import ScorecardAttempt, ScorecardDispatch, ScoringTemplate, ServiceScore
 
+from core.models import CompetitionConfig
 from core.tests.roles import role_user
+from team.models import Team
 
 from .conftest import create_session_context
-from .table_data import seed_table_data
 
 pytestmark = [pytest.mark.browser, pytest.mark.django_db(transaction=True)]
 
 
-def test_sending_keeps_the_result_up(live_server, pw_browser):
-    admin = role_user("admin")
-    seed_table_data(admin)
-    context = create_session_context(pw_browser, live_server, admin)
-    page = context.new_page()
-    lines = [
-        {"step": "Team 01", "current": 1, "total": 1, "ok": True},
-        {"done": True, "success": True, "message": "Sent 1 scorecard"},
-    ]
-    page.route(
-        f"{live_server.url}{reverse('scoring:stream_email_scorecards')}",
-        lambda route: route.fulfill(
-            status=200, content_type="application/x-ndjson", body="".join(json.dumps(x) + "\n" for x in lines)
-        ),
+@pytest.fixture
+def delivery_page(live_server, pw_browser, settings):
+    settings.SCORECARD_DELIVERY_ENABLED = True
+    operator = role_user("gold_team")
+    season = Season.objects.create(name="Example season", year=2026, is_active=True)
+    event = Event.objects.create(
+        season=season, name="Example event", event_type="invitational", date=date(2026, 1, 10), is_active=True
     )
+    team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
+    info = set_team_school(
+        team, "Example School", contact_email="coach@example.edu", secondary_email="alternate@example.edu"
+    )
+    ScoringTemplate.objects.create(service_max=Decimal("1000"))
+    ServiceScore.objects.create(team=team, service_points=Decimal("490"))
+    event.roster_state = Event.RosterState.FROZEN
+    event.save(update_fields=["roster_state"])
+    config = CompetitionConfig.get_config()
+    CompetitionConfig.objects.filter(pk=config.pk).update(applications_enabled=True, started_this_window=True)
+    context = create_session_context(pw_browser, live_server, operator)
+    page = context.new_page()
+    page.on("dialog", lambda dialog: dialog.accept())
     try:
-        page.goto(live_server.url + reverse("scoring:email_scorecards"))
-        page.get_by_role("button", name="Send").click()
-        page.get_by_text("Sent 1 scorecard").wait_for()
-        page.wait_for_timeout(6000)
-        assert page.get_by_text("Sent 1 scorecard").is_visible(), "the result must stay (no reload, no clearing)"
-        assert page.get_by_role("button", name="Back to Leaderboard").is_visible()
+        yield page, live_server.url, event, info
     finally:
         context.close()
+
+
+def test_delivery_progress_after_reload_and_resend_only_the_selected_address(delivery_page):
+    page, origin, event, info = delivery_page
+    page.goto(origin + reverse("scoring:email_scorecards"))
+    page.get_by_label("Advisory message").fill("Review the scoring notes.")
+    page.get_by_role("button", name="Send Unsent Scorecards").click()
+    expect(page).to_have_url(origin + reverse("scoring:event_scorecard_delivery", args=[event.pk]))
+    page.reload()
+    expect(page.get_by_text("Scorecard delivery in progress", exact=False)).to_be_visible()
+    team_url = origin + reverse(
+        "scoring:event_team_scorecard_delivery", args=[event.pk, info.team.team_number, info.school_id]
+    )
+    page.get_by_role("link", name="Manage Team 01").click()
+    expect(page).to_have_url(team_url)
+    expect(page.get_by_role("button", name="Add Address")).to_be_disabled()
+    draft = page.get_by_label("New delivery address")
+    draft.fill("draft@example.edu")
+    status = page.locator("#scorecard-delivery-status")
+    progress = status.get_by_text(
+        "Delivery in progress. You can leave this page and return to check the results.", exact=True
+    )
+    expect(progress).to_be_visible()
+    expect(status).to_have_attribute("hx-trigger", "load delay:2s")
+    original = ScorecardAttempt.objects.get(address=info.contact_email)
+    assert "Review the scoring notes." in original.payload.text_body
+
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
+    target = page.get_by_role("row").filter(has_text=info.contact_email)
+    expect(target.get_by_role("cell").nth(1)).to_contain_text("Accepted by mail relay")
+    expect(progress).to_have_count(0)
+    expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
+    expect(draft).to_have_value("draft@example.edu")
+    expect(page.get_by_role("button", name="Add Address")).to_be_enabled()
+    page.get_by_role("button", name="Add Address").click()
+    expect(page.get_by_text("Scorecard delivery addresses updated.", exact=True)).to_be_visible()
+    expect(page.get_by_role("row").filter(has_text="draft@example.edu")).to_be_visible()
+    ServiceScore.objects.filter(team=info.team).update(service_points=Decimal("500"))
+    target.get_by_role("button", name=f"Resend Captured Scorecard to {info.contact_email}").click()
+    expect(page.get_by_text("Queued scorecard delivery.", exact=True)).to_be_visible()
+    resend = ScorecardAttempt.objects.get(address=info.contact_email, status=ScorecardAttempt.Status.QUEUED)
+    assert resend.payload_id == original.payload_id
+    assert ScorecardAttempt.objects.filter(address=info.secondary_email).count() == 1
+    assert not ScorecardAttempt.objects.filter(address="draft@example.edu").exists()
+    advisory = page.get_by_label("Advisory message")
+    advisory.fill("Corrected scores.")
+
+    ScorecardAttempt.objects.filter(pk=resend.pk).update(
+        status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now()
+    )
+    expect(target.get_by_role("cell").nth(1)).to_contain_text("Accepted by mail relay")
+    expect(advisory).to_have_value("Corrected scores.")
+    target.get_by_role("button", name=f"Send Current Scorecard to {info.contact_email}").click()
+    expect(page.get_by_text("Queued the current scorecard for delivery.", exact=True)).to_be_visible()
+    corrected = ScorecardAttempt.objects.get(address=info.contact_email, status=ScorecardAttempt.Status.QUEUED)
+    assert corrected.payload.fingerprint != original.payload.fingerprint
+    assert "Corrected scores." in corrected.payload.text_body
+    assert "Review the scoring notes." in original.payload.text_body
+    assert ScorecardAttempt.objects.filter(address=info.secondary_email).count() == 1
+
+
+def test_first_individual_delivery_while_stopped_captures_the_advisory_for_the_selected_address(delivery_page):
+    page, origin, event, info = delivery_page
+    # The persisted Stop state leaves the event open and the roster frozen.
+    config = CompetitionConfig.get_config()
+    CompetitionConfig.objects.filter(pk=config.pk).update(applications_enabled=False, started_this_window=False)
+    team_path = reverse("scoring:event_team_scorecard_delivery", args=[event.pk, info.team.team_number, info.school_id])
+    page.goto(origin + reverse("scoring:email_scorecard", args=[info.team.team_number]))
+    expect(page).to_have_url(origin + team_path)
+    expect(page.get_by_role("heading", name=info.school_name, exact=False)).to_be_visible()
+    page.get_by_label("Advisory message").fill("Please review the score breakdown.")
+    page.get_by_role("button", name=f"Send to {info.contact_email}", exact=True).click()
+    expect(page.get_by_text("Queued scorecard delivery.", exact=True)).to_be_visible()
+    attempt = ScorecardAttempt.objects.get()
+    assert attempt.address == info.contact_email
+    assert "Please review the score breakdown." in attempt.payload.text_body
+
+
+def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(delivery_page):
+    page, origin, event, info = delivery_page
+    event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    page.goto(event_url)
+    page.get_by_role("button", name="Send Unsent Scorecards").click()
+    expect(page.get_by_text("Scorecard delivery in progress", exact=False)).to_be_visible()
+    expect(page.get_by_role("button", name="Resume Delivery")).to_have_count(0)
+
+    with transaction.atomic():
+        Event.objects.filter(pk=event.pk).update(is_active=False, is_finalized=True)
+        ScorecardDispatch.objects.filter(event=event).update(paused_at=timezone.now(), revision=1)
+        ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
+
+    expect(page.get_by_text("No new deliveries can be queued for this closed event.", exact=False)).to_be_visible()
+    expect(page.get_by_role("button", name="Resume Delivery")).to_be_visible()
+    expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
+    page.get_by_role("link", name="View Delivery History for Team 01").click()
+    expect(page.get_by_role("button", name="Add Address")).to_have_count(0)
+    expect(page.get_by_text("No new deliveries can be queued for this closed event.", exact=False)).to_be_visible()
+    expect(page.get_by_role("button", name=f"Send Current Scorecard to {info.contact_email}")).to_have_count(0)
+    page.get_by_role("button", name=f"Cancel Paused Delivery to {info.contact_email}").click()
+    expect(page.get_by_text("Paused delivery canceled.", exact=False)).to_be_visible()
+    expect(page.get_by_role("button", name=f"Cancel Paused Delivery to {info.contact_email}")).to_have_count(0)
+    page.locator("#scorecard-delivery-status").get_by_role("link", name="Scorecard Delivery", exact=True).click()
+    expect(page).to_have_url(event_url)
+    page.get_by_role("button", name="Resume Delivery").click()
+    expect(page.get_by_text("Resumed scorecard delivery for 1 team(s).", exact=True)).to_be_visible()
+    assert ScorecardAttempt.objects.get(address=info.contact_email).status == ScorecardAttempt.Status.CANCELED
+    assert ScorecardAttempt.objects.get(address=info.secondary_email).status == ScorecardAttempt.Status.QUEUED

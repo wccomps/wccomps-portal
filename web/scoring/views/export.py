@@ -1,30 +1,33 @@
 import io
-import logging
 import zipfile
-from collections.abc import Iterator
 
-import weasyprint
-from django.conf import settings
 from django.contrib import messages
-from django.core import mail
-from django.http import HttpRequest, HttpResponse, StreamingHttpResponse
+from django.core.exceptions import BadRequest, ValidationError
+from django.db.models import Exists, OuterRef, Q
+from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
-from django.template.loader import render_to_string
 from django.utils import timezone
-from django.views.decorators.http import require_POST
-from registration.close_out_checks import scorecards_fingerprint
-from registration.models import Event
-from registration.stage import ScorecardsEmailed
+from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_GET, require_POST
+from registration.models import Event, EventTeamAssignment
 
 from core.auth_utils import require_permission
-from core.utils import ndjson_done, ndjson_progress, run_detached
 
 from .. import export
-from ..calculator import Standing, compute_standings, get_leaderboard, get_standing
-from ..forms import ScorecardEmailForm
+from ..calculator import Standing, compute_standings, get_leaderboard
+from ..dispatch import (
+    DeliveryRow,
+    DispatchConflictError,
+    DispatchOverview,
+    delivery_action,
+    dispatch_overview,
+    queue_unsent,
+    resume_dispatch,
+)
+from ..forms import ScorecardDeliveryActionForm, ScorecardDispatchForm, ScorecardResumeForm
+from ..models import ScorecardAttempt
 from ..scorecard import ScorecardPeerContext, build_peer_context, build_scorecard_context
-
-logger = logging.getLogger(__name__)
+from ..scorecard_pdf import render_scorecard_pdf
 
 
 @require_permission("gold_team", error_message="Only Gold Team members can access this")
@@ -60,70 +63,6 @@ def export_scorecards(request: HttpRequest) -> HttpResponse:
     return response
 
 
-def _send_scorecard_email(
-    recipients: list[str], context: dict[str, object], team_number: int, pdf_bytes: bytes
-) -> bool:
-    """Send a scorecard email using Django's email backend."""
-    context = {**context, "ORG_SHORT_NAME": settings.ORG_SHORT_NAME}
-    try:
-        subject = render_to_string("emails/scorecard_subject.txt", context).strip()
-        text_content = render_to_string("emails/scorecard.txt", context)
-        html_content = render_to_string("emails/scorecard.html", context)
-
-        email = mail.EmailMultiAlternatives(
-            subject=subject,
-            body=text_content,
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            to=recipients,
-        )
-        email.attach_alternative(html_content, "text/html")
-        email.attach(f"team-{team_number:02d}-scorecard.pdf", pdf_bytes, "application/pdf")
-        email.send(fail_silently=False)
-        return True
-    except Exception:
-        logger.exception("Failed to send scorecard email to Team %d", team_number)
-        return False
-
-
-def _build_email_context(score: Standing, total_teams: int, custom_message: str = "") -> dict[str, object]:
-    """Build email template context for a team's scorecard."""
-    team = score.team
-    school_name = score.school_name or team.team_name
-
-    return {
-        "event_date": timezone.now(),
-        "school_name": school_name,
-        "team_number": team.team_number,
-        "service_points": score.service_points,
-        "inject_points": score.inject_points,
-        "orange_points": score.orange_points,
-        "red_deductions": score.red_deductions,
-        "incident_recovery_points": score.incident_recovery_points,
-        "sla_penalties": score.sla_penalties,
-        "point_adjustments": score.point_adjustments,
-        "total_score": score.total_score,
-        "rank": score.rank,
-        "total_teams": total_teams,
-        "scorecard_attached": True,
-        "custom_message": custom_message,
-    }
-
-
-def _deny_external_urls(url: str, *_args: object, **_kwargs: object) -> dict[str, object]:
-    """Block all external and local-file URL fetches during WeasyPrint PDF rendering."""
-    raise ValueError(f"External URL fetching is disabled in scorecard PDFs: {url}")
-
-
-def render_scorecard_pdf(
-    context: dict[str, object], request: HttpRequest | None = None, *, template: str = "scoring/scorecard_print.html"
-) -> bytes:
-    """Render a scorecard context to PDF bytes with external URL fetching disabled."""
-    context = {**context, "ORG_SHORT_NAME": settings.ORG_SHORT_NAME}
-    html_string = render_to_string(template, context, request=request)
-    pdf_bytes: bytes = weasyprint.HTML(string=html_string, url_fetcher=_deny_external_urls).write_pdf()
-    return pdf_bytes
-
-
 def _generate_team_pdf(
     score: Standing,
     standings: list[Standing],
@@ -133,125 +72,182 @@ def _generate_team_pdf(
     return render_scorecard_pdf(build_scorecard_context(score, standings, peer_context=peer_context), request=request)
 
 
-def _stream_email_scorecards(request: HttpRequest, custom_message: str = "") -> Iterator[str]:
-    """Generator that sends scorecard emails and yields NDJSON progress."""
-    standings = compute_standings()
-    peer_context = build_peer_context(standings)
-    scores = get_leaderboard(standings)
-    total_teams = len(scores)
-
-    sendable = [(score.team, score, score.school_emails) for score in scores if score.school_emails]
-    # What these scorecards say, from the standings the emails are built from, so Close Out Event can tell
-    # whether the scores changed since
-    event = Event.objects.open()
-    fingerprint = scorecards_fingerprint(event, standings)
-
-    total = len(sendable)
-    if total == 0:
-        yield ndjson_done("No teams with email addresses", success=True)
-        return
-
-    sent = 0
-    failed = 0
-    for i, (team, score, emails) in enumerate(sendable, 1):
-        email_ctx = _build_email_context(score, total_teams, custom_message=custom_message)
-        pdf_bytes = _generate_team_pdf(score, standings, request, peer_context=peer_context)
-        success = _send_scorecard_email(emails, email_ctx, team.team_number, pdf_bytes)
-
-        if success:
-            sent += 1
-            yield ndjson_progress(f"Sent to Team {team.team_number}", i, total)
-        else:
-            failed += 1
-            logger.error("Failed to email scorecard to Team %d", team.team_number)
-            yield ndjson_progress(f"Failed Team {team.team_number}", i, total, ok=False)
-
-    if sent:
-        ScorecardsEmailed(event.pk if event else None, sent, failed, fingerprint).record(request.user.get_username())
-    message = f"Sent {sent}, failed {failed}" if failed else f"Emailed scorecards to {sent} teams"
-    yield ndjson_done(message, success=failed == 0)
+def _dispatch_context(overview: DispatchOverview) -> dict[str, object]:
+    return {
+        "overview": overview,
+        "can_queue": any(row.bulk_address_keys for row in overview.rows),
+    }
 
 
-@require_permission("gold_team", error_message="Only Gold Team members can email scorecards")
-def email_scorecards(request: HttpRequest) -> HttpResponse:
-    """Email scorecards confirmation page (GET only)."""
-    scores = get_leaderboard()
-
-    if not scores:
-        messages.error(request, "No ranked teams yet.")
-        return redirect("leaderboard_page")
-
-    team_rows = [
-        {
-            "team": score.team,
-            "score": score,
-            "school_name": score.school_name,
-            "emails": score.school_emails,
-            "has_email": bool(score.school_emails),
-        }
-        for score in scores
-    ]
-
-    teams_with_email = sum(1 for r in team_rows if r["has_email"])
-    teams_without_email = sum(1 for r in team_rows if not r["has_email"])
-
-    return render(
-        request,
-        "scoring/email_scorecards_confirm.html",
-        {
-            "team_rows": team_rows,
-            "teams_with_email": teams_with_email,
-            "teams_without_email": teams_without_email,
-        },
-    )
+def _overview_for_event(event_id: int | None) -> DispatchOverview:
+    overview = dispatch_overview(event_id)
+    if event_id is not None and (overview.event is None or overview.event.pk != event_id):
+        raise Http404("No such event.")
+    return overview
 
 
+def _team_row(overview: DispatchOverview, team_number: int, school_id: int | None) -> DeliveryRow | None:
+    for rows in (overview.rows, overview.historical_rows):
+        for row in rows:
+            if row.team_number == team_number and row.school_id == school_id:
+                return row
+    return None
+
+
+@require_permission("gold_team")
+@require_GET
+@never_cache
+def email_scorecards(request: HttpRequest, event_id: int | None = None) -> HttpResponse:
+    overview = _overview_for_event(event_id)
+    context = _dispatch_context(overview)
+    if overview.live:
+        context["dispatch_form"] = ScorecardDispatchForm()
+    if event_id is None:
+        attempts = ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=OuterRef("pk"))
+        context["past_events"] = Event.objects.filter(
+            Q(is_finalized=True) | Exists(attempts), is_active=False
+        ).order_by("-date", "-pk")
+        context["landing"] = True
+    return render(request, "scoring/email_scorecards_confirm.html", context)
+
+
+@require_permission("gold_team")
+@require_GET
+@never_cache
+def email_scorecard(
+    request: HttpRequest, team_number: int, event_id: int | None = None, school_id: int | None = None
+) -> HttpResponse:
+    if event_id is None:
+        assignment = EventTeamAssignment.objects.filter(event__is_active=True, team__team_number=team_number)
+        if target := assignment.values_list("event_id", "school_id").first():
+            return _delivery_redirect(target[0], team_number, target[1])
+        messages.error(request, f"Team {team_number} has no school assigned for scorecard delivery.")
+        return redirect("leaderboard_scorecard", team_number=team_number)
+    overview = _overview_for_event(event_id)
+    row = _team_row(overview, team_number, school_id)
+    if row is None:
+        raise Http404("No school delivery history for this team assignment.")
+    return render(request, "scoring/email_scorecard_confirm.html", {"overview": overview, "row": row})
+
+
+@require_permission("gold_team")
+@require_GET
+@never_cache
+def scorecard_delivery_status(request: HttpRequest, event_id: int) -> HttpResponse:
+    overview = _overview_for_event(event_id)
+    return render(request, "scoring/_scorecard_dispatch_status.html", _dispatch_context(overview))
+
+
+@require_permission("gold_team")
+@require_GET
+@never_cache
+def scorecard_team_delivery_status(
+    request: HttpRequest, event_id: int, team_number: int, school_id: int
+) -> HttpResponse:
+    overview = _overview_for_event(event_id)
+    row = _team_row(overview, team_number, school_id)
+    if row is None:
+        return render(request, "scoring/_scorecard_event_changed.html")
+    return render(request, "scoring/_scorecard_team_status.html", {"overview": overview, "row": row})
+
+
+def _delivery_redirect(
+    event_id: int | None = None, team_number: int | None = None, school_id: int | None = None
+) -> HttpResponse:
+    if event_id is None:
+        return redirect("scoring:email_scorecards")
+    if team_number is not None and school_id is not None:
+        return redirect("scoring:event_team_scorecard_delivery", event_id, team_number, school_id)
+    return redirect("scoring:event_scorecard_delivery", event_id)
+
+
+def _refused_delivery(request: HttpRequest, event_id: int | None, team_number: int | None) -> HttpResponse:
+    # The submitted team page may no longer be available after the event closes.
+    if event_id is None or not Event.objects.filter(pk=event_id).exists():
+        return _delivery_redirect()
+    if team_number is not None:
+        messages.info(request, "Reopen the team from Scorecard Delivery to review its current status.")
+    return _delivery_redirect(event_id)
+
+
+@require_permission("gold_team")
 @require_POST
-@require_permission("gold_team", error_message="Only Gold Team members can email scorecards")
-def stream_email_scorecards(request: HttpRequest) -> StreamingHttpResponse:
-    """Stream scorecard email sending progress as NDJSON."""
-    form = ScorecardEmailForm(request.POST)
-    custom_message = form.get_custom_message()
-    return StreamingHttpResponse(
-        run_detached(_stream_email_scorecards(request, custom_message=custom_message)),
-        content_type="application/x-ndjson",
-    )
-
-
-@require_permission("gold_team", error_message="Only Gold Team members can email scorecards")
-def email_scorecard(request: HttpRequest, team_number: int) -> HttpResponse:
-    """Email scorecard to a single team. GET shows confirmation, POST sends."""
-    standings = compute_standings()
-    score = get_standing(team_number, standings)
-    team = score.team
-    emails = score.school_emails
-    school_name = score.school_name
-
-    if not emails:
-        messages.error(request, f"Team {team_number} has no school info / contact email.")
-        return redirect("leaderboard_scorecard", team_number=team_number)
-
-    if request.method == "POST":
-        form = ScorecardEmailForm(request.POST)
-        custom_message = form.get_custom_message()
-        email_ctx = _build_email_context(score, len(get_leaderboard(standings)), custom_message=custom_message)
-        pdf_bytes = _generate_team_pdf(score, standings, request)
-
-        success = _send_scorecard_email(emails, email_ctx, team_number, pdf_bytes)
-
-        if success:
-            messages.success(request, f"Scorecard emailed to {', '.join(emails)}.")
+def queue_scorecard_delivery(request: HttpRequest, team_number: int | None = None) -> HttpResponse:
+    form = ScorecardDispatchForm(request.POST)
+    if not form.is_valid():
+        raise BadRequest("Confirm the recipients before queuing scorecards.")
+    try:
+        queued = queue_unsent(
+            event_id=form.cleaned_data["event_id"],
+            roster_token=form.cleaned_data["roster_token"],
+            actor=request.user.get_username(),
+            custom_message=form.cleaned_data["custom_message"],
+            team_number=team_number,
+            confirm_legacy=form.cleaned_data["confirm_legacy"],
+        )
+    except DispatchConflictError as exc:
+        messages.error(request, str(exc))
+        return _refused_delivery(request, form.cleaned_data["event_id"], team_number)
+    except ValidationError:
+        messages.error(request, "The advisory message contains an unsupported character.")
+        return _refused_delivery(request, form.cleaned_data["event_id"], team_number)
+    else:
+        if queued:
+            messages.success(request, f"Queued scorecard delivery for {queued} team(s).")
         else:
-            messages.error(request, f"Failed to email scorecard to Team {team_number}.")
+            messages.info(request, "No scorecards eligible for safe bulk delivery.")
+    return _delivery_redirect(form.cleaned_data["event_id"], team_number, form.cleaned_data["school_id"])
 
-        return redirect("leaderboard_scorecard", team_number=team_number)
 
-    return render(
-        request,
-        "scoring/email_scorecard_confirm.html",
-        {
-            "team": team,
-            "school_name": school_name,
-            "emails": emails,
-        },
-    )
+@require_permission("gold_team")
+@require_POST
+def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpResponse:
+    form = ScorecardDeliveryActionForm(request.POST)
+    valid = form.is_valid()
+    event_id = form.cleaned_data.get("event_id")
+    school_id = form.cleaned_data.get("school_id")
+    if not valid:
+        for errors in form.errors.values():
+            for error in errors:
+                messages.error(request, str(error))
+        return _refused_delivery(request, event_id, team_number)
+    try:
+        delivery_action(team_number=team_number, actor=request.user.get_username(), **form.cleaned_data)
+    except DispatchConflictError as exc:
+        messages.error(request, str(exc))
+        return _refused_delivery(request, event_id, team_number)
+    except ValidationError as exc:
+        for error in exc.messages:
+            messages.error(request, error)
+        return _refused_delivery(request, event_id, team_number)
+    else:
+        action = form.cleaned_data["action"]
+        if action in {"send", "resend"}:
+            messages.success(request, "Queued scorecard delivery.")
+        elif action == "send_current":
+            messages.success(request, "Queued the current scorecard for delivery.")
+        elif action == "cancel_paused":
+            messages.success(request, "Paused delivery canceled. No email was sent by this action.")
+        elif action.startswith("reconcile_"):
+            messages.success(request, "Submission outcome recorded. No email was sent by this action.")
+        else:
+            messages.success(request, "Scorecard delivery addresses updated.")
+    return _delivery_redirect(event_id, team_number, school_id)
+
+
+@require_permission("gold_team")
+@require_POST
+def resume_scorecard_delivery(request: HttpRequest) -> HttpResponse:
+    form = ScorecardResumeForm(request.POST)
+    if not form.is_valid():
+        raise BadRequest("Confirm before resuming scorecard delivery.")
+    try:
+        queued = resume_dispatch(event_id=form.cleaned_data["event_id"], revision=form.cleaned_data["revision"])
+    except DispatchConflictError as exc:
+        messages.error(request, str(exc))
+    else:
+        if queued:
+            messages.success(request, f"Resumed scorecard delivery for {queued} team(s).")
+        else:
+            messages.success(request, "Pause cleared. There were no paused deliveries to resume.")
+    return _delivery_redirect(form.cleaned_data["event_id"])

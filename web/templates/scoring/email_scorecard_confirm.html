@@ -1,36 +1,23 @@
 {% extends "admin/base_site.html" %}
 {% load cotton %}
 {% block title %}
-    Email Scorecard - Team {{ team.team_number|stringformat:"02d" }}
+    Scorecard Delivery for Team {{ row.team_number|stringformat:"02d" }}
 {% endblock title %}
 {% block content %}
     <div id="content-main">
-        <c-page_header title="Email Scorecard"
-                       parent_url="{% url 'leaderboard_page' %}"
-                       parent_label="Leaderboard" />
+        <c-page_header title="Team {{ row.team_number|stringformat:'02d' }} Scorecard Delivery"
+                       parent_url="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}"
+                       parent_label="Scorecard Delivery" />
         <c-module>
-            <c-alert variant="warning">
-                Email the scorecard PDF for Team {{ team.team_number }} ({{ school_name }}) to:
-                <strong>{{ emails|join:", " }}</strong>
-            </c-alert>
-            <c-form>
-                {% csrf_token %}
-                <c-form_field label="Advisory Message"
-                              id="id_custom_message"
-                              help_text="Optional message to include in the email body. Leave blank to omit.">
-                    <textarea name="custom_message"
-                              id="id_custom_message"
-                              class="vLargeTextField"
-                              rows="5"></textarea>
-                </c-form_field>
-                <c-button_row class="mt-20 justify-end">
-                    <c-link href="{% url 'leaderboard_scorecard' team.team_number %}"
-                            variant="cancel">Cancel</c-link>
-                    <c-button type="submit" variant="primary">
-                        Send Email
-                    </c-button>
-                </c-button_row>
-            </c-form>
+            <h2>{{ row.school_name }} · {{ overview.event.name }}</h2>
+            {% include "scoring/_scorecard_team_status.html" %}
         </c-module>
     </div>
+    <script>
+        document.addEventListener('formdata', (event) => {
+            if (event.target.dataset.scorecardAdvisory === 'true') {
+                event.formData.set('custom_message', document.getElementById('id_custom_message').value);
+            }
+        }, true);
+    </script>
 {% endblock content %}

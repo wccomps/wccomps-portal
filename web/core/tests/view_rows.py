@@ -9,6 +9,7 @@ from core.tests import (
     test_properties_views_orange,
     test_properties_views_packets,
     test_properties_views_registration,
+    test_properties_views_scorecard_delivery,
     test_properties_views_scoring,
     test_properties_views_ticketing,
 )
@@ -20,6 +21,7 @@ VIEW_MODULES = (
     test_properties_views_orange,
     test_properties_views_packets,
     test_properties_views_registration,
+    test_properties_views_scorecard_delivery,
     test_properties_views_scoring,
     test_properties_views_ticketing,
 )

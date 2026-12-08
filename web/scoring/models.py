@@ -756,3 +756,102 @@ class ScoringExclusion(models.Model):
 
     def __str__(self) -> str:
         return f"{self.team.team_name} excluded"
+
+
+class ScorecardDispatch(models.Model):
+    """The scorecard ledger and mail pause for one event."""
+
+    event = models.OneToOneField("registration.Event", on_delete=models.CASCADE, related_name="scorecard_dispatch")
+    legacy = models.BooleanField(default=False)
+    paused_at = models.DateTimeField(null=True, blank=True)
+    revision = models.PositiveIntegerField(default=0)
+
+
+class ScorecardDelivery(models.Model):
+    """The history for a school in a team slot at one event, even if the slot is later reassigned."""
+
+    dispatch = models.ForeignKey(ScorecardDispatch, on_delete=models.CASCADE, related_name="deliveries")
+    team = models.ForeignKey("team.Team", on_delete=models.PROTECT)
+    school = models.ForeignKey("registration.School", on_delete=models.PROTECT)
+    team_number = models.PositiveSmallIntegerField()
+    school_name = models.CharField(max_length=255)
+    payload = models.ForeignKey("ScorecardPayload", null=True, on_delete=models.SET_NULL, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["dispatch", "school", "team_number"], name="scorecard_one_delivery_per_school_slot"
+            )
+        ]
+
+
+class ScorecardPayload(models.Model):
+    """Immutable contents captured for a school's scorecard email and attachment."""
+
+    delivery = models.ForeignKey(ScorecardDelivery, on_delete=models.CASCADE, related_name="payloads")
+    subject = models.TextField()
+    text_body = models.TextField()
+    html_body = models.TextField()
+    pdf_html = models.TextField()
+    fingerprint = models.CharField(max_length=64)
+
+
+class ScorecardRecipient(models.Model):
+    """A registration default or an explicit delivery address. Removing it keeps its attempts."""
+
+    delivery = models.ForeignKey(ScorecardDelivery, on_delete=models.CASCADE, related_name="recipients")
+    address = models.EmailField()
+    address_key = models.TextField()
+    enabled = models.BooleanField(default=True)
+    bulk_eligible = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["delivery", "address_key"],
+                condition=models.Q(enabled=True),
+                name="scorecard_one_active_address",
+            )
+        ]
+
+
+class ScorecardAttempt(models.Model):
+    """An address submission and its outcome. A deliberate resend appends a new attempt."""
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        SENDING = "sending", "Sending"
+        ACCEPTED = "accepted", "Accepted by mail relay"
+        FAILED = "failed", "Not accepted by mail relay"
+        UNKNOWN = "unknown", "Needs reconciliation"
+        PAUSED = "paused", "Mail paused"
+        CANCELED = "canceled", "Canceled while paused"
+
+    class Reconciliation(models.TextChoices):
+        ACCEPTED = "accepted", "Confirmed accepted"
+        FAILED = "failed", "Confirmed not accepted"
+
+    recipient = models.ForeignKey(ScorecardRecipient, on_delete=models.PROTECT, related_name="attempts")
+    task = models.ForeignKey("core.QueuedTask", null=True, on_delete=models.SET_NULL, related_name="+")
+    payload = models.ForeignKey(ScorecardPayload, on_delete=models.RESTRICT, related_name="attempts")
+    address = models.EmailField()
+    requested_by = models.CharField(max_length=255)
+    requested_at = models.DateTimeField(auto_now_add=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.QUEUED)
+    detail = models.TextField(blank=True)
+    reconciliation = models.CharField(max_length=8, choices=Reconciliation.choices, blank=True)
+    reconciled_by = models.CharField(max_length=255, blank=True)
+    reconciled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-pk"]
+        indexes = [models.Index(fields=["task", "status"], name="scorecard_attempt_task_status")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["recipient"],
+                condition=models.Q(status__in=["queued", "sending", "paused"]),
+                name="scorecard_one_active_attempt",
+            )
+        ]

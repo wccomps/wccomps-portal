@@ -180,6 +180,20 @@ class SchoolInfoAdmin(PortalModelAdmin[SchoolInfo]):
     def has_delete_permission(self, request: HttpRequest, obj: SchoolInfo | None = None) -> bool:
         return False
 
+    def changeform_view(
+        self,
+        request: HttpRequest,
+        object_id: str | None = None,
+        form_url: str = "",
+        extra_context: dict[str, object] | None = None,
+    ) -> HttpResponse:
+        if request.method == "POST":
+            # Take the same lock as dispatch before reading or changing the school's current contacts.
+            with transaction.atomic():
+                school_list_lock()
+                return super().changeform_view(request, object_id, form_url, extra_context)
+        return super().changeform_view(request, object_id, form_url, extra_context)
+
     def save_model(self, request: HttpRequest, obj: SchoolInfo, form: ModelForm[SchoolInfo], change: bool) -> None:
         # Only what this page edits: a full save could write back a password or school changed since it loaded
         obj.save(update_fields=["contact_email", "secondary_email", "notes", "updated_at"])

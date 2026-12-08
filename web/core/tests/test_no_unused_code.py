@@ -233,6 +233,9 @@ CODE_EXCEPTIONS = {
     "*:option_template_name": "Django's choice widgets read it for each option",
     "*:use_required_attribute": "Django calls a widget's use_required_attribute as it renders the field",
     "bot/client.py:message_content": "discord.py reads the intent when the bot connects",
+    "web/scoring/dispatch_worker.py:_get_socket": "smtplib.SMTP.connect invokes the subclass's socket factory",
+    "web/scoring/dispatch_worker.py:readable": "io.BufferedReader checks its raw stream's readability",
+    "web/scoring/dispatch_worker.py:readinto": "io.BufferedReader fills its buffer through the raw stream's readinto",
     # Django
     "@admin.register": "Django admin registers the class through its decorator",
     "@*.register_lookup": "Django registers a field lookup through its decorator",

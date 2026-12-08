@@ -305,17 +305,24 @@ def test_legacy_start_keeps_refusing_an_active_unassigned_slot_until_deactivatio
 
 
 @pytest.mark.parametrize("saved_team_number", [1, 3])
-def test_start_preserves_saved_results_without_marking_prestart_evidence(
-    authentik, config, open_event, saved_team_number
-):
+def test_start_keeps_official_results_school_and_slot_bound(authentik, config, open_event, saved_team_number):
+    from scoring.dispatch import dispatch_overview
+
     school = open_event.team_assignments.get(team__team_number=1).school
-    saved = open_event.results.create(school=school, team_number=saved_team_number, total_score=5, scorecard={})
+    open_event.results.create(school=school, team_number=saved_team_number, total_score=5, scorecard={})
     Ticket.objects.create(team=Team.objects.get(team_number=2), title="Prior support", ticket_number="T002-001")
 
     assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
     assert not open_event.team_assignments.filter(prestart_score_evidence=True).exists()
-    saved.refresh_from_db()
-    assert (saved.school_id, saved.team_number) == (school.pk, saved_team_number)
+    ServiceScore.objects.create(team=Team.objects.get(team_number=2), service_points=8)
+
+    saved, omitted, same_slot = dispatch_overview().rows
+    if saved_team_number == 1:
+        assert saved.current_saved
+    else:
+        assert saved.source_error == "This school's saved scorecard is for a different team number."
+    assert omitted.source_error == "This school has no recorded final scorecard."
+    assert same_slot.source_error == "This school has no recorded final scorecard."
 
 
 @pytest.mark.parametrize("evidence", ["live scores", "draft incident"])
@@ -373,10 +380,11 @@ def test_existing_ticket_at_first_start_only_blocks_its_slot(authentik, config, 
     assert list(open_event.team_assignments.filter(prestart_score_evidence=True)) == [first]
 
 
-def test_charging_an_approved_zero_ticket_after_handover_preserves_prestart_evidence(
+def test_approved_zero_ticket_charged_after_handover_cannot_enter_a_live_scorecard(
     authentik, config, open_event, client, ticketing_admin_user
 ):
     from registration.services import set_team_school
+    from scoring.dispatch import dispatch_overview
 
     team = Team.objects.get(team_number=1)
     ticket = Ticket.objects.create(
@@ -387,7 +395,11 @@ def test_charging_an_approved_zero_ticket_after_handover_preserves_prestart_evid
         is_approved=True,
     )
     set_team_school(team, "Replacement School", contact_email="captain@example.test")
+    other_team = Team.objects.get(team_number=2)
+    set_team_school(other_team, "Example School 2", contact_email="coach@example.test")
     assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
+    ServiceScore.objects.create(team=team, service_points=8)
+    ServiceScore.objects.create(team=other_team, service_points=8)
 
     client.force_login(ticketing_admin_user)
     response = client.post(reverse("ticket_adjust_points", args=[ticket.ticket_number]), {"points_charged": "5"})
@@ -395,9 +407,12 @@ def test_charging_an_approved_zero_ticket_after_handover_preserves_prestart_evid
     ticket.refresh_from_db()
     assert ticket.is_approved and ticket.points_charged == 5
 
-    (replacement,) = open_event.team_assignments.filter(prestart_score_evidence=True)
-    assert replacement.team_id == team.pk
-    assert replacement.school.name == "Replacement School"
+    replacement, other, _ = dispatch_overview().rows
+    assert replacement.school_name == "Replacement School"
+    assert replacement.source_error == (
+        "This team has scoring or grading evidence from before Start. Only its saved scorecard can be sent."
+    )
+    assert not other.new_delivery_blocker
 
 
 @pytest.mark.parametrize(

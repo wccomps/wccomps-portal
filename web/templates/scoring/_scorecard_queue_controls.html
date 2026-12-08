@@ -1,0 +1,28 @@
+{% load cotton %}
+{% if can_queue %}
+    <input type="hidden" name="confirm" value="1" form="scorecard-dispatch-form">
+    <input type="hidden" name="event_id" value="{{ overview.event.pk }}" form="scorecard-dispatch-form">
+    {% if row %}
+        <input type="hidden" name="school_id" value="{{ row.school_id }}" form="scorecard-dispatch-form">
+    {% endif %}
+    <input type="hidden" name="roster_token" value="{{ overview.roster_token }}" form="scorecard-dispatch-form">
+    <c-button_row class="mt-20">
+        {% if overview.legacy %}
+            <c-button type="submit"
+                      form="scorecard-dispatch-form"
+                      name="confirm_legacy"
+                      value="1"
+                      variant="warning"
+                      data-confirm="Earlier mail was not tracked by address. This may send duplicate mail. Have you checked the provider records and confirmed you want to send to eligible untracked addresses?">
+                Send to Untracked Addresses
+            </c-button>
+        {% else %}
+            <c-button type="submit"
+                      form="scorecard-dispatch-form"
+                      variant="primary"
+                      data-confirm="Queue delivery to eligible school addresses? Bulk delivery skips addresses with recorded attempts and manually changed addresses.">
+                Send Unsent Scorecards
+            </c-button>
+        {% endif %}
+    </c-button_row>
+{% endif %}

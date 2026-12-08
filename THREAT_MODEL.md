@@ -36,6 +36,11 @@ during an event.
    (`web/core/authentik_utils.py` `_store_password`), in the bulk reset CSV (only to whoever ran the reset) and in
    packet emails.
 6. **Scoring integrity**: point adjustments, inject grades, incident and red team scores that decide placings.
+   School scorecard mail also contains private scores, approved feedback, Gold's advisory and recipient addresses.
+   Mail records (`web/scoring/models.py` `ScorecardPayload`, `ScorecardRecipient`, `ScorecardAttempt`) remain in
+   PostgreSQL after Close Out. The delivery and history pages require Gold. Database and backup readers can see those
+   records; protect backups as school records. Dispatch tokens detect stale roster and delivery state; they do not
+   encrypt stored mail.
 7. **`SECRET_KEY` and sessions**: sign sessions, CSRF tokens and OAuth state.
 8. **Registrant contact details**: school contact names and email addresses.
 9. **Availability during an event**: ticketing, box resets and scoring must keep working for every team.
@@ -101,6 +106,7 @@ flowchart LR
     W & K -- "6 API token, team pool only" --> P
     W & K & C -- "7 login session" --> S
     W -- "8 packet emails with passwords" --> M
+    K -- "8 school scorecards to Gold-approved destinations" --> M
     C -- "9 bot token" --> G
     W & K & C -- "10 admin credentials, team accounts only" --> N
     W & K -- "11 competition network config" --> X
@@ -112,10 +118,10 @@ flowchart LR
 
 The worker (`worker/__main__.py`) runs the competition timer (which also reads Quotient's admin-only engine status
 before a scheduled start, for the preflight report it queues as an ops notice), the group refresh, the Quotient sync
-(which reads team VMs from Proxmox and pushes the network config to aweful-proxy) and the worker queue (Nextcloud, and
-the Quotient sync a competition start queues: `web/core/worker_tasks.py` `WorkerQueueProcessor._sync_quotient_metadata`),
-so it holds the Authentik token, the Quotient login, the Proxmox token, the Nextcloud credentials and the aweful-proxy
-token. The chat
+(which reads team VMs from Proxmox and pushes the network config to aweful-proxy) and the worker queue (Nextcloud,
+Quotient metadata and scorecard delivery: `web/core/worker_tasks.py` `WorkerQueueProcessor`).
+It holds the Authentik token, Quotient login, Proxmox token, Nextcloud credentials, aweful-proxy token and SMTP
+credentials. The chat
 process (`chat/__main__.py`) holds the Discord token and the Zulip API key (each when its backend is configured), and
 the same Authentik, Nextcloud and Quotient credentials for its `/competition` and reset commands: `/competition start`
 runs the competition service, which provisions Nextcloud and queues the Quotient metadata sync to the worker rather
@@ -179,7 +185,7 @@ queue Zulip fills with the messages in the streams the bot is subscribed to, so 
 | 7 | Portal to Quotient | I: admin-authenticated check output appears on another team's ticket | The staff-only history view requires the ticket team's stored Authentik group to end in its portal team number and requires exactly one name with that ordinal across the live Quotient roster. This counts alternate names, including exact OIDC group names, before fetching fresh results by DB ID. Invalid, missing or ambiguous mappings fetch no history. Only a unique stored name matching after an exact miss may be retried; the path segment is validated and quoted. Roster and summary errors do not log payloads (`web/ticketing/views/detail.py` `ticket_service_checks`; `web/quotient/client.py` `QuotientClient.resolve_history_team_id`, `is_service_check_name`, `_history_team_roster`, `_team_service_names`). |
 | 7 | Portal to Quotient | I: a team's credentials or box output, read with the admin login, reach the ops channel | The preflight report keeps only each check's team ID, service name and result from the admin-only engine status; a check's error and debug output, which carry the credentials it used and text from the team's box, are never read into the report, its `ops_notice` audit row or its queued `LogToChannel` (`web/quotient/client.py` `_engine_status`; `web/scoring/preflight.py` `preflight_report`). The competition timer reads it 30 and 10 minutes before a scheduled start, with no user trigger (`worker/jobs.py` `_queue_preflight_report`; `web/core/services/competition.py` `due_preflight_report`, `queue_preflight_report`) |
 | 8 | Portal to SMTP | I: a password mailed to the wrong address | Packets go to the school's contact addresses on its `SchoolInfo` (`web/team/models.py` `SchoolInfo.emails`), or to an address gold team enters for a test send; only gold team sends them, and Django admin's send actions only Discord admins reach (`web/packets/views.py` `packet_action`, `packet_resend_team`; `web/packets/admin.py` `PacketAdmin.distribute_now`, `PacketDistributionAdmin.retry_failed_emails`; `web/core/admin.py` `AuthentikAdminSite.has_permission`). A resend of failed emails claims each one before sending, so overlapping resends of failures send it once (`web/packets/services.py` `PacketDistributionService._stream_resend`) |
-| 8 | Portal to SMTP | I: a slot's scores mailed to the wrong school | The Gold-only bulk and individual scorecard views pair slot scores with current school contacts (`web/scoring/views/export.py` `stream_email_scorecards`, `email_scorecard`). Locking the roster does not verify which school earned earlier scores. Do not send if attribution is uncertain. |
+| 8 | Worker to SMTP | I: disclosure of confidential school scores | Start locks the event's assignments before enabling access (`web/core/services/competition.py`). Delivery uses a matching saved school card or an eligible slot's frozen roster (`web/scoring/dispatch.py`). Resends use captured content. Authorization, resume and the worker's final check before transmitting the body reject destinations listed exclusively for other schools and ambiguous local-part case variants across schools (`web/scoring/dispatch_worker.py`). Schools may explicitly share the same mailbox. Gold vouches for unlisted overrides. Deleting a school contact does not redirect queued mail; if it creates a contact conflict, submission is blocked. The PDF renderer cannot fetch external resources (`web/scoring/scorecard_pdf.py`). The worker trusts the configured relay and requires certificate-verified TLS to a remote relay. Queue arguments carry the delivery key, not addresses, PDFs or credentials. |
 | 9 | Bot to Discord | I: new team passwords seen by others | A bulk reset's CSVs go only to whoever ran it: as ephemeral followups in Discord (`bot/cogs/admin_competition.py` `AdminCompetitionCog._send_reset_result`), or in the answer to their own request on the web; its ops note names teams, never passwords (`web/core/authentik_utils.py` `_bulk_reset_note`) |
 | 10 | Portal to Nextcloud | E: a provision or teardown reaches a non-team account | Only `team{NN}` with 1 to `MAX_TEAMS` is provisioned or deleted, and answers must be 2xx OCS JSON naming that exact `user_id` (`web/core/nextcloud.py` `_team_account`, `NextcloudManager.provision_team_user`, `NextcloudManager.delete_team_user`, `NextcloudManager._check`, `NextcloudManager._json`, `NextcloudManager._user_id`); operators see `reason_for`, the message alone (`web/core/nextcloud.py` `reason_for`); property tests cover every reader (`web/core/tests/test_properties_readers.py`) |
 | 11 | Portal to aweful-proxy | T, D: a spoofed DNS check answer or unreachable proxy corrupts proxy config or stalls metadata sync | DNS box IP templates are validated as IPv4 addresses; a team domain, from Quotient's expected DNS check records or else from box names, is taken only from host names with valid labels, a letter-led last label, no label containing `xx` (a team placeholder) and no reverse-lookup suffix (`web/scoring/quotient_sync.py` `_parse_dns_box_ip_template`, `_is_host_name`, `_extract_dns_check_network`, `_box_hostname_domain`); proxy push failures are logged without failing `sync_quotient_metadata` (`web/portal/settings.py` `AWEFUL_PROXY_URL`, `AWEFUL_PROXY_TOKEN`; `web/scoring/quotient_sync.py` `_sync_aweful_proxy`) |
@@ -271,6 +277,9 @@ queue Zulip fills with the messages in the streams the bot is subscribed to, so 
    Third-party actions are pinned to commit SHAs and base images to digests (`web/core/tests/test_python_pin.py`), and
    the image runs as uid 1001, not root (`Dockerfile`). Each web container migrates under a Postgres advisory lock, so
    replicas take turns (`web/core/management/commands/prepare_database.py` `Command.handle`).
+   Drain old web senders and in-flight mail before the delivery migration takes its baseline. Enable submissions
+   only after migration and worker replacement. Disabling submissions blocks new sends and resumes, not queued
+   work or an older web version's sender; drain or reconcile pending attempts before rolling back the worker.
 4. A separate private GitOps repository pins that tag; production changes only when a person merges the tag bump there.
    Production secrets live there (a chat backend's credentials, `DISCORD_BOT_TOKEN` or the `ZULIP_*` settings, among
    them), never in this repository. Its configmap also sets the group names, team accounts,

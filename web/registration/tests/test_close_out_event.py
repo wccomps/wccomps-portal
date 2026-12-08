@@ -379,6 +379,10 @@ def test_with_no_event_open_it_creates_and_closes_the_event_for_the_current_scho
         (5, "Example University"),
         (6, "School Two"),
     ]
+    assert {(result.team_number, result.school.name) for result in event.results.select_related("school")} == {
+        (5, "Example University"),
+        (6, "School Two"),
+    }
     for packet, owner in ((sent, event), (sending, event), (draft, None), (stamped, earlier)):
         packet.refresh_from_db()
         assert packet.event == owner

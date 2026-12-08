@@ -1,5 +1,4 @@
-"""What a close-out would freeze unfinished, shown before confirming (never blocking), and the record of the
-scorecards Email Scorecards sent, which those checks compare with the scores."""
+"""Advisory Close Out checks for unfinished work and scorecard delivery coverage."""
 
 from __future__ import annotations
 
@@ -127,9 +126,57 @@ def _scorecard_warnings(event: Event | None, capture: CloseOutCapture | None) ->
     if event is None:
         return [
             CloseOutWarning(
-                "No event is open, so scorecard emails can't be checked: make sure the scorecards went out.", link
+                "Finish grading before Close Out. Scorecard delivery needs an open event and a school roster."
             )
         ]
+    from scoring.dispatch import card_fingerprint
+    from scoring.dispatch_coverage import dispatch_coverage
+
+    cohort = (
+        None
+        if capture is None
+        else {(school, score.team_number) for school, (score, _) in capture.cards.items() if score.rank is not None}
+    )
+    if (coverage := dispatch_coverage(event, ranked=cohort)) is not None:
+        warnings = []
+        if coverage.outstanding:
+            warnings.append(
+                CloseOutWarning(
+                    _sentence(
+                        coverage.outstanding,
+                        "address still needs delivery review",
+                        "addresses still need delivery review",
+                    ),
+                    link,
+                )
+            )
+        if coverage.without_address:
+            warnings.append(
+                CloseOutWarning(
+                    _sentence(
+                        coverage.without_address, "team has no scorecard address", "teams have no scorecard address"
+                    ),
+                    link,
+                )
+            )
+        if coverage.untracked:
+            warnings.append(
+                CloseOutWarning(
+                    _sentence(
+                        coverage.untracked,
+                        "ranked school has no delivery record",
+                        "ranked schools have no delivery record",
+                    ),
+                    link,
+                )
+            )
+        if capture is not None and any(
+            versions != {card_fingerprint(score.team_number, card)}
+            for school, (score, card) in capture.cards.items()
+            if score.rank is not None and (versions := coverage.accepted.get(school))
+        ):
+            warnings.append(CloseOutWarning("An accepted scorecard differs from the card being closed out.", link))
+        return warnings
     saved = capture.saved if capture is not None else event.results.exists()
     emailed = ScorecardsEmailed.latest(event)
     if emailed is None:

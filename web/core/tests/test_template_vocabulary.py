@@ -202,10 +202,6 @@ RAW_MARKUP_EXCEPTIONS: dict[str, str] = {
     "orange_team/check_form.html:<c-form_field>": (
         "Rubric rows Alpine repeats (x-for); c-form_field takes a fixed label and id, these are bound per row"
     ),
-    "scoring/email_scorecards_confirm.html:<c-alert>": (
-        "The send result shown in place, its class bound by Alpine; c-alert's variant is fixed at render and "
-        "c-toast floats in the corner"
-    ),
     "scoring/submit_red_finding.html:<c-button>": (
         "The team picker and the dialog's close button have their own look; c-button would add Django's filled .button"
     ),

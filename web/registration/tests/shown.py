@@ -2,6 +2,7 @@
 
 from datetime import date
 
+from core.models import AuditLog
 from registration.models import Event, Season
 from registration.services import CloseOutOutcome, NewEvent, NewSeason, close_out_capture, close_out_event
 
@@ -15,3 +16,14 @@ def new_event(name: str, day: date, event_type: str, season: NewSeason | None = 
 def close_reviewed_event(target: Event | NewEvent, actor: str) -> CloseOutOutcome:
     event = Event.objects.open()
     return close_out_event(target, actor, preview=close_out_capture(event).preview(event))
+
+
+def legacy_bulk_receipt(event: Event | None, sent: int, failed: int, fingerprint: str) -> None:
+    event_id = event.pk if event else None
+    AuditLog.objects.create(
+        action="scorecards_emailed",
+        admin_user="gold",
+        target_entity="event",
+        target_id=event_id or 0,
+        details={"event": event_id, "teams": sent, "failed": failed, "scorecards_hash": fingerprint},
+    )

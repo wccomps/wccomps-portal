@@ -1,6 +1,6 @@
 """Where the event lifecycle stands: one reading the import, Close Out, Clear leftover data and the pages share."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import ClassVar
 
@@ -32,15 +32,6 @@ class ScorecardsEmailed:
     failed: int
     scorecards_hash: str
 
-    def record(self, actor: str) -> None:
-        AuditLog.objects.create(
-            action=self.ACTION,
-            admin_user=actor,
-            target_entity="event",
-            target_id=self.event or 0,
-            details=asdict(self),
-        )
-
     @classmethod
     def sends(cls, event: Event | None) -> QuerySet[AuditLog]:
         return AuditLog.objects.filter(action=cls.ACTION, details__event=event.pk if event else None)
@@ -64,7 +55,8 @@ STAGE_SENTENCES: dict[Stage, str] = {
     Stage.IDLE: "No event is open and there is no live data.",
     Stage.READY: "{event} is open. No team has scores yet.",
     Stage.PLAYED: "{event} is open and teams have scores.",
-    Stage.UNRECORDED: "No event is open, but teams have scores that are not recorded at any event yet.",
+    Stage.UNRECORDED: "No event is open, but teams have scores that are not recorded at any event yet. "
+    "Finish grading before Close Out. Scorecard delivery requires an event roster.",
     Stage.LEFTOVERS: "No event is open, but there is live data with no scores (Discord links, tickets or orange "
     "assignments) that is not recorded at any event.",
 }
@@ -126,7 +118,7 @@ STAGE_ACTIONS: dict[Stage, tuple[Action, ...]] = {
     Stage.IDLE: (Action.IMPORT,),
     Stage.READY: (Action.SEND_PACKETS, Action.START),
     Stage.PLAYED: (Action.FINISH, Action.CLOSE_OUT),
-    Stage.UNRECORDED: (Action.FINISH, Action.CLOSE_OUT),
+    Stage.UNRECORDED: (Action.CLOSE_OUT,),
     Stage.LEFTOVERS: (Action.CLEAR,),
 }
 
@@ -149,7 +141,7 @@ def scored_teams() -> QuerySet[Team]:
 class EventStage:
     """The stage, the open event, whether the competition runs, whether there is any live data (scores, tickets,
     Discord links, ...), whether any event was closed out before, whether a packet went out for the open event, and
-    whether the scorecards were emailed for the scores now live."""
+    whether there is scorecard delivery coverage or a legacy bulk receipt."""
 
     stage: Stage
     event: Event | None
@@ -228,8 +220,12 @@ class EventStage:
 
 
 def _scorecards_emailed(event: Event | None) -> bool:
-    """Whether Email Scorecards ran for the live scores: for the open event, or with none open, since the live data
-    was last cleared."""
+    """Current ranked schools' submission coverage, or the last release's bulk-send receipt."""
+    if event is not None:
+        from scoring.dispatch_coverage import dispatch_coverage
+
+        if (coverage := dispatch_coverage(event)) is not None:
+            return coverage.complete
     sends = ScorecardsEmailed.sends(event)
     if event is not None:
         return sends.exists()
@@ -266,7 +262,7 @@ def event_stage() -> EventStage:
         live_data=live_data,
         closed_out_before=Event.objects.filter(is_finalized=True).exists(),
         packets_sent=packets_sent(event),
-        scorecards_emailed=scores and _scorecards_emailed(event),
+        scorecards_emailed=(scores or saved) and _scorecards_emailed(event),
         saved_results=saved,
         archive_problem=archive_problem,
     )

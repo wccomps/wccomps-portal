@@ -61,6 +61,29 @@ urlpatterns = [
     path("export/tickets/", views.export_dataset, {"dataset": "tickets"}, name="export_tickets"),
     path("export/scorecards/", views.export_scorecards, name="export_scorecards"),
     path("email-scorecards/", views.email_scorecards, name="email_scorecards"),
-    path("email-scorecards/send/", views.stream_email_scorecards, name="stream_email_scorecards"),
+    path("email-scorecards/<int:event_id>/", views.email_scorecards, name="event_scorecard_delivery"),
+    path("email-scorecards/send/", views.queue_scorecard_delivery, name="queue_scorecard_delivery"),
+    path("email-scorecards/resume/", views.resume_scorecard_delivery, name="resume_scorecard_delivery"),
+    path("email-scorecards/<int:event_id>/status/", views.scorecard_delivery_status, name="scorecard_delivery_status"),
+    path(
+        "email-scorecards/<int:event_id>/team/<int:team_number>/school/<int:school_id>/status/",
+        views.scorecard_team_delivery_status,
+        name="scorecard_team_delivery_status",
+    ),
     path("team/<int:team_number>/scorecard/email/", views.email_scorecard, name="email_scorecard"),
+    path(
+        "email-scorecards/<int:event_id>/team/<int:team_number>/school/<int:school_id>/",
+        views.email_scorecard,
+        name="event_team_scorecard_delivery",
+    ),
+    path(
+        "team/<int:team_number>/scorecard/email/send/",
+        views.queue_scorecard_delivery,
+        name="queue_team_scorecard_delivery",
+    ),
+    path(
+        "team/<int:team_number>/scorecard/email/address/",
+        views.scorecard_delivery_action,
+        name="scorecard_delivery_action",
+    ),
 ]

@@ -11,7 +11,7 @@ from core.auth_utils import has_permission, require_permission
 
 from ..calculator import Standing, compute_standings, get_leaderboard, get_standing
 from ..scorecard import build_scorecard_context
-from .export import render_scorecard_pdf
+from ..scorecard_pdf import render_scorecard_pdf
 
 
 def _heat_levels(values: list[Decimal], *, diverging: bool = False) -> list[int]:

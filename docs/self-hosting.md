@@ -435,16 +435,43 @@ skipped.
 
 ### Email
 
-Packets and scorecards are emailed from `DEFAULT_FROM_EMAIL`, packets with `DEFAULT_REPLY_TO_EMAIL` as Reply-To when
-set. The backend is SMTP with the `EMAIL_*` settings unless `EMAIL_BACKEND` names another.
-`django.core.mail.backends.console.EmailBackend` prints each message to the log instead and sends nothing; packets
-carry team passwords, so use it only for testing.
+Packets use `DEFAULT_FROM_EMAIL` and, when set, `DEFAULT_REPLY_TO_EMAIL`. The packet backend is SMTP unless
+`EMAIL_BACKEND` selects another. The console backend prints packet contents, including team passwords: use it
+only with synthetic data.
+
+Scorecard delivery runs in the **worker**, not in the browser request. Give the worker the SMTP settings, sender
+address and network access required by the relay. The relay must support SMTP AUTH, even on loopback: set
+`EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` on the worker. If the relay restricts senders by IP, check the
+worker's egress.
+
+Before the delivery migration, stop new requests on the old web replicas, let in-flight scorecard sends finish,
+and retire those replicas. The migration marks existing events' mail history untracked; an old web sender could
+otherwise send mail for a new event without leaving an address receipt. Run one worker replica with Recreate.
+Apply migrations and verify the new worker is ready before setting `SCORECARD_DELIVERY_ENABLED=true` on the web
+processes. Before rolling back the worker, disable new submissions and drain or resolve outstanding jobs.
+Scorecards require SMTP; non-loopback relays require certificate-verified TLS. The worker uses its configured
+`DEFAULT_FROM_EMAIL`. `SCORECARD_SEND_CONCURRENCY` limits parallel team jobs (default 3).
 
 Before Start, assign each active team number to a school or deactivate the unused number. Start locks the event's
-assignments; Stop does not unlock them.
-For the first roster-lock upgrade, drain the old web, worker and chat processes before migrating. The migration
-locks any already-open event, even in setup. Finish roster edits first; reconcile scored slots with no assigned
-school on the previous release. Resume writes and scheduled Starts only with roster-aware processes.
+assignments; Stop does not unlock them. For the first roster-lock upgrade, drain the old web, worker and chat
+processes before migrating. The migration locks any already-open event, even in setup. Finish roster edits first;
+reconcile scored slots with no assigned school on the previous release. Resume writes and scheduled Starts only
+with roster-aware processes.
+
+Events open at the roster-lock migration require matching saved school scorecards. A later event with a frozen
+roster and no saved cards can use live scores for slots without pre-Start scoring evidence. Once the event has
+saved cards, delivery uses those cards, not live scores. The delivery migration marks existing events' mail history
+untracked; it does not change score eligibility. Bulk sending to untracked addresses requires Gold's confirmation.
+Close Out does not reopen mail delivery.
+
+Gold can leave the scorecard delivery page and return to see each address's status. Correcting an address there
+does not change school registration or packet contacts. **Accepted** means the relay acknowledged the message,
+not that it arrived in an inbox. If a send is interrupted after submission may have started, check the relay's
+records for that address before reconciling it. Do not resend an entire event to recover one uncertain address.
+Earlier bulk totals are not per-address records. An explicit authentication refusal pauses new submissions for
+that event; work already submitted may still finish. Fix the worker or relay configuration before resuming.
+If a paused destination is no longer correct, cancel that paused attempt before resuming eligible deliveries.
+Sending corrected scores is a separate, deliberate action from resending a captured scorecard.
 
 ### Error alerts
 
