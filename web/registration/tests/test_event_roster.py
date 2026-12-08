@@ -88,6 +88,17 @@ def test_the_open_locked_event_cannot_be_replaced_or_reopened_but_the_next_event
     assert Event.objects.get(pk=next_event.pk).roster_state == Event.RosterState.SETUP
 
 
+def test_a_finalized_event_cannot_be_reopened_even_if_its_roster_was_never_locked(roster):
+    event, _, _ = roster
+    event.close()
+    Event.objects.filter(pk=event.pk).update(is_finalized=True)
+
+    with pytest.raises(EventRosterLockedError, match="cannot be reopened"):
+        event.open()
+    with pytest.raises(ImportBlockedError, match="cannot be reopened"):
+        import_school_list(event, [], "gold")
+
+
 def test_assign_teams_refuses_a_locked_event_with_an_eligible_registration(roster, client, gold_team_user):
     event, first, _ = roster
     registration = TeamRegistration.objects.create(school_name="School Two", status="approved")
@@ -102,15 +113,28 @@ def test_assign_teams_refuses_a_locked_event_with_an_eligible_registration(roste
     assert event.team_assignments.get().team == first
 
 
-def test_admin_can_change_the_team_name_but_not_its_locked_slot(roster, admin_client):
-    event, team, _ = roster
+@pytest.mark.parametrize(
+    ("open_now", "assigned", "number_after"),
+    [(True, True, 1), (True, False, 2), (False, True, 1), (False, False, 5)],
+)
+def test_admin_can_change_the_team_name_but_not_its_locked_slot(roster, admin_client, open_now, assigned, number_after):
+    event, first, second = roster
+    team = first if assigned else second
+    if not open_now:
+        event.close()
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.FROZEN)
     url = reverse("admin:team_team_change", args=[team.pk])
 
     response = admin_client.post(
-        url, {"team_number": 5, "team_name": "Renamed Team", "authentik_group": team.authentik_group, "is_active": "on"}
+        url,
+        {
+            "team_number": 5,
+            "team_name": "Renamed Team",
+            "authentik_group": team.authentik_group,
+            "is_active": "on" if assigned else "",
+        },
     )
 
     assert response.status_code == 302
     team.refresh_from_db()
-    assert (team.team_number, team.team_name) == (1, "Renamed Team")
+    assert (team.team_number, team.team_name) == (number_after, "Renamed Team")

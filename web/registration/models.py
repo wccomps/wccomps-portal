@@ -191,6 +191,10 @@ class EventManager(models.Manager["Event"]):
         """The active event (the database allows one), with its season."""
         return self.filter(is_active=True).select_related("season").first()
 
+    def with_locked_roster(self) -> models.QuerySet[Event]:
+        """Events whose rosters are locked, including past events."""
+        return self.exclude(roster_state=Event.RosterState.SETUP)
+
     @staticmethod
     def _open_for_registration() -> models.Q:
         """Open for registration: accepting registrations, in the active season, not closed out, and before its
@@ -263,6 +267,12 @@ class Event(models.Model):
     def roster_is_locked(self) -> bool:
         return self.roster_state != self.RosterState.SETUP
 
+    def reopen_problem(self) -> str:
+        """Why this closed event cannot be opened, based on this instance's state."""
+        if self.roster_is_locked or self.is_finalized:
+            return f"{self} is closed and cannot be reopened."
+        return ""
+
     @transaction.atomic
     def open(self) -> None:
         """Make this the only active event, under the school list lock. With close, the only writer of is_active."""
@@ -272,8 +282,8 @@ class Event(models.Model):
             self.is_active = True
             return
         target = Event.objects.get(pk=self.pk)
-        if target.roster_is_locked or target.is_finalized:
-            raise EventRosterLockedError(f"{target} is closed and cannot be reopened.")
+        if problem := target.reopen_problem():
+            raise EventRosterLockedError(problem)
         if current is not None:
             if current.roster_is_locked:
                 raise EventRosterLockedError(f"{current} is still open. Close or cancel it before opening another.")

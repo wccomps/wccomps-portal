@@ -178,22 +178,25 @@ def test_django_admin_cannot_add_an_unassigned_charge_but_can_edit_ticket_text(
 
 
 @pytest.mark.parametrize(
-    ("roster_state", "assigned_slots", "can_move"),
+    ("roster_state", "assigned_slots", "open_now", "can_move"),
     [
-        (Event.RosterState.SETUP, [1, 2], True),
-        (Event.RosterState.FROZEN, [1, 2], False),
-        (Event.RosterState.FROZEN, [2], False),
-        (Event.RosterState.LEGACY, [1], False),
+        (Event.RosterState.SETUP, [1, 2], True, True),
+        (Event.RosterState.FROZEN, [1, 2], True, False),
+        (Event.RosterState.FROZEN, [2], True, False),
+        (Event.RosterState.LEGACY, [1], True, False),
+        (Event.RosterState.FROZEN, [1], False, True),
     ],
 )
 def test_django_admin_can_only_move_existing_tickets_before_roster_lock(
-    current_event, setup_teams, admin_user, client, roster_state, assigned_slots, can_move
+    current_event, setup_teams, admin_user, client, roster_state, assigned_slots, open_now, can_move
 ):
     source, target = setup_teams
     for team in setup_teams:
         if team.team_number in assigned_slots:
             current_event.team_assignments.create(team=team, school=School.for_name(f"School {team.team_number}"))
     Event.objects.filter(pk=current_event.pk).update(roster_state=roster_state)
+    if not open_now:
+        current_event.close()
     ticket = Ticket.objects.create(
         team=source, ticket_number="T001-004", title="Earlier support", status=Ticket.STATUS_CANCELLED, is_approved=True
     )

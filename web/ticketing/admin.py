@@ -96,10 +96,7 @@ class _TicketAdminForm(forms.ModelForm[Ticket]):
         team = cleaned.get("team")
         if not isinstance(team, Team):
             return cleaned
-        if (
-            team.pk != self.instance.team_id
-            and Event.objects.filter(is_active=True).exclude(roster_state=Event.RosterState.SETUP).exists()
-        ):
+        if team.pk != self.instance.team_id and Event.objects.with_locked_roster().filter(is_active=True).exists():
             self.add_error("team", "This ticket's team cannot be changed after the event roster is locked.")
             return cleaned
         points = cleaned.get("points_charged")
