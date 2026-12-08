@@ -30,7 +30,7 @@
                 {% if overview.delivery_enabled %}
                     <p>Open an event before queuing scorecard mail.</p>
                 {% else %}
-                    <c-alert variant="warning">Scorecard delivery is disabled for rollout.</c-alert>
+                    {% include "scoring/_scorecard_event_notices.html" %}
                 {% endif %}
             {% endif %}
             {% if past_events %}

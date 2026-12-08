@@ -1,5 +1,5 @@
 {% load cotton %}
-{% if not overview.live %}
+{% if overview.event and not overview.live %}
     <p>No new deliveries can be queued for this closed event. Deliveries already queued can still be sent.</p>
 {% endif %}
 {% if not overview.delivery_enabled %}

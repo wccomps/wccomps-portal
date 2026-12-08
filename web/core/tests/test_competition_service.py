@@ -395,9 +395,11 @@ def test_approved_zero_ticket_charged_after_handover_cannot_enter_a_live_scoreca
         is_approved=True,
     )
     set_team_school(team, "Replacement School", contact_email="captain@example.test")
+    other_team = Team.objects.get(team_number=2)
+    set_team_school(other_team, "Example School 2", contact_email="coach@example.test")
     assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
     ServiceScore.objects.create(team=team, service_points=8)
-    ServiceScore.objects.create(team=Team.objects.get(team_number=2), service_points=8)
+    ServiceScore.objects.create(team=other_team, service_points=8)
 
     client.force_login(ticketing_admin_user)
     response = client.post(reverse("ticket_adjust_points", args=[ticket.ticket_number]), {"points_charged": "5"})

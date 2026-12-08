@@ -265,6 +265,11 @@ def test_rollout_switch_blocks_reviewed_posts_and_displays_settled_pause(client,
     client.post(reverse("scoring:resume_scorecard_delivery"), {"event_id": event.pk, "revision": 1, "confirm": "1"})
     assert ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.PAUSED).count() == 3
 
+    event.close()
+    landing = client.get(reverse("scoring:email_scorecards"))
+    assert disabled_notice in landing.content
+    assert b"this closed event" not in landing.content
+
 
 def test_paused_dispatch_keeps_polling_only_the_team_with_a_submission_in_progress(client, roster):
     event, (first, second, _) = roster
