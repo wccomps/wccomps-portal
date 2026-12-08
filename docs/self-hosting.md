@@ -444,18 +444,25 @@ address and network access required by the relay. The relay must support SMTP AU
 `EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` on the worker. If the relay restricts senders by IP, check the
 worker's egress.
 
-Run one worker replica with the Recreate deployment strategy. Apply the migrations, replace the old worker, and
-verify the new worker is ready before setting `SCORECARD_DELIVERY_ENABLED=true` on the web processes. It defaults
-to false: workers from before this feature cannot process scorecard jobs. Before rolling the worker back, disable
-new submissions on every web replica and drain or resolve the outstanding jobs with the capable worker.
+Before the delivery migration, stop new requests on the old web replicas, let in-flight scorecard sends finish,
+and retire those replicas. The migration marks existing events' mail history untracked; an old web sender could
+otherwise send mail for a new event without leaving an address receipt. Run one worker replica with Recreate.
+Apply migrations and verify the new worker is ready before setting `SCORECARD_DELIVERY_ENABLED=true` on the web
+processes. Before rolling back the worker, disable new submissions and drain or resolve outstanding jobs.
 Scorecards require SMTP; non-loopback relays require certificate-verified TLS. The worker uses its configured
 `DEFAULT_FROM_EMAIL`. `SCORECARD_SEND_CONCURRENCY` limits parallel team jobs (default 3).
 
 Before Start, assign each active team number to a school or deactivate the unused number. Start locks the event's
-assignments; Stop does not unlock them. If a slot already had scores, grading in progress, or a ticket that could
-still incur a charge, Gold can queue mail for it only if the matching school scorecard was already saved while
-the event is open. Otherwise no new mail can be queued for that slot. For events already open at upgrade, this
-restriction applies to every slot. Close Out does not reopen mail delivery.
+assignments; Stop does not unlock them. For the first roster-lock upgrade, drain the old web, worker and chat
+processes before migrating. The migration locks any already-open event, even in setup. Finish roster edits first;
+reconcile scored slots with no assigned school on the previous release. Resume writes and scheduled Starts only
+with roster-aware processes.
+
+Events open at the roster-lock migration require matching saved school scorecards. A later event with a frozen
+roster and no saved cards can use live scores for slots without pre-Start scoring evidence. Once the event has
+saved cards, delivery uses those cards, not live scores. The delivery migration marks existing events' mail history
+untracked; it does not change score eligibility. Bulk sending to untracked addresses requires Gold's confirmation.
+Close Out does not reopen mail delivery.
 
 Gold can leave the scorecard delivery page and return to see each address's status. Correcting an address there
 does not change school registration or packet contacts. **Accepted** means the relay acknowledged the message,

@@ -14,7 +14,8 @@ class Command(BaseCommand):
         created_count = 0
         updated_count = 0
         school_list_lock()
-        frozen = Event.objects.filter(is_active=True, roster_state=Event.RosterState.FROZEN).exists()
+        event = Event.objects.open()
+        roster_locked = event is not None and event.roster_is_locked
 
         for team_num in range(1, MAX_TEAMS + 1):
             team_name = default_team_name(team_num)
@@ -25,7 +26,7 @@ class Command(BaseCommand):
                 defaults={
                     "team_name": team_name,
                     "authentik_group": authentik_group,
-                    "is_active": not frozen,
+                    "is_active": not roster_locked,
                 },
             )
 

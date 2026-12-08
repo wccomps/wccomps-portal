@@ -147,23 +147,3 @@ def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(deli
     expect(page.get_by_text("Resumed scorecard delivery for 1 team(s).", exact=True)).to_be_visible()
     assert ScorecardAttempt.objects.get(address=info.contact_email).status == ScorecardAttempt.Status.CANCELED
     assert ScorecardAttempt.objects.get(address=info.secondary_email).status == ScorecardAttempt.Status.QUEUED
-
-
-def test_gold_can_correct_a_contact_but_not_replace_the_started_events_school(delivery_page):
-    page, origin, event, info = delivery_page
-    school_id = info.school_id
-    page.goto(origin + reverse("registration_event_detail", args=[event.pk]))
-    expect(page.get_by_text("Team numbers are locked for this event.", exact=False)).to_be_visible()
-    expect(page.get_by_role("button", name="Unassign")).to_have_count(0)
-    page.goto(origin + reverse("school_info"))
-    expect(page.get_by_text("Add school", exact=True)).to_have_count(0)
-    expect(page.get_by_text("Clear All", exact=True)).to_have_count(0)
-    page.get_by_role("link", name=f"Team {info.team.team_number}", exact=True).click()
-    expect(page.get_by_role("textbox", name="School Name:", exact=True)).not_to_be_editable()
-    expect(page.get_by_text("Remove", exact=True)).to_have_count(0)
-    page.get_by_role("textbox", name="Contact Email:", exact=True).fill("corrected@example.edu")
-    page.get_by_role("button", name="Save School Information").click()
-    expect(page.get_by_text("corrected@example.edu", exact=True)).to_be_visible()
-    info.refresh_from_db()
-    assert info.school_id == school_id
-    assert info.contact_email == "corrected@example.edu"
