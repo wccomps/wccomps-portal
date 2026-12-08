@@ -3,8 +3,11 @@ Discord holds only what one filed on the web may."""
 
 from collections.abc import Iterable, Mapping
 
+from django.db import transaction
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 from scoring.quotient_sync import ticket_infrastructure
 
+from bot.permissions import TeamBinding, team_submission
 from team.models import Team
 from ticketing.forms import CreateTicketForm, TicketResolveForm
 from ticketing.models import Ticket, TicketCategory
@@ -24,21 +27,33 @@ def read_resolution(notes: str, points: str) -> tuple[str, int | None] | str:
     return form.cleaned_data["resolution_notes"], form.cleaned_data["points_override"]
 
 
+@transaction.atomic
 def file_ticket(
-    team: Team,
+    target: Team | int,
     category: str,
     *,
-    staff: bool,
     actor: str,
+    expected: TeamBinding | None = None,
     description: str = "",
     hostname: str = "",
     ip_address: str = "",
     service_name: str = "",
 ) -> tuple[Ticket, TicketCategory] | str:
-    """File a ticket with the fields cleaned as the web form cleans them: the ticket (its thread task queued) and its
-    category, or why not: a field the form refuses, or the team's ticket rate limit. A team files only in the
-    categories teams may create and within the rate limit; staff in any, past it (as on the web)."""
+    """File using the web form's rules. Staff pass a team; team submissions pass the Discord user ID so the
+    account's seat is resolved under the school-list lock, held through insertion."""
     from ticketing.utils import TicketRateLimitError, create_ticket_atomic
+
+    if isinstance(target, Team):
+        staff = True
+        if not try_school_list_read_lock():
+            return SCHOOL_LIST_BUSY
+        team = target
+    else:
+        staff = False
+        member = team_submission(target, expected)
+        if isinstance(member, str):
+            return member
+        team = member.team
 
     box_ip_map: dict[str, str] | None = None
     service_choices: list[dict[str, str]] = []

@@ -551,6 +551,7 @@ class Discord:
         interaction.client = self.bot
         interaction.message = message
         interaction.data = data or {}
+        interaction.extras = {}
         response = FakeResponse(self, interaction)
         response.component = component
         interaction.response = response

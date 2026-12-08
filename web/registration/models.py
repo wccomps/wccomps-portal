@@ -210,6 +210,10 @@ class EventManager(models.Manager["Event"]):
         )
 
 
+class EventRosterLockedError(Exception):
+    """The event's roster can no longer be changed."""
+
+
 class Event(models.Model):
     EVENT_TYPE_CHOICES = [
         ("invitational", "Invitational"),
@@ -217,6 +221,11 @@ class Event(models.Model):
         ("regional", "Regional"),
         ("state", "State"),
     ]
+
+    class RosterState(models.TextChoices):
+        SETUP = "setup", "Setup"
+        FROZEN = "frozen", "Frozen"
+        LEGACY = "legacy", "Legacy"
 
     season = models.ForeignKey(Season, on_delete=models.CASCADE, related_name="events")
     objects = EventManager()
@@ -230,6 +239,7 @@ class Event(models.Model):
     registration_deadline = models.DateTimeField(null=True, blank=True)
     is_active = models.BooleanField(default=False)
     is_finalized = models.BooleanField(default=False)
+    roster_state = models.CharField(max_length=6, choices=RosterState.choices, default=RosterState.SETUP)
     max_teams = models.IntegerField(default=50)
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -249,14 +259,27 @@ class Event(models.Model):
     def __str__(self) -> str:
         return f"{self.name} ({self.season.name})"
 
+    @property
+    def roster_is_locked(self) -> bool:
+        return self.roster_state != self.RosterState.SETUP
+
     @transaction.atomic
     def open(self) -> None:
         """Make this the only active event, under the school list lock. With close, the only writer of is_active."""
         school_list_lock()
-        Event.objects.exclude(pk=self.pk).filter(is_active=True).update(is_active=False)
-        if not self.is_active:
+        current = Event.objects.open()
+        if current == self:
             self.is_active = True
-            self.save(update_fields=["is_active", "updated_at"])
+            return
+        target = Event.objects.get(pk=self.pk)
+        if target.roster_is_locked or target.is_finalized:
+            raise EventRosterLockedError(f"{target} is closed and cannot be reopened.")
+        if current is not None:
+            if current.roster_is_locked:
+                raise EventRosterLockedError(f"{current} is still open. Close or cancel it before opening another.")
+            current.close()
+        self.is_active = True
+        self.save(update_fields=["is_active", "updated_at"])
 
     @transaction.atomic
     def close(self) -> None:
@@ -320,6 +343,7 @@ class EventTeamAssignment(models.Model):
     )
     team = models.ForeignKey("team.Team", on_delete=models.CASCADE, related_name="event_assignments")
     assigned_at = models.DateTimeField(auto_now_add=True)
+    prestart_score_evidence = models.BooleanField(default=False)
 
     class Meta:
         constraints = [

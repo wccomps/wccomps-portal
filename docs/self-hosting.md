@@ -440,6 +440,12 @@ set. The backend is SMTP with the `EMAIL_*` settings unless `EMAIL_BACKEND` name
 `django.core.mail.backends.console.EmailBackend` prints each message to the log instead and sends nothing; packets
 carry team passwords, so use it only for testing.
 
+Before Start, assign each active team number to a school or deactivate the unused number. Start locks the event's
+assignments; Stop does not unlock them.
+For the first roster-lock upgrade, drain the old web, worker and chat processes before migrating. The migration
+locks any already-open event, even in setup. Finish roster edits first; reconcile scored slots with no assigned
+school on the previous release. Resume writes and scheduled Starts only with roster-aware processes.
+
 ### Error alerts
 
 `DISCORD_ERROR_WEBHOOK_URL`, a Discord channel webhook (https only), gets an alert for each server error and each

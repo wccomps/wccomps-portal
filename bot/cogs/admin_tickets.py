@@ -98,7 +98,6 @@ class AdminTicketsCog(commands.Cog):
             file_ticket,
             team,
             category,
-            staff=True,
             actor=f"admin:{interaction.user}",
             description=description,
             hostname=hostname or "",

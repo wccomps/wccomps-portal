@@ -1,4 +1,7 @@
 from django.core.management.base import BaseCommand
+from django.db import transaction
+from registration.locks import school_list_lock
+from registration.models import Event
 
 from team.models import MAX_TEAMS, Team, default_team_name, team_group_name
 
@@ -6,9 +9,13 @@ from team.models import MAX_TEAMS, Team, default_team_name, team_group_name
 class Command(BaseCommand):
     help = "Initialize teams in the database"
 
+    @transaction.atomic
     def handle(self, *args: str, **options: object) -> None:
         created_count = 0
         updated_count = 0
+        school_list_lock()
+        event = Event.objects.open()
+        roster_locked = event is not None and event.roster_is_locked
 
         for team_num in range(1, MAX_TEAMS + 1):
             team_name = default_team_name(team_num)
@@ -19,7 +26,7 @@ class Command(BaseCommand):
                 defaults={
                     "team_name": team_name,
                     "authentik_group": authentik_group,
-                    "is_active": True,
+                    "is_active": not roster_locked,
                 },
             )
 

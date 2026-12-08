@@ -2,7 +2,6 @@ from typing import cast
 
 from django.contrib.auth.models import User
 from django.core.exceptions import BadRequest
-from django.db import transaction
 from django.db.models import Q
 from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, render
@@ -18,7 +17,7 @@ from core.services.linking import ADMIN_UNLINK, unlink_discord_links
 from core.task_backends import discord_enabled
 from core.team_accounts import SEVERAL_ACCOUNTS
 from core.utils import list_filters, optional_int, requested_sort, stable_order
-from team.models import DiscordLink, Team, single_account
+from team.models import DiscordLink, Team, UnassignedActivationError, single_account
 
 
 @require_permission("admin", "gold_team")
@@ -94,8 +93,10 @@ def admin_team_action(request: HttpRequest, team_number: int) -> HttpResponse:
 
     if action in ("activate", "deactivate"):
         target_active = action == "activate"
-        team.is_active = target_active
-        team.save(update_fields=["is_active"])
+        try:
+            Team.objects.filter(pk=team.pk).set_active(target_active)
+        except UnassignedActivationError as e:
+            raise BadRequest(str(e)) from e
         for member_discord_id in DiscordLink.objects.filter(team=team, is_active=True).values_list(
             "discord_id", flat=True
         ):
@@ -198,9 +199,10 @@ def admin_teams_bulk_action(request: HttpRequest) -> HttpResponse:
 
     if action in ("activate", "deactivate"):
         target_active = action == "activate"
-        with transaction.atomic():
-            locked = Team.objects.filter(team_number__in=team_numbers).lock()
-            updated = Team.objects.filter(pk__in=locked).update(is_active=target_active)
+        try:
+            updated = Team.objects.filter(team_number__in=team_numbers).set_active(target_active)
+        except UnassignedActivationError as e:
+            raise BadRequest(str(e)) from e
         for discord_id in DiscordLink.objects.filter(team__team_number__in=team_numbers, is_active=True).values_list(
             "discord_id", flat=True
         ):

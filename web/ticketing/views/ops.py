@@ -1,18 +1,19 @@
-import logging
 from typing import cast
 
+from django.contrib import messages
 from django.contrib.auth.models import User
+from django.db import transaction
 from django.db.models import Q
 from django.http import HttpRequest, HttpResponse
-from django.shortcuts import render
+from django.shortcuts import redirect, render
 from django.views.decorators.http import require_http_methods
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 
 from core.auth_utils import require_permission
 from core.utils import by_approval, by_team, chosen_team, list_filters, optional_int, team_numbers
 from team.models import Team
+from ticketing.lifecycle import unassigned_charge_problem
 from ticketing.models import Ticket, TicketCategory, TicketHistory
-
-logger = logging.getLogger(__name__)
 
 
 @require_permission(
@@ -82,12 +83,18 @@ def ops_review_tickets(request: HttpRequest) -> HttpResponse:
     "ticketing_admin", "gold_team", error_message="Only Ticketing Admins or Gold Team can batch verify tickets"
 )
 @require_http_methods(["POST"])
+@transaction.atomic
 def ops_batch_verify_tickets(request: HttpRequest) -> HttpResponse:
     """Bulk approve selected ticket points."""
     user = cast(User, request.user)
     authentik_username = user.username
+    if not try_school_list_read_lock():
+        messages.warning(request, SCHOOL_LIST_BUSY)
+        return redirect("ops_review_tickets")
 
-    def approve(ticket: Ticket) -> None:
+    def approve(ticket: Ticket) -> str | None:
+        if ticket.points_charged and (problem := unassigned_charge_problem(ticket.team_id, ticket.ticket_number)):
+            return problem
         ticket.approve(user)
         TicketHistory.objects.create(
             ticket=ticket,
@@ -98,10 +105,11 @@ def ops_batch_verify_tickets(request: HttpRequest) -> HttpResponse:
                 "batch": True,
             },
         )
+        return None
 
     from core.utils import bulk_approve
 
-    result = bulk_approve(
+    return bulk_approve(
         request,
         field_name="ticket_ids",
         queryset=Ticket.objects.filter(is_approved=False, status="resolved"),
@@ -109,5 +117,3 @@ def ops_batch_verify_tickets(request: HttpRequest) -> HttpResponse:
         item_label="ticket",
         on_item=approve,
     )
-    logger.info(f"Batch verified tickets by {authentik_username}")
-    return result

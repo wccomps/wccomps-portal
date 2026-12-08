@@ -593,8 +593,8 @@ class TestTicketCommand:
         )
 
     @pytest_asyncio.fixture
-    def interaction(self, discord_link: DiscordLink) -> AsyncMock:
-        """Create mock interaction for team member."""
+    async def interaction(self, discord_link: DiscordLink, cog: TicketingCog) -> AsyncMock:
+        """A linked team member's interaction after Discord has run the command's checks."""
         interaction = AsyncMock(spec=discord.Interaction)
         interaction.user = Mock()
         interaction.user.id = discord_link.discord_id
@@ -604,7 +604,43 @@ class TestTicketCommand:
         interaction.guild.id = 525435725123158026
         interaction.response = AsyncMock()
         interaction.followup = AsyncMock()
+        interaction.extras = {}
+        assert await cog.create_ticket._check_can_run(interaction)
         return interaction
+
+    @pytest.mark.parametrize("change", ["relink", "move", "disable"])
+    async def test_create_ticket_rechecks_identity_before_writing(
+        self, cog, team, discord_link, interaction, box_reset_category, change
+    ):
+        if change == "relink":
+            await DiscordLink.objects.filter(pk=discord_link.pk).aupdate(is_active=False)
+            await DiscordLink.objects.acreate(
+                discord_id=discord_link.discord_id,
+                discord_username=discord_link.discord_username,
+                user_id=discord_link.user_id,
+                team=team,
+            )
+        elif change == "move":
+            other = await Team.objects.acreate(team_number=49, team_name="Other Team")
+            await UserGroups.objects.filter(user_id=discord_link.user_id).aupdate(groups=[other.authentik_group])
+            await DiscordLink.objects.filter(pk=discord_link.pk).aupdate(team=other)
+        else:
+            await UserGroups.objects.filter(user_id=discord_link.user_id).aupdate(account_active=False)
+
+        await cog.create_ticket.callback(
+            cog,
+            interaction,
+            category=str(box_reset_category.pk),
+            description="Please reset",
+            hostname="web01",
+            ip_address="192.0.2.1",
+        )
+
+        interaction.followup.send.assert_awaited_once()
+        reason = "account is disabled" if change == "disable" else "team assignment changed"
+        assert reason in interaction.followup.send.await_args.args[0]
+        assert not await Ticket.objects.aexists()
+        assert not await QueuedTask.objects.aexists()
 
     async def test_create_ticket_invalid_category(
         self, cog: TicketingCog, team: Team, discord_link: DiscordLink, interaction: AsyncMock

@@ -1,11 +1,16 @@
+from django import forms
 from django.contrib import admin
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
+from registration.models import Event
 
 from core.admin import PortalModelAdmin, PortalTabularInline
+from team.models import Team
 
 from .forms import TicketCategoryForm
+from .lifecycle import unassigned_charge_problem
 from .models import (
     CommentRateLimit,
     Ticket,
@@ -75,8 +80,42 @@ class TicketCategoryAdmin(PortalModelAdmin[TicketCategory]):
         return f"{count} step{'s' if count != 1 else ''}" if count else "No steps"
 
 
+class _TicketAdminForm(forms.ModelForm[Ticket]):
+    def clean(self) -> dict[str, object]:
+        cleaned = super().clean() or {}
+        if self.instance._state.adding:
+            return cleaned
+        if not try_school_list_read_lock():
+            raise forms.ValidationError(SCHOOL_LIST_BUSY)
+
+        # The admin wraps the POST in a transaction. Use the approval that won the row lock, not the form's copy.
+        try:
+            self.instance.refresh_from_db(from_queryset=Ticket.objects.select_for_update())
+        except Ticket.DoesNotExist:
+            raise forms.ValidationError("This ticket was removed while you were editing it.") from None
+        team = cleaned.get("team")
+        if not isinstance(team, Team):
+            return cleaned
+        if (
+            team.pk != self.instance.team_id
+            and Event.objects.filter(is_active=True).exclude(roster_state=Event.RosterState.SETUP).exists()
+        ):
+            self.add_error("team", "This ticket's team cannot be changed after the event roster is locked.")
+            return cleaned
+        points = cleaned.get("points_charged")
+        if (
+            self.instance.is_approved
+            and points
+            and points != self.instance.points_charged
+            and (problem := unassigned_charge_problem(team.pk, self.instance.ticket_number))
+        ):
+            raise forms.ValidationError(problem)
+        return cleaned
+
+
 @admin.register(Ticket)
 class TicketAdmin(PortalModelAdmin[Ticket]):
+    form = _TicketAdminForm
     list_display = [
         "ticket_number",
         "team",
@@ -150,8 +189,6 @@ class TicketAdmin(PortalModelAdmin[Ticket]):
         """Auto-generate ticket number for new tickets created via admin."""
         if not change and not obj.ticket_number:
             from django.db.models import F
-
-            from team.models import Team
 
             team = Team.objects.select_for_update().get(pk=obj.team_id)
             team.ticket_counter = F("ticket_counter") + 1

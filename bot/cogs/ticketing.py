@@ -10,7 +10,7 @@ from django.conf import settings
 from django.utils import timezone
 from scoring.quotient_sync import ticket_infrastructure
 
-from bot.permissions import check_blue_team, linked_team_member, may_write_to_ticket
+from bot.permissions import SUBMISSION_BINDING, check_blue_team, may_write_to_ticket
 from bot.thread_creator import ticket_thread
 from bot.ticket_input import file_ticket
 from bot.utils import add_field, choices, pinging
@@ -128,18 +128,12 @@ class TicketingCog(commands.Cog):
         # Discord rejects a first answer after 3 seconds
         await interaction.response.defer(ephemeral=True)
 
-        member = await linked_team_member(interaction.user.id)
-        if not member:
-            await interaction.followup.send("Your Discord account is no longer linked to a team.", ephemeral=True)
-            return
-        team = member.team
-
         filed = await run_blocking(
             file_ticket,
-            team,
+            interaction.user.id,
             category,
-            staff=False,
             actor=f"discord:{interaction.user}",
+            expected=interaction.extras.get(SUBMISSION_BINDING),
             description=description,
             hostname=hostname or "",
             ip_address=ip_address or "",
@@ -149,6 +143,7 @@ class TicketingCog(commands.Cog):
             await interaction.followup.send(filed, ephemeral=True)
             return
         ticket, cat = filed
+        team = ticket.team
         logger.info(f"Ticket {ticket.ticket_number} created by {interaction.user} for {team.team_name}")
 
         embed = discord.Embed(

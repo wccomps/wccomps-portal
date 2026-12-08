@@ -41,6 +41,7 @@ def _post(client, action, **data):
 
 def test_start_streams_progress_and_posts_to_ops(admin_client):
     CompetitionConfig.objects.update_or_create(pk=1, defaults={"controlled_applications": ["scoring"]})
+    event = _open_event()
     manager = MagicMock()
     manager.__enter__.return_value = manager
     manager.team_account.return_value = (True, "")
@@ -58,6 +59,8 @@ def test_start_streams_progress_and_posts_to_ops(admin_client):
     assert CompetitionConfig.get_config().applications_enabled
     assert "Competition Started" in QueuedTask.objects.get(task_type="log_to_channel").payload["message"]
     assert QueuedTask.objects.filter(task_type="competition_status_changed").count() == 1
+    event.refresh_from_db()
+    assert event.roster_state == event.RosterState.FROZEN
 
 
 @pytest.mark.parametrize("reason", [None, "Missing maximum; previous service scores and maximum retained."])
@@ -475,7 +478,7 @@ def test_restarting_a_stopped_played_competition_needs_typed_confirmation(admin_
     CompetitionConfig.objects.update_or_create(
         pk=1, defaults={"controlled_applications": ["scoring"], "applications_enabled": False}
     )
-    _open_event()
+    event = _open_event()
     ServiceScore.objects.create(team=_team_with_school(), service_points=1)
 
     response = _post(admin_client, "start_competition", **({} if typed is None else {"confirm": typed}))
@@ -483,6 +486,8 @@ def test_restarting_a_stopped_played_competition_needs_typed_confirmation(admin_
 
     assert lines == [{"done": True, "success": False, "message": 'Type "yolo" to confirm.'}]
     assert not CompetitionConfig.get_config().applications_enabled
+    event.refresh_from_db()
+    assert event.roster_state == event.RosterState.SETUP
 
 
 def test_restarting_a_stopped_played_competition_with_typed_confirmation_succeeds(admin_client):
@@ -491,7 +496,7 @@ def test_restarting_a_stopped_played_competition_with_typed_confirmation_succeed
     CompetitionConfig.objects.update_or_create(
         pk=1, defaults={"controlled_applications": ["scoring"], "applications_enabled": False}
     )
-    _open_event()
+    event = _open_event()
     ServiceScore.objects.create(team=_team_with_school(), service_points=1)
     manager = MagicMock()
     manager.__enter__.return_value = manager
@@ -507,3 +512,6 @@ def test_restarting_a_stopped_played_competition_with_typed_confirmation_succeed
 
     assert lines[-1]["done"] and lines[-1]["success"]
     assert CompetitionConfig.get_config().applications_enabled
+    event.refresh_from_db()
+    assert event.roster_state == event.RosterState.FROZEN
+    assert event.team_assignments.get().prestart_score_evidence

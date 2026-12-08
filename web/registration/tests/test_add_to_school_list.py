@@ -311,15 +311,22 @@ def test_clearing_the_school_list_is_refused_while_a_team_has_linked_members(eve
 
 @pytest.mark.parametrize("change", ["remove", "clear"])
 def test_a_member_unlinked_before_does_not_hold_back_removing_or_clearing_the_school(event, teams, change):
-    """An unlink keeps the link row, inactive: the team has no linked members left."""
+    """An inactive link does not hold back removal, and the outgoing school's local session ends."""
     from django.contrib.auth.models import User
+    from django.test import Client
+    from django.urls import reverse
 
+    from core.tests.roles import make_user
     from registration.services import clear_school_list, remove_team_school
     from team.models import DiscordLink
 
     set_team_school(teams[0], "School One", contact_email="a@example.com")
+    Team.objects.filter(pk=teams[0].pk).update(is_active=True)
     user = User.objects.create(username="member01")
     DiscordLink.objects.create(discord_id=11, discord_username="m", user=user, team=teams[0], is_active=False)
+    account = Client()
+    account.force_login(make_user("team01", [teams[0].authentik_group]))
+    assert account.get(reverse("home")).url == reverse("ticket_list")
 
     match change:
         case "remove":
@@ -329,3 +336,52 @@ def test_a_member_unlinked_before_does_not_hold_back_removing_or_clearing_the_sc
 
     assert not SchoolInfo.objects.exists()
     assert not event.team_assignments.exists()
+    response = account.get(reverse("home"))
+    assert response.status_code == 302
+    assert not response.wsgi_request.user.is_authenticated
+
+    # An external sign-in while the slot is vacant must not authorize a session for the next school.
+    account.force_login(User.objects.get(username="team01"))
+    add_to_school_list(event, [_row(1, "New School")], "gold")
+    assert not account.get(reverse("home")).wsgi_request.user.is_authenticated
+
+
+@pytest.mark.django_db(transaction=True)
+def test_add_does_not_wait_for_a_new_accounts_lock_after_locking_teams(event, teams, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event as Signal
+
+    from django.db import connection, transaction
+
+    from core.auth_utils import lock_account
+    from core.tests.roles import make_user
+    from registration import services
+
+    captured, resume = Signal(), Signal()
+    lock_batch = services.lock_team_accounts
+
+    def capture(batch):
+        accounts = lock_batch(batch)
+        captured.set()
+        assert resume.wait(timeout=5)
+        return accounts
+
+    def add():
+        try:
+            return add_to_school_list(event, [_row(1, "New School")], "gold")
+        finally:
+            connection.close()
+
+    monkeypatch.setattr(services, "lock_team_accounts", capture)
+    with ThreadPoolExecutor(1) as pool:
+        adding = pool.submit(add)
+        try:
+            assert captured.wait(timeout=5)
+            user = make_user("team01", [teams[0].authentik_group])
+            with transaction.atomic():
+                lock_account(user.usergroups.authentik_id)
+                resume.set()
+                assert adding.result(timeout=5) == {"created": 1, "activated": 1}
+        finally:
+            resume.set()
+    assert _holders() == {1: "New School"}

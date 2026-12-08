@@ -1,5 +1,8 @@
 {% load cotton %}
 <div id="school-info-content">
+    {% if roster_locked %}
+        <p>Team numbers are locked for this event. Select an assigned team to edit its contacts or notes.</p>
+    {% endif %}
     <c-table id="result_list"
              class="w-full"
              aria_label="School information for all teams">
@@ -29,7 +32,11 @@
         {% for team in teams %}
             <tr>
                 <th>
-                    <a href="{% url 'school_info_edit' team.team_number %}">Team {{ team.team_number }}</a>
+                    {% if roster_locked and not team.school_info %}
+                        Team {{ team.team_number }}
+                    {% else %}
+                        <a href="{% url 'school_info_edit' team.team_number %}">Team {{ team.team_number }}</a>
+                    {% endif %}
                     <div>{{ team.team_name }}</div>
                 </th>
                 <td>

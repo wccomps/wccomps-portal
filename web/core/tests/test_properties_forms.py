@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import pytest
 from django import forms
+from django.contrib import admin
 from django.contrib.auth.models import User
 from django.contrib.messages.storage.cookie import CookieStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -102,8 +103,10 @@ from core.tests.strategies import (
     rolled_back,
 )
 from core.utils import TIMEZONE_CHOICES
+from team.admin import TeamAdminForm
 from team.forms import CSVUploadForm, ImportConfirmForm, ImportEventForm, parse_csv_file
 from team.models import DiscordLink, LinkToken, Team
+from ticketing.admin import _TicketAdminForm
 from ticketing.forms import (
     CreateTicketForm,
     CreateTicketPageForm,
@@ -270,6 +273,7 @@ class FormCase:
     # POSTs that once broke the form's use: each runs through the valid-form property before the generated ones
     # (or a function of the world, for a POST that names its rows)
     examples: tuple[Post | Callable[[World], Post], ...] = ()
+    valid_examples: tuple[Post | Callable[[World], Post], ...] = ()
 
     @property
     def key(self) -> str:
@@ -309,6 +313,29 @@ def _school_info_use(w: World, form: Any) -> None:
         )
 
 
+def _frozen_admin_edit(w: World, obj: Team | Ticket) -> Factory:
+    Event.objects.filter(pk=w.open_event.pk).update(roster_state=Event.RosterState.FROZEN)
+    model = type(obj)
+    form = admin.site.get_model_admin(model).get_form(request_for(w.user), obj, change=True)
+    return lambda data, files: form(data, files, instance=model.objects.get(pk=obj.pk))
+
+
+def _team_admin_use(w: World, form: Any) -> None:
+    team = form.save()
+    team.refresh_from_db()
+    assert team.team_name == form.cleaned_data["team_name"]
+    assert team.team_number == w.teams[1].team_number
+    assert not team.is_active  # This slot has no school in the frozen event.
+
+
+def _ticket_admin_use(w: World, form: Any) -> None:
+    ticket = form.save()
+    ticket.refresh_from_db()
+    assert ticket.team_id == w.resolved.team_id
+    assert ticket.title == form.cleaned_data["title"]
+    assert ticket.points_charged == form.cleaned_data["points_charged"]
+
+
 def _category_use(w: World, form: Any) -> None:
     category = form.save()
     # The playbook is shown as steps: each one non-empty, stripped, and taken from the playbook's text
@@ -317,7 +344,20 @@ def _category_use(w: World, form: Any) -> None:
 
 
 def _new_event_use(w: World, form: Any) -> None:
-    target = form.target() if isinstance(form, CloseOutForm) else form.event_to_import
+    if isinstance(form, CloseOutForm):
+        target = form.target()
+        cleaned = form.cleaned_data
+        if cleaned["open_event"] is not None:
+            assert target == cleaned["open_event"]
+            return
+        assert target == NewEvent(
+            name=cleaned["new_name"],
+            date=cleaned["new_date"],
+            event_type=cleaned["new_type"],
+            seen_season=w.season.pk,
+        )
+    else:
+        target = form.event_to_import
     if isinstance(target, NewEvent):
         store(
             (column(Event, "name"), target.name),
@@ -326,6 +366,17 @@ def _new_event_use(w: World, form: Any) -> None:
         )
         if target.season is not None:
             store((column(Season, "name"), target.season.name), (column(Season, "year"), target.season.year))
+
+
+def _close_out_without_open_event(w: World) -> Post:
+    Event.objects.get(pk=w.open_event.pk).close()
+    return {
+        "confirm": "yolo",
+        "current_season": str(w.season.pk),
+        "new_name": "Regional",
+        "new_date": "2026-12-05",
+        "new_type": "qualifier",
+    }
 
 
 def _team_numbers_check(w: World, form: Any) -> None:
@@ -474,7 +525,10 @@ CASES = [
             **NEW_EVENT_HINTS(w),
         },
         use=_new_event_use,
-        not_idempotent="a valid Close Out with no open event names a new event; posted back, its name is taken",
+        valid_examples=(
+            lambda w: {"confirm": "yolo", "open_event": str(w.open_event.pk), "preview": "a" * 64},
+            _close_out_without_open_event,
+        ),
     ),
     FormCase(
         FinalReportActionForm,
@@ -692,6 +746,29 @@ CASES = [
         examples=(lambda w: {"event": str(w.open_event.pk), "current_season": str(w.season.pk)},),
     ),
     FormCase(ImportConfirmForm),
+    FormCase(
+        TeamAdminForm,
+        make=lambda w, draw: _frozen_admin_edit(w, w.teams[1]),
+        use=_team_admin_use,
+        valid_examples=({"team_name": "Unused slot"},),
+        examples=({"team_name": "Unused slot", "is_active": "on"},),
+    ),
+    FormCase(
+        _TicketAdminForm,
+        make=lambda w, draw: _frozen_admin_edit(w, w.resolved),
+        use=_ticket_admin_use,
+        valid_examples=(
+            lambda w: {
+                "team": str(w.resolved.team_id),
+                "title": "Updated",
+                "status": "resolved",
+                "points_charged": "3",
+            },
+        ),
+        examples=(
+            lambda w: {"team": str(w.teams[1].pk), "title": "Moved", "status": "resolved", "points_charged": "3"},
+        ),
+    ),
     FormCase(CreateTicketForm, hints=_ticket_hints, use=lambda w, f: _create_ticket(w, f)),
     FormCase(
         CreateTicketPageForm,
@@ -812,8 +889,9 @@ def test_valid_post_fits_its_fields_is_stored_and_cleans_the_same(case: FormCase
     reach the valid branch, so the hints can't silently stop working."""
     valid_examples = []
 
-    def check(form: Any, factory: Factory) -> None:
+    def check(form: Any, factory: Factory, *, must_validate: bool = False) -> None:
         if not form.is_valid():
+            assert not must_validate, f"known valid POST was refused: {dict(form.errors)}"
             return
         valid_examples.append(form)
         _check_own_constraints(form)
@@ -824,14 +902,19 @@ def test_valid_post_fits_its_fields_is_stored_and_cleans_the_same(case: FormCase
         if case.use is not None:
             case.use(world, form)
 
-    for example in case.examples:
-        pinned = example(world) if callable(example) else example
-        post = QueryDict(mutable=True)
-        for key, value in pinned.items():
-            post.setlist(key, value if isinstance(value, list) else [value])
+    def check_example(example: Post | Callable[[World], Post], *, must_validate: bool = False) -> None:
         with rolled_back():
+            pinned = example(world) if callable(example) else example
+            post = QueryDict(mutable=True)
+            for key, value in pinned.items():
+                post.setlist(key, value if isinstance(value, list) else [value])
             factory = case.factory(world, None)
-            check(factory(post, {}), factory)
+            check(factory(post, {}), factory, must_validate=must_validate)
+
+    for example in case.examples:
+        check_example(example)
+    for example in case.valid_examples:
+        check_example(example, must_validate=True)
 
     @given(data=st.data())
     def run(data: st.DataObject) -> None:

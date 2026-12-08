@@ -5,10 +5,11 @@ from io import StringIO
 import pytest
 from django.contrib.auth.models import User
 from django.core.management import call_command
+from registration.models import Event, School
 
 from core.competition_utils import wipe_competition_data
 from core.models import QueuedTask
-from team.models import DiscordLink, LinkAttempt, LinkToken, Team
+from team.models import MAX_TEAMS, DiscordLink, LinkAttempt, LinkToken, Team
 from ticketing.models import Ticket, TicketCategory, TicketHistory
 
 pytestmark = pytest.mark.django_db
@@ -70,6 +71,21 @@ class TestInitTeamsCommand:
 
         inactive_count = Team.objects.filter(is_active=False).count()
         assert inactive_count == 0
+
+    @pytest.mark.parametrize("state", [Event.RosterState.LEGACY, Event.RosterState.FROZEN])
+    def test_locked_roster_fills_missing_slots_without_changing_existing_ones(self, current_event, state):
+        current_event.roster_state = state
+        current_event.save(update_fields=["roster_state"])
+        active = Team.objects.create(team_number=1, team_name="Assigned slot", is_active=True)
+        inactive = Team.objects.create(team_number=2, team_name="Inactive slot", is_active=False)
+        current_event.team_assignments.create(team=active, school=School.for_name("Example School"))
+
+        call_command("init_teams", stdout=StringIO())
+
+        assert Team.objects.count() == MAX_TEAMS
+        assert list(Team.objects.filter(is_active=True).values_list("pk", flat=True)) == [active.pk]
+        inactive.refresh_from_db()
+        assert not inactive.is_active
 
 
 class TestWipeCompetitionData:

@@ -150,7 +150,6 @@ async def test_a_failed_ticket_tells_the_team_nothing_of_the_exception(mock_inte
     """A database error's text names tables, columns and hosts: the team gets a fixed message, the log the rest."""
     leak = 'relation "ticketing_ticket" violates constraint on db-host'
     with (
-        patch("bot.cogs.help_panels.linked_team_member", AsyncMock(return_value=MagicMock())),
         patch("bot.cogs.help_panels.file_ticket", side_effect=RuntimeError(leak)),
         patch("bot.cogs.help_panels.logger") as log,
     ):

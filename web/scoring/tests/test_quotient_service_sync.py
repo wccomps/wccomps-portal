@@ -1,7 +1,7 @@
 """Service sync matches Quotient's export and uptime series to portal teams by the number in the team name."""
 
 from decimal import Decimal
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, patch
 
 import httpx
 import pytest
@@ -10,12 +10,18 @@ from django.db import DatabaseError
 from django.test import Client
 from django.urls import reverse
 from quotient import client as client_module
+from registration.models import Event, School
+from registration.services import set_team_school
 
+from core.models import AuditLog, CompetitionConfig
+from core.services.competition import RunOutcome, run_competition
+from core.team_accounts import TeamAccounts
+from core.utils import Stepped
 from scoring.calculator import compute_standings
 from scoring.models import ScoringTemplate, ServiceDetail, ServiceScore
 from scoring.quotient_sync import sync_service_scores
 from scoring.scorecard import build_scorecard_context
-from team.models import Team
+from team.models import MAX_TEAMS, Team
 
 EXPORT = [
     {
@@ -224,6 +230,94 @@ def test_only_competing_teams_set_the_service_maximum(monkeypatch, has_inactive_
     sync_service_scores()
 
     assert ScoringTemplate.objects.get().service_max == Decimal("45")
+
+
+def _locked_export_roster(event, roster_state=Event.RosterState.FROZEN):
+    competing = Team.objects.create(team_number=3, team_name="Competing")
+    withdrawn = Team.objects.create(team_number=39, team_name="Withdrawn", is_active=False)
+    set_team_school(competing, "Example School", contact_email="coach@example.test")
+    Event.objects.filter(pk=event.pk).update(roster_state=roster_state)
+    return withdrawn.team_number
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("roster_state", [Event.RosterState.FROZEN, Event.RosterState.LEGACY])
+def test_locked_event_refuses_populated_unassigned_slots_before_publishing(
+    monkeypatch, current_event, template, roster_state
+):
+    withdrawn = _locked_export_roster(current_event, roster_state)
+    sync_service_scores()
+    before = _stored_snapshot()
+    monkeypatch.setattr(
+        "scoring.tests.test_quotient_service_sync.EXPORT",
+        [_team_export(3, {"web": 42}), _team_export(withdrawn, {"web": 0})],
+    )
+
+    with pytest.raises(ValueError, match=r"unassigned team slots: 39.*Reconcile those checks in Quotient"):
+        sync_service_scores()
+
+    assert _stored_snapshot() == before
+
+
+@pytest.mark.django_db
+def test_locked_event_imports_inactive_assigned_slots_but_empty_unassigned_exports_are_harmless(
+    monkeypatch, current_event, template
+):
+    withdrawn = _locked_export_roster(current_event)
+    inactive = Team.objects.create(team_number=40, team_name="Inactive")
+    current_event.team_assignments.create(team=inactive, school=School.for_name("Another School"))
+    Team.objects.filter(pk=inactive.pk).set_active(False)
+    monkeypatch.setattr(
+        "scoring.tests.test_quotient_service_sync.EXPORT",
+        [*EXPORT, _team_export(withdrawn, {}), _team_export(inactive.team_number, {"web": 90})],
+    )
+
+    assert sync_service_scores() == {"total": 2}
+    assert ServiceDetail.objects.get(team=inactive).points == 90
+    assert not ServiceScore.objects.filter(team__team_number=withdrawn).exists()
+    template.refresh_from_db()
+    assert template.service_max == 45
+
+
+@pytest.mark.django_db
+def test_stop_closes_access_without_publishing_any_of_a_refused_snapshot(monkeypatch, current_event, template):
+    withdrawn = _locked_export_roster(current_event)
+    config = CompetitionConfig.get_config()
+    config.applications_enabled = True
+    config.controlled_applications = ["scoring"]
+    config.save(update_fields=["applications_enabled", "controlled_applications"])
+    sync_service_scores()
+    before = _stored_snapshot()
+    monkeypatch.setattr(
+        "scoring.tests.test_quotient_service_sync.EXPORT",
+        [_team_export(3, {"web": 42}), _team_export(withdrawn, {"web": 12})],
+    )
+    accounts = {n: TeamAccounts([], []) for n in range(1, MAX_TEAMS + 1)}
+    accounts[3] = TeamAccounts(["team03"], [])
+    authentik = MagicMock()
+    authentik.__enter__.return_value = authentik
+    with (
+        patch("core.authentik_manager.AuthentikManager", return_value=authentik),
+        patch("core.services.competition.accounts_by_team", return_value=accounts),
+        patch("core.services.competition.set_team_account_active") as disable_account,
+        patch("core.services.user_groups.refresh_user_groups"),
+    ):
+        stopped = Stepped(run_competition(False, "operator"))
+        steps = list(stopped)
+
+    config.refresh_from_db()
+    current_event.refresh_from_db()
+    assert not config.applications_enabled and current_event.roster_is_locked
+    authentik.set_application_enabled.assert_called_once()
+    assert authentik.set_application_enabled.call_args.args[:2] == ("scoring", False)
+    disable_account.assert_called_once_with(authentik, "team03", False)
+    assert stopped.result.outcome is RunOutcome.SCORE_SYNC_FAILED
+    assert stopped.result.scores_synced is False
+    assert not steps[-1].ok and "unassigned team slots: 39" in steps[-1].message
+    audit = AuditLog.objects.get(action="competition_stopped")
+    assert audit.details["scores_synced"] is False
+    assert "unassigned team slots: 39" in audit.details["score_sync_error"]
+    assert _stored_snapshot() == before
 
 
 @pytest.mark.django_db

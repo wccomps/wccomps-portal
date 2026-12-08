@@ -15,7 +15,7 @@ from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from registration.forms import ShownSchoolForm
 from registration.locks import school_list_lock
-from registration.models import Event, Season, normalize_school_name
+from registration.models import Event, EventRosterLockedError, Season, normalize_school_name
 from registration.services import (
     ADD_NEEDS_OPEN_EVENT,
     ImportBlockedError,
@@ -27,21 +27,20 @@ from registration.services import (
     TeamLinkedError,
     add_to_school_list,
     clear_school_list,
+    edit_team_school,
     free_teams,
     remove_team_school,
-    set_team_school,
+    roster_edit_problem,
 )
 
 from core.authentik_utils import Changed, Refused, reset_team_credentials
 from core.services.linking import (
-    SCHOOL_CHANGED,
     LinkResult,
     enforce_account_link_policy,
     execute_link,
     finalize_link,
     lookup_valid_link_token,
     store_discord_id_in_authentik,
-    unlink_teams,
     validate_link_token,
 )
 from team.forms import (
@@ -57,16 +56,13 @@ from team.models import SchoolInfo, Team, single_account
 from .auth_utils import (
     get_authentik_id,
     get_role_based_landing_url,
-    lock_account,
     permission_groups_of,
     require_permission,
-    sign_out_everywhere,
     team_for_groups,
 )
 from .errors import json_endpoint
 from .form_errors import ask_for_the_file_again
 from .forms import LinkConfirmForm, SchoolInfoEditForm
-from .team_accounts import is_team_account
 from .utils import list_filters, optional_int, requested_sort, stable_order
 
 logger = logging.getLogger(__name__)
@@ -253,12 +249,14 @@ def school_info(request: HttpRequest) -> HttpResponse:
         "team_number",
     )
 
+    event = Event.objects.open()
     context = {
         "teams": stable_order(teams, sort_by),
         "filters": filters,
         "filtered": filtered,
         "sort_by": sort_by,
-        "event_open": Event.objects.open() is not None,
+        "event_open": event is not None,
+        "roster_locked": event is not None and event.roster_is_locked,
     }
 
     if request.headers.get("HX-Request"):
@@ -280,6 +278,8 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
             error = " ".join(str(e) for errors in form.errors.values() for e in errors)
         elif event is None:
             error = ADD_NEEDS_OPEN_EVENT
+        elif problem := roster_edit_problem(event):
+            error = problem
         elif (team := free_teams(event).order_by("team_number").first()) is None:
             error = "No team is free to give this school."
         else:
@@ -322,7 +322,7 @@ def school_info_clear(request: HttpRequest) -> HttpResponse:
     if request.method == "POST":
         try:
             deleted = clear_school_list()
-        except (PacketsSentError, TeamLinkedError) as refused:
+        except (EventRosterLockedError, PacketsSentError, TeamLinkedError) as refused:
             error = str(refused)
         else:
             logger.info(f"Cleared school info by {request.user.username}")
@@ -344,7 +344,7 @@ def school_info_remove(request: HttpRequest, team_number: int) -> HttpResponse:
         shown = ShownSchoolForm(request.POST)
         try:
             remove_team_school(school_info.team, expected_school_id=shown.expected_school_id())
-        except (PacketsSentError, SchoolChangedError, TeamLinkedError) as refused:
+        except (EventRosterLockedError, PacketsSentError, SchoolChangedError, TeamLinkedError) as refused:
             error = str(refused)
         else:
             logger.info(f"Removed Team {team_number}'s school info by {request.user.username}")
@@ -373,7 +373,15 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
         school_info = None
 
     def page(form: SchoolInfoEditForm) -> HttpResponse:
-        return render(request, "school_info_edit.html", {"team": team, "school_info": school_info, "form": form})
+        event = Event.objects.open()
+        roster_locked = event is not None and event.roster_is_locked
+        if roster_locked:
+            form.fields["school_name"].widget.attrs["readonly"] = True
+        return render(
+            request,
+            "school_info_edit.html",
+            {"team": team, "school_info": school_info, "form": form, "roster_locked": roster_locked},
+        )
 
     if request.method == "POST":
         form = SchoolInfoEditForm(request.POST)
@@ -387,21 +395,20 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
         change = form.cleaned_data["change"]
         shown_id, shown_key = form.cleaned_data["shown_school"], form.cleaned_data["shown_key"]
         new_school = False
-        unlinked = 0
         try:
             with transaction.atomic():
                 # The school list lock before the team row's, in the order an import or Close Out takes them
                 school_list_lock()
                 current = SchoolInfo.objects.filter(team=team).select_related("school").first()
                 renamed = current is not None and normalize_school_name(school_name) != current.school.name_key
+                if (renamed or current is None) and (problem := roster_edit_problem(Event.objects.open())):
+                    raise EventRosterLockedError(problem)
                 if renamed and not change:
                     form.add_error("change", SAY_RENAME_OR_NEW)
                     return page(form)
                 new_school = renamed and change == SchoolInfoEditForm.NEW_SCHOOL
-                # A team given its first school here may still have members linked from an earlier one
-                if new_school or current is None:
-                    unlinked = len(unlink_teams(Team.objects.filter(pk=team.pk), authentik_username, SCHOOL_CHANGED))
-                set_team_school(
+                # A team given its first school here may still have members linked from an earlier one.
+                unlinked, signed_out = edit_team_school(
                     team,
                     school_name,
                     contact_email=contact_email,
@@ -410,15 +417,16 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
                     updated_by=authentik_username,
                     rename=renamed and change == SchoolInfoEditForm.RENAME,
                     shown_school=(shown_id, shown_key) if shown_id else None,
+                    unlink_members=new_school or current is None,
                 )
         except SchoolTakenError as taken:
             form.add_error("school_name", str(taken))
             return page(form)
-        except SchoolChangedError as changed:
+        except (EventRosterLockedError, SchoolChangedError) as changed:
             form.add_error(None, str(changed))
             return page(form)
         if new_school or unlinked:
-            _report_new_school(request, team, school_name, unlinked, authentik_username)
+            _report_new_school(request, team, school_name, unlinked, signed_out, authentik_username)
 
         logger.info(f"School info updated for Team {team_number} by {authentik_username}")
 
@@ -446,26 +454,13 @@ RESET_TEAM_INSTEAD = (
 )
 
 
-def _sign_out_team_accounts(team: Team) -> int:
-    """End the portal sessions of every local account in the team's group whose username fully matches the team's
-    account pattern, without asking Authentik (the groups are the ones stored at sign-in and each refresh); how many
-    accounts."""
-    with transaction.atomic():
-        members = User.objects.filter(usergroups__groups__contains=[team.authentik_group]).select_related("usergroups")
-        accounts = [u for u in members if is_team_account(team.team_number, u.username)]
-        for account in accounts:
-            lock_account(account.usergroups.authentik_id)
-            sign_out_everywhere(account)
-    return len(accounts)
-
-
-def _report_new_school(request: HttpRequest, team: Team, school_name: str, unlinked: int, actor: str) -> None:
-    """Reset the team's credentials once the new school is saved, so the old school's members can't sign in or link
-    again (with several accounts per team, end their portal sessions instead), and say what the change did."""
+def _report_new_school(
+    request: HttpRequest, team: Team, school_name: str, unlinked: int, signed_out: int, actor: str
+) -> None:
+    """Report the local handover and, for a single account, try the Authentik reset after it commits."""
     team_number = team.team_number
     done = f"Team {team_number} now holds {school_name}: {unlinked} Discord member(s) unlinked"
     if not single_account():
-        signed_out = _sign_out_team_accounts(team)
         messages.warning(
             request,
             f"{done}; ended the portal sessions of {signed_out} team account(s). Teams have several accounts, so the "
@@ -484,7 +479,7 @@ def _report_new_school(request: HttpRequest, team: Team, school_name: str, unlin
             )
         case Changed():
             messages.success(
-                request, f"{done}; new password stored for the packet email; ended the team's Authentik sessions."
+                request, f"{done}; new password stored for the packet email; ended that account's Authentik sessions."
             )
 
 

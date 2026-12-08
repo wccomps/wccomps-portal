@@ -1,21 +1,27 @@
 import logging
 from typing import cast
 
+from django.contrib import messages
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 from scoring.quotient_sync import ticket_infrastructure
 
-from core.auth_utils import get_user_team, has_permission
+from core.auth_utils import get_user_team, has_permission, signed_out_since
 from team.models import Team
 from ticketing.forms import CreateTicketPageForm
 
 logger = logging.getLogger(__name__)
 
 
+@transaction.atomic
 def create_ticket(request: HttpRequest) -> HttpResponse:
     """Create a new support ticket (web form alternative to Discord command)."""
+    # Resolve the slot under the school-list lock, before the ticket counter locks a team row.
+    roster_available = request.method != "POST" or try_school_list_read_lock()
     user = cast(User, request.user)
     authentik_username = user.username
     team = get_user_team(user)
@@ -28,6 +34,11 @@ def create_ticket(request: HttpRequest) -> HttpResponse:
 
     if not is_admin and not team:
         raise PermissionDenied("You must be a team member to create tickets.")
+    if request.method == "POST" and not is_admin and signed_out_since(user):
+        raise PermissionDenied("Your team session ended. Sign in again to create a ticket.")
+    if not roster_available:
+        messages.warning(request, SCHOOL_LIST_BUSY)
+        return redirect("create_ticket")
 
     box_names, box_ip_map, service_choices = ticket_infrastructure(staff=is_admin)
 

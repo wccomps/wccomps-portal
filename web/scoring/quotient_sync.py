@@ -340,9 +340,24 @@ def sync_service_scores(user: User | None = None) -> ServiceSyncResult:
 
         with guarded_service_sync(event_id):
             CompetitionConfig.locked()
-            if Event.objects.filter(is_active=True).values_list("pk", flat=True).first() != event_id:
+            event = Event.objects.filter(is_active=True).first()
+            if (event.pk if event is not None else None) != event_id:
                 raise ValueError("The active event changed during score sync.")
             teams = {t.team_number: t for t in Team.objects.select_for_update(no_key=True).order_by("pk")}
+            if event is not None and event.roster_is_locked:
+                assigned = set(event.team_assignments.values_list("team_id", flat=True))
+                unmatched = sorted(
+                    row.team_number
+                    for row in export_data
+                    if row.services and (team := teams.get(row.team_number)) is not None and team.pk not in assigned
+                )
+                if unmatched:
+                    numbers = ", ".join(f"{number:02d}" for number in unmatched)
+                    raise ValueError(
+                        f"Quotient exported service checks for unassigned team slots: {numbers}. "
+                        "Reconcile those checks in Quotient with the event roster, then sync again. "
+                        "The previous service scores and maximum were kept."
+                    )
             template = ScoringTemplate.objects.select_for_update().first()
             if template is None:
                 raise ValueError("Open Scoring setup before importing service scores.")
