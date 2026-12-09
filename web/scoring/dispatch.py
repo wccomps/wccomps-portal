@@ -226,6 +226,9 @@ class _RecipientEvidence(TypedDict):
     has_earlier_receipt: bool
 
 
+type _RecipientsWithEvidence = QuerySet[WithAnnotations[ScorecardRecipient, _RecipientEvidence]]
+
+
 def _earlier_receipt() -> Exists:
     return Exists(
         AuditLog.objects.filter(
@@ -341,11 +344,7 @@ def _recipient_rows(  # noqa: PLR0913
     earlier_addresses: set[str] = set()
     unresolved_addresses = set()
     has_capture = delivery is not None and delivery.payload_id is not None
-    stored = (
-        cast("QuerySet[WithAnnotations[ScorecardRecipient, _RecipientEvidence]]", delivery.recipients.all())
-        if delivery
-        else ()
-    )
+    stored = cast("_RecipientsWithEvidence", delivery.recipients.all()) if delivery else ()
     addresses = _current_addresses(defaults, stored) if live else {}
     for recipient in stored:
         key = recipient.address_key
