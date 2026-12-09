@@ -1,6 +1,6 @@
 const notices = document.getElementById('scorecard-notices');
 const feedbackSlot = document.getElementById(`${location.hash.slice(1)}-feedback`);
-if (notices && feedbackSlot) {
+if (notices?.childElementCount && feedbackSlot) {
     feedbackSlot.append(notices);
     notices.scrollIntoView({block: 'nearest'});
 }

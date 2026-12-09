@@ -214,7 +214,7 @@ def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpRes
     event_id = form.cleaned_data.get("event_id")
     school_id = form.cleaned_data.get("school_id")
     inline = form.cleaned_data.pop("return_to", "") == "overview"
-    fragment = f"team-{team_number}-{school_id}" if inline and school_id is not None else ""
+    fragment = f"team-{team_number}-school-{school_id}" if inline and school_id is not None else ""
     if not valid:
         for errors in form.errors.values():
             for error in errors:

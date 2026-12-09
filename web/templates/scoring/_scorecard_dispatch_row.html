@@ -1,5 +1,5 @@
 {% with team_number=row.team_number|stringformat:"d" school_id=row.school_id|stringformat:"d" %}
-    {% with row_id="team-"|add:team_number|add:"-"|add:school_id inline_overview=True %}
+    {% with row_id="team-"|add:team_number|add:"-school-"|add:school_id inline_overview=True %}
         {% url 'scoring:scorecard_delivery_action' row.team_number as address_action_url %}
         <tr id="{{ row_id }}" tabindex="-1">
             <td>
@@ -23,7 +23,7 @@
                             <li class="mb-10">
                                 {{ recipient.address }}: {% include "scoring/_scorecard_recipient_status.html" %}
                                 {% if overview.live and row.can_edit and recipient.enabled and recipient.address_conflict %}
-                                    <a href="#{{ row_id }}-address-{{ forloop.counter }}"
+                                    <a href="#{{ row_id }}-edit-address-{{ forloop.counter }}"
                                        aria-label="Edit conflicting address {{ recipient.address }}">Edit conflicting address</a>
                                 {% endif %}
                                 {% if recipient.can_reconcile or recipient.can_cancel %}
@@ -46,14 +46,14 @@
                     <p>
                         No contact addresses.
                         {% if overview.live and row.can_edit %}
-                            <a href="#{{ row_id }}-new-address">Add a delivery address</a>
+                            <a href="#{{ row_id }}-edit-new-address">Add a delivery address</a>
                         {% endif %}
                     </p>
                 {% endif %}
                 {% if overview.live and row.can_edit %}
                     <details data-scorecard-editor>
                         <summary id="{{ row_id }}-edit">Edit delivery addresses</summary>
-                        {% include "scoring/_scorecard_address_editor.html" with address_prefix=row_id|add:"-" %}
+                        {% include "scoring/_scorecard_address_editor.html" with address_prefix=row_id|add:"-edit-" %}
                     </details>
                 {% endif %}
             </td>
