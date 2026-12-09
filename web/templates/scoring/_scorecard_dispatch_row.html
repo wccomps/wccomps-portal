@@ -32,7 +32,7 @@
                                 {% endif %}
                                 {% if recipient.can_send or recipient.can_resend or recipient.can_send_current %}
                                     <details>
-                                        <summary aria-label="Send options for {{ recipient.address }}">Send options</summary>
+                                        <summary id="{{ row_id }}-send-{{ forloop.counter }}" aria-label="Send options for {{ recipient.address }}">Send options</summary>
                                         <div class="d-flex flex-wrap gap-10">
                                             {% include "scoring/_scorecard_recipient_actions.html" with action_group="sending" %}
                                         </div>
@@ -51,7 +51,7 @@
                 {% endif %}
                 {% if overview.live and row.can_edit %}
                     <details data-scorecard-editor>
-                        <summary>Edit delivery addresses</summary>
+                        <summary id="{{ row_id }}-edit">Edit delivery addresses</summary>
                         {% include "scoring/_scorecard_address_editor.html" with address_prefix=row_id|add:"-" %}
                     </details>
                 {% endif %}

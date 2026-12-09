@@ -155,22 +155,26 @@ def scorecard_team_delivery_status(
 
 
 def _delivery_redirect(
-    event_id: int | None = None, team_number: int | None = None, school_id: int | None = None
+    event_id: int | None = None, team_number: int | None = None, school_id: int | None = None, *, fragment: str = ""
 ) -> HttpResponse:
     if event_id is None:
         return redirect("scoring:email_scorecards")
+    if fragment:
+        return redirect(reverse("scoring:event_scorecard_delivery", args=[event_id], fragment=fragment))
     if team_number is not None and school_id is not None:
         return redirect("scoring:event_team_scorecard_delivery", event_id, team_number, school_id)
     return redirect("scoring:event_scorecard_delivery", event_id)
 
 
-def _refused_delivery(request: HttpRequest, event_id: int | None, team_number: int | None) -> HttpResponse:
+def _refused_delivery(
+    request: HttpRequest, event_id: int | None, team_number: int | None, *, fragment: str = ""
+) -> HttpResponse:
     # The submitted team page may no longer be available after the event closes.
     if event_id is None or not Event.objects.filter(pk=event_id).exists():
         return _delivery_redirect()
-    if team_number is not None:
+    if team_number is not None and not fragment:
         messages.info(request, "Reopen the team from Scorecard Delivery to review its current status.")
-    return _delivery_redirect(event_id)
+    return _delivery_redirect(event_id, fragment=fragment)
 
 
 @require_permission("gold_team")
@@ -209,20 +213,22 @@ def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpRes
     valid = form.is_valid()
     event_id = form.cleaned_data.get("event_id")
     school_id = form.cleaned_data.get("school_id")
+    inline = form.cleaned_data.pop("return_to", "") == "overview"
+    fragment = f"team-{team_number}-{school_id}" if inline and school_id is not None else ""
     if not valid:
         for errors in form.errors.values():
             for error in errors:
                 messages.error(request, str(error))
-        return _refused_delivery(request, event_id, team_number)
+        return _refused_delivery(request, event_id, None if inline else team_number, fragment=fragment)
     try:
         delivery_action(team_number=team_number, actor=request.user.get_username(), **form.cleaned_data)
     except DispatchConflictError as exc:
         messages.error(request, str(exc))
-        return _refused_delivery(request, event_id, team_number)
+        return _refused_delivery(request, event_id, team_number, fragment=fragment)
     except ValidationError as exc:
         for error in exc.messages:
             messages.error(request, error)
-        return _refused_delivery(request, event_id, team_number)
+        return _refused_delivery(request, event_id, team_number, fragment=fragment)
     else:
         action = form.cleaned_data["action"]
         if action in {"send", "resend"}:
@@ -235,10 +241,7 @@ def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpRes
             messages.success(request, "Submission outcome recorded. No email was sent by this action.")
         else:
             messages.success(request, "Scorecard delivery addresses updated.")
-    if request.POST.get("return_to") == "overview":
-        url = reverse("scoring:event_scorecard_delivery", args=[event_id], fragment=f"team-{team_number}-{school_id}")
-        return redirect(url)
-    return _delivery_redirect(event_id, team_number, school_id)
+    return _delivery_redirect(event_id, team_number, school_id, fragment=fragment)
 
 
 @require_permission("gold_team")

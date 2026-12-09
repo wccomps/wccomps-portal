@@ -220,6 +220,13 @@ def test_conflicting_address_link_opens_the_right_editor_without_leaving_overvie
     expect(address).to_be_focused()
     expect(address).to_have_value(registered_address)
     expect(row.get_by_role("textbox", name="Delivery address 2:", exact=True)).to_have_value(info.secondary_email)
+    address.fill(info.secondary_email)
+    address.locator("xpath=ancestor::form").get_by_role("button", name="Save Address", exact=True).click()
+    expect(page).to_have_url(f"{event_url}#team-1-{info.school_id}")
+    expect(page.get_by_text("That address is already on this scorecard.", exact=True)).to_be_visible()
+    expect(page.get_by_text("Reopen the team from Scorecard Delivery", exact=False)).to_have_count(0)
+    repair.click()
+    expect(address).to_have_value(registered_address)
     address.fill("corrected@example.edu")
     address.locator("xpath=ancestor::form").get_by_role("button", name="Save Address", exact=True).click()
     expect(page).to_have_url(f"{event_url}#team-1-{info.school_id}")
@@ -229,3 +236,33 @@ def test_conflicting_address_link_opens_the_right_editor_without_leaving_overvie
     assert not ScorecardAttempt.objects.exists()
     info.refresh_from_db()
     assert info.contact_email == registered_address
+
+
+def test_closing_the_keyboard_editor_refreshes_the_reviewed_submission(delivery_page):
+    page, origin, event, info = delivery_page
+    team = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
+    school = School.for_name("Other Example School")
+    SchoolInfo.objects.create(team=team, school=school, contact_email="other@example.edu")
+    event.team_assignments.create(team=team, school=school)
+    team_url = reverse("scoring:event_team_scorecard_delivery", args=[event.pk, 1, info.school_id])
+    page.goto(origin + team_url)
+    page.get_by_role("button", name=f"Send to {info.contact_email}", exact=True).click()
+    event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    page.goto(event_url)
+    other_row = page.get_by_role("row").filter(has=page.get_by_role("link", name="Team 02", exact=True))
+    editor = other_row.get_by_text("Edit delivery addresses", exact=True)
+    editor.press("Enter")
+    attempt = ScorecardAttempt.objects.get()
+    attempt.status = ScorecardAttempt.Status.UNKNOWN
+    attempt.started_at = timezone.now()
+    attempt.detail = "Relay acknowledgement unavailable"
+    attempt.save(update_fields=["status", "started_at", "detail"])
+    editor.press("Enter")
+    row = page.get_by_role("row").filter(has=page.get_by_role("link", name="Team 01", exact=True))
+    expect(row.get_by_text("Needs reconciliation", exact=True)).to_be_visible()
+    expect(row).to_contain_text("SMTP started")
+    expect(row).to_contain_text(attempt.detail)
+    row.get_by_role("button", name="Record Accepted", exact=True).click()
+    expect(page).to_have_url(f"{event_url}#team-1-{info.school_id}")
+    expect(row.get_by_text("Confirmed accepted", exact=True)).to_be_visible()
+    assert ScorecardAttempt.objects.count() == 1

@@ -1,6 +1,15 @@
 {% load cotton %}
 {% if recipient.can_reconcile and action_group != 'sending' %}
-    <p class="m-0">Check the mail relay's records. Leave the outcome unresolved if it is still unknown. Recording an outcome does not send mail.</p>
+    <p class="m-0">
+        Check the relay record for {{ recipient.latest.address }} ·
+        {% if recipient.latest.started_at %}
+            SMTP started {{ recipient.latest.started_at|date:"Y-m-d H:i:s T" }}.
+        {% else %}
+            Requested {{ recipient.latest.requested_at|date:"Y-m-d H:i:s T" }}.
+        {% endif %}
+        {% if recipient.latest.detail and inline_overview %}{{ recipient.latest.detail }}{% endif %}
+        Record only a confirmed outcome. Neither action sends mail.
+    </p>
     <c-form action="{{ address_action_url }}">
         {% csrf_token %}
         {% include "scoring/_scorecard_action_fields.html" with token=row.token reviewed_attempt=recipient.latest %}

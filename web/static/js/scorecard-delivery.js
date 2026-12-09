@@ -7,7 +7,7 @@ document.addEventListener('formdata', (event) => {
 // Poll again after the editor closes; replacing an open form would discard its draft and reviewed token.
 function keepScorecardControls(event) {
     const overview = event.detail.elt;
-    if (overview.matches('[data-scorecard-overview]') && overview.querySelector('details[open], td :focus-visible')) {
+    if (overview.matches('[data-scorecard-overview]') && overview.querySelector('details[open], form[data-posting], td :focus-visible:not(summary)')) {
         event.preventDefault();
     }
 }
