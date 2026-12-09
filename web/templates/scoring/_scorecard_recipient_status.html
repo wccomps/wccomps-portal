@@ -6,10 +6,12 @@
     {% endif %}
     {% if recipient.latest.finished_at %}· {{ recipient.latest.finished_at }}{% endif %}
     {% if recipient.latest.detail %}· {{ recipient.latest.detail }}{% endif %}
+{% elif recipient.legacy_delivered %}
+    Delivered (earlier mail)
 {% elif recipient.legacy_untracked %}
-    No per-address record
+    Unknown (no per-address record)
 {% else %}
-    Not sent
+    No attempt recorded
 {% endif %}
 {% if not recipient.enabled %}· Inactive address{% endif %}
 {% if recipient.resume_conflict %}

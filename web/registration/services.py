@@ -13,6 +13,7 @@ from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.utils.crypto import constant_time_compare, salted_hmac
 from packets.models import Packet, packets_sent
 from scoring.calculator import Standing, compute_standings
+from scoring.dispatch import legacy_delivered_recipients
 from scoring.export import CloseOutExport, export_all_zip_bytes
 from scoring.models import QuotientMetadataCache, ScorecardAttempt, ServiceDetail, ServiceScore
 from scoring.scorecard import build_peer_context, build_scorecard_context
@@ -1334,6 +1335,8 @@ def event_delete_problem(event: Event) -> str:
         return f"Packets were sent for {event}; they are kept with it."
     if ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=event.pk).exists():
         return f"{event} has scorecard delivery attempts, which are kept with it."
+    if legacy_delivered_recipients().filter(delivery__dispatch__event=event).exists():
+        return f"{event} has earlier scorecard delivery receipts, which are kept with it."
     return ""
 
 

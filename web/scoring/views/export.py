@@ -21,6 +21,7 @@ from ..dispatch import (
     DispatchOverview,
     delivery_action,
     dispatch_overview,
+    legacy_delivered_recipients,
     queue_unsent,
     resume_dispatch,
 )
@@ -104,8 +105,9 @@ def email_scorecards(request: HttpRequest, event_id: int | None = None) -> HttpR
         context["dispatch_form"] = ScorecardDispatchForm()
     if event_id is None:
         attempts = ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=OuterRef("pk"))
+        earlier = legacy_delivered_recipients().filter(delivery__dispatch__event_id=OuterRef("pk"))
         context["past_events"] = Event.objects.filter(
-            Q(is_finalized=True) | Exists(attempts), is_active=False
+            Q(is_finalized=True) | Exists(attempts) | Exists(earlier), is_active=False
         ).order_by("-date", "-pk")
         context["landing"] = True
     return render(request, "scoring/email_scorecards_confirm.html", context)

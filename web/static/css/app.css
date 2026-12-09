@@ -574,6 +574,14 @@ p.help {
 .results table {
     width: 100%;
 }
+
+#scorecard-delivery-status :is(td, button) {
+    overflow-wrap: anywhere;
+}
+#scorecard-delivery-status button {
+    white-space: normal;
+}
+
 .action-box-warning {
     background: var(--warning-alert-bg);
     border-color: var(--warning-alert-border);
