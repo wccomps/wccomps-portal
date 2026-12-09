@@ -574,7 +574,7 @@ def test_bulk_roster_token_refuses_to_replay_confirmed_earlier_delivery(
     overview = dispatch_overview()
     row = overview.rows[0]
     assert _address_status(_recipient(row)) == "Delivered (earlier mail)"
-    assert _address_status(_recipient(row, SECONDARY)) == "No per-address record"
+    assert _address_status(_recipient(row, SECONDARY)) == "Unknown (no per-address record)"
     assert dispatch_coverage(event) is None
     assert _bulk(event, overview.roster_token) == 0
     assert not ScorecardPayload.objects.exists()
@@ -606,7 +606,7 @@ def test_archived_status_preserves_earlier_delivery_across_address_changes(
     row = _row()
     removed = _recipient(row, UNICODE_ADDRESS, enabled=False)
     assert "Delivered (earlier mail)" in _address_status(removed)
-    assert _address_status(_recipient(row, LOCAL_CASE_VARIANT)) == "No per-address record"
+    assert _address_status(_recipient(row, LOCAL_CASE_VARIANT)) == "Unknown (no per-address record)"
     _act(event, row, removed, "add", address=ASCII_ADDRESS)
     row = _row()
     restored = _recipient(row, ASCII_ADDRESS)

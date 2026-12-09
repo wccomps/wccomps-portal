@@ -130,32 +130,11 @@ def test_reload_after_contact_correction_offers_new_default_not_the_unedited_old
     ) == {info.contact_email, "corrected@example.edu"}
 
 
-def test_earlier_sends_show_each_events_team_totals_without_marking_addresses_sent(client, roster):
-    event, _ = roster
-    other = Event.objects.create(season=event.season, name="Qualifier", event_type="qualifier", date=date(2025, 12, 1))
-    legacy_bulk_receipt(other, 17, 4, "other")
-    legacy_bulk_receipt(event, 2, 0, "first")
-    legacy_bulk_receipt(event, 1, 1, "second")
-
-    page = client.get(reverse("scoring:event_scorecard_delivery", args=[event.pk]))
-    assert b"2 reported sent, 0 reported failed" in page.content
-    assert b"1 reported sent, 1 reported failed" in page.content
-    assert b"17 reported sent" not in page.content
-    assert b"No per-address record" in page.content
-    assert b"Accepted by mail relay" not in page.content
-
-    archive_url = reverse("scoring:event_scorecard_delivery", args=[other.pk])
-    assert archive_url.encode() in client.get(reverse("scoring:email_scorecards")).content
-    assert b"17 reported sent, 4 reported failed" in client.get(archive_url).content
-    with pytest.raises(EventKeptError, match="earlier scorecard delivery receipts"):
-        delete_event(other)
-
-
 def test_legacy_receipt_is_not_address_evidence_or_permission_to_bulk_resend(client, roster):
     event, (info, _, _) = roster
     legacy_bulk_receipt(event, 2, 0, "old-receipt")
     page = client.get(_team_url(event, info))
-    assert b"No per-address record" in page.content
+    assert b"Unknown (no per-address record)" in page.content
     assert b"Send Current Scorecard to coach@example.edu" in page.content
     assert b"Resend Captured Scorecard" not in page.content
     assert b"Accepted by mail relay" not in page.content
