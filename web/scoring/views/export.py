@@ -3,13 +3,14 @@ import zipfile
 
 from django.contrib import messages
 from django.core.exceptions import BadRequest, ValidationError
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 from registration.models import Event, EventTeamAssignment
+from registration.stage import ScorecardsEmailed
 
 from core.auth_utils import require_permission
 
@@ -21,6 +22,7 @@ from ..dispatch import (
     DispatchOverview,
     delivery_action,
     dispatch_overview,
+    legacy_delivered_recipients,
     queue_unsent,
     resume_dispatch,
 )
@@ -100,12 +102,19 @@ def _team_row(overview: DispatchOverview, team_number: int, school_id: int | Non
 def email_scorecards(request: HttpRequest, event_id: int | None = None) -> HttpResponse:
     overview = _overview_for_event(event_id)
     context = _dispatch_context(overview)
+    if overview.event and overview.legacy:
+        context["legacy_batches"] = (
+            ScorecardsEmailed.sends(overview.event)
+            .order_by("-created_at", "-pk")
+            .values("created_at", teams=F("details__teams"), failed=F("details__failed"))
+        )
     if overview.live:
         context["dispatch_form"] = ScorecardDispatchForm()
     if event_id is None:
         attempts = ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=OuterRef("pk"))
+        earlier = legacy_delivered_recipients().filter(delivery__dispatch__event_id=OuterRef("pk"))
         context["past_events"] = Event.objects.filter(
-            Q(is_finalized=True) | Exists(attempts), is_active=False
+            Q(is_finalized=True) | Exists(attempts) | Exists(earlier), is_active=False
         ).order_by("-date", "-pk")
         context["landing"] = True
     return render(request, "scoring/email_scorecards_confirm.html", context)

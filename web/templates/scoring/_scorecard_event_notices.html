@@ -1,7 +1,17 @@
-{% load cotton %}
-{% if overview.event and not overview.live %}
-    <p>No new deliveries can be queued for this closed event. Deliveries already queued can still be sent.</p>
+{% if overview.event and not overview.live or not overview.delivery_enabled %}
+    <p>
+        {% if overview.event and not overview.live %}
+            No new deliveries can be queued for this closed event.
+            {% if not overview.delivery_enabled %}Resuming paused mail is also disabled.{% endif %}
+        {% else %}
+            Queuing new scorecards and resuming paused mail are disabled.
+        {% endif %}
+        Already queued mail may still be sent.
+    </p>
 {% endif %}
-{% if not overview.delivery_enabled %}
-    <c-alert variant="warning">Queuing new scorecards and resuming paused mail are disabled. Already queued mail may still be sent.</c-alert>
+{% if overview.legacy %}
+    <p>
+        Earlier deliveries confirmed by a receipt are marked “Delivered (earlier mail)”.
+        “No per-address record” means the outcome is unknown.
+    </p>
 {% endif %}

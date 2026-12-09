@@ -52,7 +52,7 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     page, origin, event, info = delivery_page
     page.goto(origin + reverse("scoring:email_scorecards"))
     page.get_by_label("Advisory message").fill("Review the scoring notes.")
-    page.get_by_role("button", name="Send Unsent Scorecards").click()
+    page.get_by_role("button", name="Queue Scorecards").click()
     expect(page).to_have_url(origin + reverse("scoring:event_scorecard_delivery", args=[event.pk]))
     page.reload()
     expect(page.get_by_text("Scorecard delivery in progress", exact=False)).to_be_visible()
@@ -128,7 +128,7 @@ def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(deli
     page, origin, event, info = delivery_page
     event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
     page.goto(event_url)
-    page.get_by_role("button", name="Send Unsent Scorecards").click()
+    page.get_by_role("button", name="Queue Scorecards").click()
     expect(page.get_by_text("Scorecard delivery in progress", exact=False)).to_be_visible()
     expect(page.get_by_role("button", name="Resume Delivery")).to_have_count(0)
 

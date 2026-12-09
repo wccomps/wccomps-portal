@@ -13,15 +13,15 @@
                       name="confirm_legacy"
                       value="1"
                       variant="warning"
-                      data-confirm="Earlier mail was not tracked by address. This may send duplicate mail. Have you checked the provider records and confirmed you want to send to eligible untracked addresses?">
-                Send to Untracked Addresses
+                      data-confirm="Earlier delivery to these addresses is unknown. Sending now may duplicate earlier mail. Have you checked the mail records and confirmed that you want to send to the eligible addresses?">
+                Send to Addresses Without Records
             </c-button>
         {% else %}
             <c-button type="submit"
                       form="scorecard-dispatch-form"
                       variant="primary"
                       data-confirm="Queue delivery to eligible school addresses? Bulk delivery skips addresses with recorded attempts and manually changed addresses.">
-                Send Unsent Scorecards
+                Queue Scorecards
             </c-button>
         {% endif %}
     </c-button_row>

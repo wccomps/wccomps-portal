@@ -7,12 +7,13 @@ from decimal import Decimal
 
 import pytest
 from django.db import OperationalError, connection, transaction
+from django.template.loader import render_to_string
 from django.utils import timezone
 from orange_team.models import OrangeCheck, OrangeCheckCriterion
 from registration.models import Event, EventResult, School, Season
 from registration.services import set_team_school
 
-from core.models import QueuedTask
+from core.models import AuditLog, QueuedTask
 from core.queued_tasks import SendScorecardTeam
 from scoring import dispatch
 from scoring.calculator import compute_standings
@@ -34,6 +35,7 @@ from scoring.models import (
     ScorecardAttempt,
     ScorecardDelivery,
     ScorecardDispatch,
+    ScorecardPayload,
     ScoringExclusion,
     ServiceScore,
 )
@@ -529,6 +531,102 @@ def test_legacy_event_without_a_bulk_receipt_requires_first_contact_opt_in(event
     assert not ScorecardAttempt.objects.exists()  # A missing historical receipt is not permission to replay.
     assert _bulk(event, overview.roster_token, confirm_legacy=True) == 1
     assert ScorecardAttempt.objects.get().address == PRIMARY
+
+
+@pytest.fixture
+def legacy_delivery(event: Event) -> ScorecardDelivery:
+    row = _row()
+    return ScorecardDelivery.objects.create(
+        dispatch=ScorecardDispatch.objects.create(event=event, legacy=True),
+        team_id=row.team_id,
+        team_number=row.team_number,
+        school_id=row.school_id,
+        school_name=row.school_name,
+    )
+
+
+def _record_earlier_receipt(event_id: int, recipient_id: int) -> None:
+    AuditLog.objects.create(
+        action="legacy_scorecard_delivered",
+        target_entity="scorecard_recipient",
+        target_id=recipient_id,
+        admin_user="gold",
+        details={"event": event_id, "source_sha256": "a" * 64, "message_sha256": "b" * 64},
+    )
+
+
+def _address_status(recipient: RecipientRow) -> str:
+    return render_to_string("scoring/_scorecard_recipient_status.html", {"recipient": recipient}).strip()
+
+
+def test_bulk_roster_token_refuses_to_replay_confirmed_earlier_delivery(
+    event: Event, legacy_delivery: ScorecardDelivery
+) -> None:
+    SchoolInfo.objects.update(secondary_email=SECONDARY)
+    earlier = legacy_delivery.recipients.create(address=PRIMARY, address_key=PRIMARY)
+    other = legacy_delivery.recipients.create(address=SECONDARY, address_key=SECONDARY)
+    stale_token = dispatch_overview().roster_token
+    _record_earlier_receipt(event.pk, earlier.pk)
+    _record_earlier_receipt(event.pk + 1, other.pk)
+
+    with pytest.raises(DispatchConflictError, match="changed"):
+        _bulk(event, stale_token, confirm_legacy=True)
+    overview = dispatch_overview()
+    row = overview.rows[0]
+    assert _address_status(_recipient(row)) == "Delivered (earlier mail)"
+    assert _address_status(_recipient(row, SECONDARY)) == "No per-address record"
+    assert dispatch_coverage(event) is None
+    assert _bulk(event, overview.roster_token) == 0
+    assert not ScorecardPayload.objects.exists()
+    assert not QueuedTask.objects.filter(task_type=SendScorecardTeam.task_type).exists()
+
+    assert _bulk(event, overview.roster_token, confirm_legacy=True) == 1
+    attempt = _settle(ScorecardAttempt.Status.ACCEPTED)
+    assert attempt.address == SECONDARY
+    coverage = dispatch_coverage(event)
+    assert coverage is not None and not coverage.complete
+    assert coverage.outstanding == 1 and coverage.accepted == {row.school_id: {attempt.payload.fingerprint}}
+    row = _row()
+    delivered = _recipient(row)
+    with pytest.raises(DispatchConflictError, match="not ready to send"):
+        _act(event, row, delivered, "send")
+    with pytest.raises(DispatchConflictError, match="previously captured"):
+        _act(event, row, delivered, "resend", confirm=True)
+
+
+@pytest.mark.parametrize("send_current", [False, True], ids=["earlier-only", "newer-attempt"])
+def test_archived_status_preserves_earlier_delivery_across_address_changes(
+    event: Event, legacy_delivery: ScorecardDelivery, send_current: bool
+) -> None:
+    SchoolInfo.objects.update(contact_email=LOCAL_CASE_VARIANT)
+    wire = dispatch.scorecard_address_key(UNICODE_ADDRESS)
+    earlier = legacy_delivery.recipients.create(address=UNICODE_ADDRESS, address_key=wire)
+    _record_earlier_receipt(event.pk, earlier.pk)
+
+    row = _row()
+    removed = _recipient(row, UNICODE_ADDRESS, enabled=False)
+    assert "Delivered (earlier mail)" in _address_status(removed)
+    assert _address_status(_recipient(row, LOCAL_CASE_VARIANT)) == "No per-address record"
+    _act(event, row, removed, "add", address=ASCII_ADDRESS)
+    row = _row()
+    restored = _recipient(row, ASCII_ADDRESS)
+    assert restored.id != earlier.pk and wire not in row.bulk_address_keys
+    assert _address_status(restored) == "Delivered (earlier mail)"
+
+    with pytest.raises(DispatchConflictError, match="Confirm sending the current scorecard"):
+        _act(event, row, restored, "send_current")
+    if send_current:
+        _act(event, row, restored, "send_current", confirm=True)
+        assert _settle(ScorecardAttempt.Status.FAILED).address == ASCII_ADDRESS
+
+    event.close()
+    archived = _recipient(dispatch_overview(event.pk).rows[0], ASCII_ADDRESS)
+    status = _address_status(archived)
+    if send_current:
+        assert "Not accepted by mail relay" in status and "Delivered (earlier mail)" not in status
+    else:
+        assert status == "Delivered (earlier mail)"
+    assert not (archived.can_send or archived.can_resend or archived.can_send_current)
 
 
 def test_individual_enqueue_does_not_freeze_other_schools_contacts(setup_event: Event) -> None:

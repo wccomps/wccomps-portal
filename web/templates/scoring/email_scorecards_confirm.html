@@ -1,5 +1,9 @@
 {% extends "admin/base_site.html" %}
 {% load cotton page_titles %}
+{% block extrastyle %}
+    {{ block.super }}
+    {% include "scoring/_scorecard_delivery_styles.html" %}
+{% endblock extrastyle %}
 {% block title %}
     {% page_title 'scoring:email_scorecards' %}
 {% endblock title %}
@@ -26,6 +30,16 @@
                     <p>Delivery history for {{ overview.event.name }}.</p>
                 {% endif %}
                 {% include "scoring/_scorecard_dispatch_status.html" %}
+                {% if legacy_batches %}
+                    <details class="mt-15 px-10">
+                        <summary>Earlier bulk sends</summary>
+                        <ul>
+                            {% for batch in legacy_batches %}
+                                <li>{{ batch.created_at }} · Teams: {{ batch.teams }} reported sent, {{ batch.failed }} reported failed.</li>
+                            {% endfor %}
+                        </ul>
+                    </details>
+                {% endif %}
             {% else %}
                 {% if overview.delivery_enabled %}
                     <p>Open an event before queuing scorecard mail.</p>

@@ -3,15 +3,16 @@
 <div id="scorecard-delivery-status"
      {% if row.processing %}hx-get="{% url 'scoring:scorecard_team_delivery_status' overview.event.pk row.team_number row.school_id %}" hx-trigger="load delay:2s" hx-swap="outerHTML"{% endif %}>
     {% if row.processing %}
-        <p role="status">Delivery in progress. You can leave this page and return to check the results.</p>
+        <p>Delivery in progress. You can leave this page and return to check the results.</p>
     {% endif %}
     {% include "scoring/_scorecard_event_notices.html" %}
     {% if overview.dispatch.paused_at %}
-        <c-alert variant="warning">
-            Mail is paused. Check the affected addresses for details and fix the mail configuration before resuming.
-            Cancel any paused delivery that should not go to its listed address, then see
-            <a href="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">Scorecard Delivery</a> to resume.
-        </c-alert>
+        <p>
+            <strong>Mail is paused.</strong> Check the affected addresses and cancel any paused delivery that should not go to its listed address.
+            {% if overview.delivery_enabled %}
+                After fixing the mail configuration, return to <a href="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">Scorecard Delivery</a> to resume.
+            {% endif %}
+        </p>
     {% endif %}
     {% if overview.live %}
         {% if row.new_delivery_blocker %}
@@ -27,38 +28,40 @@
                     {% csrf_token %}
                     <c-form_field label="Advisory message"
                                   id="id_custom_message"
-                                  help_text="Optional message when capturing a scorecard. Resending a captured card keeps its saved advisory.">
+                                  help_text="Optional. Used when capturing a scorecard, not when resending a saved one.">
                         <textarea name="custom_message" id="id_custom_message" rows="4" hx-preserve></textarea>
                     </c-form_field>
                 </c-form>
                 {% if row.has_capture %}
                     <p>
-                        Resend Captured Scorecard keeps the card from the last attempt to that address (or uses the latest captured card if there was no attempt).
-                        Choose Send Current Scorecard to capture the current card with the advisory you enter here.
+                        <strong>Resend Captured Scorecard</strong> uses the card last attempted for that address, or the latest capture if there was no attempt.
+                        <strong>Send Current Scorecard</strong> captures a new card with the advisory above.
                     </p>
                 {% elif overview.legacy %}
-                    <p>Earlier untracked mail has no saved scorecard to resend. Sending the current scorecard may duplicate earlier mail.</p>
+                    <p>Sending the current scorecard may duplicate earlier mail.</p>
                 {% endif %}
             {% endif %}
         {% endif %}
     {% endif %}
     {% if row.recipients %}
-        <c-table id="scorecard-addresses" aria_label="Scorecard delivery by address">
+        <c-table id="scorecard-addresses"
+                 class="scorecard-delivery-table"
+                 aria_label="Scorecard delivery by address"
+                 fixed_layout="true"
+                 widths="35% 65%">
             <c-slot name="headers">
                 <tr>
                     <c-table_header sortable="false">Address</c-table_header>
-                    <c-table_header sortable="false">Delivery Status</c-table_header>
-                    <c-table_header sortable="false">History</c-table_header>
-                    <c-table_header sortable="false">Actions</c-table_header>
+                    <c-table_header sortable="false">Delivery status and actions</c-table_header>
                 </tr>
             </c-slot>
             {% for recipient in row.recipients %}
                 <tr>
                     <td>{{ recipient.address }}</td>
-                    <td>{% include "scoring/_scorecard_recipient_status.html" %}</td>
                     <td>
+                        {% include "scoring/_scorecard_recipient_status.html" %}
                         {% if recipient.attempts %}
-                            <details>
+                            <details class="mt-5">
                                 <summary>Submission history</summary>
                                 <ul>
                                     {% for attempt in recipient.attempts %}
@@ -81,11 +84,11 @@
                                     {% endfor %}
                                 </ul>
                             </details>
-                        {% else %}
-                            No attempts
                         {% endif %}
+                        <div class="d-flex flex-wrap gap-10 scorecard-recipient-actions">
+                            {% include "scoring/_scorecard_recipient_actions.html" %}
+                        </div>
                     </td>
-                    <td>{% include "scoring/_scorecard_recipient_actions.html" %}</td>
                 </tr>
             {% endfor %}
         </c-table>
@@ -99,7 +102,7 @@
         {% if row.can_edit %}
             {% for recipient in row.recipients %}
                 {% if recipient.enabled %}
-                    <div class="d-flex gap-10 items-center mb-10">
+                    <div class="d-flex flex-wrap gap-10 items-center mb-10 scorecard-delivery-address-edit">
                         <c-form action="{{ address_action_url }}">
                             {% csrf_token %}
                             {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}

@@ -7,9 +7,10 @@ import pytest
 from django.urls import reverse
 from django.utils import timezone
 from registration.models import Event, Season
-from registration.services import cancel_event, set_team_school
+from registration.services import EventKeptError, cancel_event, delete_event, set_team_school
 from registration.tests.shown import legacy_bulk_receipt
 
+from core.models import AuditLog
 from core.tests.roles import role_user
 from scoring.models import ScorecardAttempt, ScorecardDispatch, ScoringExclusion, ScoringTemplate, ServiceScore
 from scoring.scorecard_pdf import render_pdf
@@ -129,6 +130,21 @@ def test_reload_after_contact_correction_offers_new_default_not_the_unedited_old
     ) == {info.contact_email, "corrected@example.edu"}
 
 
+def test_earlier_sends_show_each_events_team_totals_without_marking_addresses_sent(client, roster):
+    event, _ = roster
+    other = Event.objects.create(season=event.season, name="Qualifier", event_type="qualifier", date=date(2025, 12, 1))
+    legacy_bulk_receipt(other, 17, 4, "other")
+    legacy_bulk_receipt(event, 2, 0, "first")
+    legacy_bulk_receipt(event, 1, 1, "second")
+
+    page = client.get(reverse("scoring:event_scorecard_delivery", args=[event.pk]))
+    assert b"2 reported sent, 0 reported failed" in page.content
+    assert b"1 reported sent, 1 reported failed" in page.content
+    assert b"17 reported sent" not in page.content
+    assert b"No per-address record" in page.content
+    assert b"Accepted by mail relay" not in page.content
+
+
 def test_legacy_receipt_is_not_address_evidence_or_permission_to_bulk_resend(client, roster):
     event, (info, _, _) = roster
     legacy_bulk_receipt(event, 2, 0, "old-receipt")
@@ -242,11 +258,11 @@ def test_rollout_switch_blocks_reviewed_posts_and_displays_settled_pause(client,
     team_url = _team_url(event, info)
     token = client.get(team_url).context["row"].token
     settings.SCORECARD_DELIVERY_ENABLED = False
-    disabled_notice = (
-        b"Queuing new scorecards and resuming paused mail are disabled. Already queued mail may still be sent."
-    )
+    disabled_notice = b"Queuing new scorecards and resuming paused mail are disabled."
+    queued_notice = b"Already queued mail may still be sent."
     page = client.get(team_url)
     assert disabled_notice in page.content
+    assert queued_notice in page.content
     assert b"Send to coach@example.edu" not in page.content
     _address_post(client, event, info, {"action": "send", "source_address": info.contact_email, "token": token})
     _bulk_post(client, event)
@@ -259,6 +275,7 @@ def test_rollout_switch_blocks_reviewed_posts_and_displays_settled_pause(client,
     settings.SCORECARD_DELIVERY_ENABLED = False
     status = client.get(reverse("scoring:scorecard_delivery_status", args=[event.pk]))
     assert disabled_notice in status.content
+    assert queued_notice in status.content
     assert b"Resume Delivery" not in status.content
     assert b"hx-trigger" not in status.content
     assert b"Cancel Paused Delivery to coach@example.edu" in client.get(team_url).content
@@ -268,6 +285,7 @@ def test_rollout_switch_blocks_reviewed_posts_and_displays_settled_pause(client,
     event.close()
     landing = client.get(reverse("scoring:email_scorecards"))
     assert disabled_notice in landing.content
+    assert queued_notice in landing.content
     assert b"this closed event" not in landing.content
 
 
@@ -349,6 +367,31 @@ def test_settled_pause_requires_conflicting_address_cancellation_and_never_reque
     assert unknown.status == ScorecardAttempt.Status.UNKNOWN
     resumed = ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).values_list("address", flat=True)
     assert list(resumed) == [info.secondary_email]
+
+
+def test_event_with_only_earlier_receipts_keeps_its_link_and_cannot_be_deleted(client, roster):
+    event, (info, _, _) = roster
+    dispatch = ScorecardDispatch.objects.create(event=event, legacy=True)
+    card = dispatch.deliveries.create(
+        team=info.team, team_number=info.team.team_number, school=info.school, school_name=info.school.name
+    )
+    recipient = card.recipients.create(address=info.contact_email, address_key=info.contact_email)
+    AuditLog.objects.create(
+        action="legacy_scorecard_delivered",
+        target_entity="scorecard_recipient",
+        target_id=recipient.pk,
+        admin_user="test operator",
+        details={"event": event.pk},
+    )
+    event.team_assignments.all().delete()
+    event.is_active = False
+    event.save(update_fields=["is_active"])
+
+    url = reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    assert url.encode() in client.get(reverse("scoring:email_scorecards")).content
+    assert b"Delivered (earlier mail)" in client.get(url).content
+    with pytest.raises(EventKeptError, match="earlier scorecard delivery receipts"):
+        delete_event(event)
 
 
 def test_landing_links_canceled_event_with_attempts(client, roster):

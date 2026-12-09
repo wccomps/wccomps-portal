@@ -15,7 +15,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import OperationalError, connection, transaction
-from django.db.models import Prefetch
+from django.db.models import Exists, Func, JSONField, OuterRef, Prefetch, QuerySet
 from django.template.loader import render_to_string
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
@@ -23,7 +23,7 @@ from django.utils.encoding import punycode
 from registration.locks import school_list_held, school_list_lock
 from registration.models import Event, EventResult, EventTeamAssignment
 
-from core.models import QueuedTask
+from core.models import AuditLog, QueuedTask
 from core.queued_tasks import SendScorecardTeam
 from core.validators import validate_jsonb_storable
 from team.models import SchoolInfo
@@ -94,6 +94,7 @@ class RecipientRow:
     attempts: list[ScorecardAttempt]
     latest: ScorecardAttempt | None
     legacy_untracked: bool
+    legacy_delivered: bool
     can_send: bool
     can_resend: bool
     can_reconcile: bool
@@ -296,6 +297,17 @@ def current_delivery_address_keys(deliveries: Iterable[ScorecardDelivery]) -> It
             yield delivery.pk, key
 
 
+def legacy_delivered_recipients() -> QuerySet[ScorecardRecipient]:
+    """Recipients with historical evidence attached to their own event, not a current mail attempt."""
+    receipts = AuditLog.objects.filter(
+        action="legacy_scorecard_delivered",
+        target_entity="scorecard_recipient",
+        target_id=OuterRef("pk"),
+        details__event=Func(OuterRef("delivery__dispatch__event_id"), function="TO_JSONB", output_field=JSONField()),
+    )
+    return ScorecardRecipient.objects.filter(Exists(receipts))
+
+
 def _recipient_rows(  # noqa: PLR0913
     delivery: ScorecardDelivery | None,
     defaults: dict[str, str],
@@ -306,9 +318,11 @@ def _recipient_rows(  # noqa: PLR0913
     sendable: bool,
     paused: bool,
     owners: _AddressOwners,
+    legacy_receipt_ids: set[int],
 ) -> list[RecipientRow]:
     recipients: list[tuple[int | None, str, str, bool, bool, list[ScorecardAttempt]]] = []
     latest_by_address: dict[str, ScorecardAttempt] = {}
+    earlier_addresses: set[str] = set()
     unresolved_addresses = set()
     has_capture = delivery is not None and delivery.payload_id is not None
     stored = delivery.recipients.all() if delivery else ()
@@ -318,7 +332,11 @@ def _recipient_rows(  # noqa: PLR0913
         current = addresses.pop(key, None) if recipient.enabled else None
         enabled = recipient.enabled and (not live or current is not None)
         attempts = list(recipient.attempts.all())
-        if not attempts and recipient.enabled and not enabled:
+        has_earlier_receipt = recipient.pk in legacy_receipt_ids
+        if has_earlier_receipt:
+            # Editing or re-adding a mailbox creates a new recipient, but does not erase its history.
+            earlier_addresses.add(scorecard_address_key(recipient.address))
+        if not attempts and not has_earlier_receipt and recipient.enabled and not enabled:
             continue
         for attempt in attempts:
             attempt_key = scorecard_address_key(attempt.address)
@@ -340,7 +358,8 @@ def _recipient_rows(  # noqa: PLR0913
             or (own_latest.status == Status.UNKNOWN and not own_latest.reconciliation)
         ):
             latest = own_latest
-        legacy_untracked = legacy and latest is None
+        legacy_delivered = scorecard_address_key(address) in earlier_addresses if earlier_addresses else False
+        legacy_untracked = legacy and not legacy_delivered and latest is None
         conflict = _address_conflicts(key, school_id, owners)
         ready = enabled and sendable and not conflict and key not in unresolved_addresses
         can_cancel = bool(paused and own_latest and own_latest.status == Status.PAUSED)
@@ -354,12 +373,13 @@ def _recipient_rows(  # noqa: PLR0913
                 attempts,
                 latest,
                 legacy_untracked,
-                can_send=ready and not legacy_untracked and latest is None,
+                legacy_delivered,
+                can_send=ready and not (legacy_untracked or legacy_delivered) and latest is None,
                 can_resend=ready and (latest is not None or (legacy_untracked and has_capture)),
                 can_reconcile=bool(
                     own_latest and own_latest.status == Status.UNKNOWN and not own_latest.reconciliation
                 ),
-                can_send_current=ready and (has_capture or legacy_untracked),
+                can_send_current=ready and (has_capture or legacy_untracked or legacy_delivered),
                 can_cancel=can_cancel,
                 address_conflict=live and (enabled or bool(attempts)) and conflict,
                 resume_conflict=(
@@ -383,6 +403,7 @@ def _delivery_row(  # noqa: PLR0913
     busy_teams: set[int],
     processing_deliveries: set[tuple[int, int]],
     legacy: bool,
+    legacy_receipt_ids: set[int],
 ) -> DeliveryRow:
     defaults: dict[str, str] = {}
     if assignment is None:
@@ -423,13 +444,19 @@ def _delivery_row(  # noqa: PLR0913
         sendable=sendable,
         paused=paused,
         owners=contacts.owners,
+        legacy_receipt_ids=legacy_receipt_ids,
     )
     identity = [event.pk, event.is_active, subject, team_id, team_number, school_id, school_name, available]
     edit_token = _token([identity, [(r.id, r.address, r.enabled) for r in recipients]])
     bulk_address_keys = frozenset(
         r.address_key
         for r in recipients
-        if sendable and r.enabled and r.bulk_eligible and not r.address_conflict and r.latest is None
+        if sendable
+        and r.enabled
+        and r.bulk_eligible
+        and not r.address_conflict
+        and not r.legacy_delivered
+        and r.latest is None
     )
     token = _token(
         [
@@ -445,9 +472,11 @@ def _delivery_row(  # noqa: PLR0913
             source_error,
             sorted(bulk_address_keys),
             [
-                (r.address_conflict, r.latest.pk, r.latest.status, r.latest.reconciliation)
-                if r.latest
-                else (r.address_conflict,)
+                (
+                    r.address_conflict,
+                    r.legacy_delivered,
+                    (r.latest.pk, r.latest.status, r.latest.reconciliation) if r.latest else None,
+                )
                 for r in recipients
             ],
         ]
@@ -480,6 +509,11 @@ def _overview(
     from registration.stage import ScorecardsEmailed
 
     legacy = bool((dispatch and dispatch.legacy) or ScorecardsEmailed.sends(event).exists())
+    legacy_receipt_ids = (
+        set(legacy_delivered_recipients().filter(delivery__dispatch__event=event).values_list("pk", flat=True))
+        if deliveries
+        else set()
+    )
     busy_teams = set()
     processing_deliveries = set()
     sending = False
@@ -507,6 +541,7 @@ def _overview(
                 busy_teams=busy_teams,
                 processing_deliveries=processing_deliveries,
                 legacy=legacy,
+                legacy_receipt_ids=legacy_receipt_ids,
             )
             for assignment in assignments
         ]
@@ -523,6 +558,7 @@ def _overview(
             busy_teams=busy_teams,
             processing_deliveries=processing_deliveries,
             legacy=legacy,
+            legacy_receipt_ids=legacy_receipt_ids,
         )
         for card in sorted(deliveries.values(), key=lambda card: (card.team_number, card.pk))
     )

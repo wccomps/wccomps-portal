@@ -1,5 +1,9 @@
 {% extends "admin/base_site.html" %}
 {% load cotton %}
+{% block extrastyle %}
+    {{ block.super }}
+    {% include "scoring/_scorecard_delivery_styles.html" %}
+{% endblock extrastyle %}
 {% block title %}
     Scorecard Delivery for Team {{ row.team_number|stringformat:"02d" }}
 {% endblock title %}
