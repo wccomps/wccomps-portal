@@ -12,7 +12,7 @@ from registration.models import Event, Season
 from registration.services import set_team_school
 from scoring.models import ScorecardAttempt, ScorecardDispatch, ScoringTemplate, ServiceScore
 
-from core.models import CompetitionConfig
+from core.models import AuditLog, CompetitionConfig
 from core.tests.roles import role_user
 from team.models import Team
 
@@ -69,6 +69,7 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
         "Delivery in progress. You can leave this page and return to check the results.", exact=True
     )
     expect(progress).to_be_visible()
+    expect(status.get_by_role("alert")).to_have_count(0)
     expect(status).to_have_attribute("hx-trigger", "load delay:2s")
     original = ScorecardAttempt.objects.get(address=info.contact_email)
     assert "Review the scoring notes." in original.payload.text_body
@@ -138,11 +139,13 @@ def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(deli
         ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
 
     expect(page.get_by_text("No new deliveries can be queued for this closed event.", exact=False)).to_be_visible()
+    expect(page.locator("#scorecard-delivery-status").get_by_role("alert")).to_contain_text("Scorecard delivery is paused.")
     expect(page.get_by_role("button", name="Resume Delivery")).to_be_visible()
     expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
     page.get_by_role("link", name="View Delivery History for Team 01").click()
     expect(page.get_by_role("button", name="Add Address")).to_have_count(0)
     expect(page.get_by_text("No new deliveries can be queued for this closed event.", exact=False)).to_be_visible()
+    expect(page.locator("#scorecard-delivery-status").get_by_role("alert")).to_contain_text("Mail is paused.")
     expect(page.get_by_role("button", name=f"Send Current Scorecard to {info.contact_email}")).to_have_count(0)
     page.get_by_role("button", name=f"Cancel Paused Delivery to {info.contact_email}").click()
     expect(page.get_by_text("Paused delivery canceled.", exact=False)).to_be_visible()
@@ -153,3 +156,42 @@ def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(deli
     expect(page.get_by_text("Resumed scorecard delivery for 1 team(s).", exact=True)).to_be_visible()
     assert ScorecardAttempt.objects.get(address=info.contact_email).status == ScorecardAttempt.Status.CANCELED
     assert ScorecardAttempt.objects.get(address=info.secondary_email).status == ScorecardAttempt.Status.QUEUED
+
+
+def test_earlier_receipt_stays_in_team_history_after_newer_attempt(delivery_page):
+    page, origin, event, info = delivery_page
+    page.goto(origin + reverse("scoring:event_scorecard_delivery", args=[event.pk]))
+    page.get_by_role("button", name="Queue Scorecards").click()
+    expect(page.get_by_text("Scorecard delivery in progress", exact=False)).to_be_visible()
+
+    ScorecardDispatch.objects.filter(event=event).update(legacy=True)
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.FAILED, finished_at=timezone.now())
+    attempt = ScorecardAttempt.objects.get(address=info.contact_email)
+    recipient = attempt.recipient
+    AuditLog.objects.create(
+        action="legacy_scorecard_delivered",
+        target_entity="scorecard_recipient",
+        target_id=recipient.pk,
+        admin_user="test-gold",
+        details={"event": event.pk, "source_sha256": "a" * 64, "message_sha256": "b" * 64},
+    )
+    team_url = origin + reverse(
+        "scoring:event_team_scorecard_delivery", args=[event.pk, info.team.team_number, info.school_id]
+    )
+    page.goto(team_url)
+    row = page.get_by_role("row").filter(has=page.get_by_role("cell", name=info.contact_email, exact=True))
+    status = row.get_by_role("cell").nth(1)
+    expect(status).to_contain_text("Not accepted by mail relay")
+    row.get_by_text("Submission history").press("Enter")
+    expect(row.get_by_text("Delivered (earlier mail)", exact=True)).to_be_visible()
+
+    # An older spelling can share the address status without owning the latest attempt.
+    alias = info.contact_email.replace("@example.edu", "@EXAMPLE.EDU")
+    attempt.recipient = recipient.delivery.recipients.create(address=alias, address_key=alias, enabled=False)
+    attempt.address = alias
+    attempt.save(update_fields=["recipient", "address"])
+
+    page.reload()
+    expect(status).to_contain_text("Not accepted by mail relay")
+    row.get_by_text("Submission history").press("Enter")
+    expect(row.get_by_text("Delivered (earlier mail)", exact=True)).to_be_visible()

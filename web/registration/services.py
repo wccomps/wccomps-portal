@@ -58,7 +58,16 @@ from .models import (
     collapse_whitespace,
     normalize_school_name,
 )
-from .stage import EVENT_CLOSED_OUT, LEFTOVER_DATA_CLEARED, Action, EventStage, Stage, event_stage, scored_teams
+from .stage import (
+    EVENT_CLOSED_OUT,
+    LEFTOVER_DATA_CLEARED,
+    Action,
+    EventStage,
+    ScorecardsEmailed,
+    Stage,
+    event_stage,
+    scored_teams,
+)
 
 
 class PacketsSentError(Exception):
@@ -1335,7 +1344,8 @@ def event_delete_problem(event: Event) -> str:
         return f"Packets were sent for {event}; they are kept with it."
     if ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=event.pk).exists():
         return f"{event} has scorecard delivery attempts, which are kept with it."
-    if legacy_delivered_recipients().filter(delivery__dispatch__event=event).exists():
+    earlier = legacy_delivered_recipients().filter(delivery__dispatch__event=event)
+    if ScorecardsEmailed.sends(event).exists() or earlier.exists():
         return f"{event} has earlier scorecard delivery receipts, which are kept with it."
     return ""
 

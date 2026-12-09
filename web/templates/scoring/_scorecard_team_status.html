@@ -8,7 +8,9 @@
     {% include "scoring/_scorecard_event_notices.html" %}
     {% if overview.dispatch.paused_at %}
         <p>
-            <strong>Mail is paused.</strong> Check the affected addresses and cancel any paused delivery that should not go to its listed address.
+            <span role="alert">
+                <strong>Mail is paused.</strong> Check the affected addresses and cancel any paused delivery that should not go to its listed address.
+            </span>
             {% if overview.delivery_enabled %}
                 After fixing the mail configuration, return to <a href="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">Scorecard Delivery</a> to resume.
             {% endif %}
@@ -45,7 +47,6 @@
     {% endif %}
     {% if row.recipients %}
         <c-table id="scorecard-addresses"
-                 class="scorecard-delivery-table"
                  aria_label="Scorecard delivery by address"
                  fixed_layout="true"
                  widths="35% 65%">
@@ -60,7 +61,7 @@
                     <td>{{ recipient.address }}</td>
                     <td>
                         {% include "scoring/_scorecard_recipient_status.html" %}
-                        {% if recipient.attempts %}
+                        {% if recipient.attempts or recipient.legacy_delivered and recipient.latest %}
                             <details class="mt-5">
                                 <summary>Submission history</summary>
                                 <ul>
@@ -82,10 +83,11 @@
                                             {% endif %}
                                         </li>
                                     {% endfor %}
+                                    {% if recipient.legacy_delivered %}<li>Delivered (earlier mail)</li>{% endif %}
                                 </ul>
                             </details>
                         {% endif %}
-                        <div class="d-flex flex-wrap gap-10 scorecard-recipient-actions">
+                        <div class="d-flex flex-wrap gap-10">
                             {% include "scoring/_scorecard_recipient_actions.html" %}
                         </div>
                     </td>
@@ -102,7 +104,7 @@
         {% if row.can_edit %}
             {% for recipient in row.recipients %}
                 {% if recipient.enabled %}
-                    <div class="d-flex flex-wrap gap-10 items-center mb-10 scorecard-delivery-address-edit">
+                    <div class="d-flex flex-wrap gap-10 items-center mb-10">
                         <c-form action="{{ address_action_url }}">
                             {% csrf_token %}
                             {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}

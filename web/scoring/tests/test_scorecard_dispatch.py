@@ -617,16 +617,20 @@ def test_archived_status_preserves_earlier_delivery_across_address_changes(
         _act(event, row, restored, "send_current")
     if send_current:
         _act(event, row, restored, "send_current", confirm=True)
-        assert _settle(ScorecardAttempt.Status.FAILED).address == ASCII_ADDRESS
+        attempt = _settle(ScorecardAttempt.Status.FAILED)
+        assert attempt.address == ASCII_ADDRESS
+        # Older ledger rows can have stored keys that predate SMTP canonicalization.
+        legacy_delivery.recipients.filter(pk=attempt.recipient_id).update(address_key=ASCII_ADDRESS)
 
     event.close()
-    archived = _recipient(dispatch_overview(event.pk).rows[0], ASCII_ADDRESS)
-    status = _address_status(archived)
-    if send_current:
-        assert "Not accepted by mail relay" in status and "Delivered (earlier mail)" not in status
-    else:
-        assert status == "Delivered (earlier mail)"
-    assert not (archived.can_send or archived.can_resend or archived.can_send_current)
+    archived = dispatch_overview(event.pk).rows[0]
+    for recipient in (_recipient(archived, ASCII_ADDRESS), _recipient(archived, UNICODE_ADDRESS, enabled=False)):
+        status = _address_status(recipient)
+        if send_current:
+            assert "Not accepted by mail relay" in status and "Delivered (earlier mail)" not in status
+        else:
+            assert "Delivered (earlier mail)" in status
+        assert not (recipient.can_send or recipient.can_resend or recipient.can_send_current)
 
 
 def test_individual_enqueue_does_not_freeze_other_schools_contacts(setup_event: Event) -> None:

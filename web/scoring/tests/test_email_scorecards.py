@@ -144,6 +144,12 @@ def test_earlier_sends_show_each_events_team_totals_without_marking_addresses_se
     assert b"No per-address record" in page.content
     assert b"Accepted by mail relay" not in page.content
 
+    archive_url = reverse("scoring:event_scorecard_delivery", args=[other.pk])
+    assert archive_url.encode() in client.get(reverse("scoring:email_scorecards")).content
+    assert b"17 reported sent, 4 reported failed" in client.get(archive_url).content
+    with pytest.raises(EventKeptError, match="earlier scorecard delivery receipts"):
+        delete_event(other)
+
 
 def test_legacy_receipt_is_not_address_evidence_or_permission_to_bulk_resend(client, roster):
     event, (info, _, _) = roster

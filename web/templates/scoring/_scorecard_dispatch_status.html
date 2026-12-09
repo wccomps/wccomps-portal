@@ -3,7 +3,7 @@
      {% if overview.processing %}hx-get="{% url 'scoring:scorecard_delivery_status' overview.event.pk %}" hx-trigger="load delay:2s" hx-swap="outerHTML"{% endif %}>
     {% include "scoring/_scorecard_event_notices.html" %}
     {% if overview.dispatch.paused_at %}
-        <p>
+        <p role="alert">
             <strong>Scorecard delivery is paused.</strong> Fix the mail configuration and cancel any paused delivery that should not go to its listed address.
             Submissions with an unknown outcome will not be retried.
         </p>
@@ -29,7 +29,6 @@
     {% endif %}
     {% if overview.rows or overview.historical_rows %}
         <c-table id="email_preview"
-                 class="scorecard-delivery-table"
                  aria_label="Scorecard delivery by team"
                  fixed_layout="true"
                  widths="35% 65%">
@@ -49,7 +48,7 @@
     {% elif overview.live %}
         <p>No schools are assigned for scorecard delivery yet.</p>
     {% else %}
-        <p>No delivery history has been recorded for this event.</p>
+        <p>No per-address delivery history has been recorded for this event.</p>
     {% endif %}
     {% include "scoring/_scorecard_queue_controls.html" %}
 </div>

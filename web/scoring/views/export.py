@@ -13,6 +13,7 @@ from registration.models import Event, EventTeamAssignment
 from registration.stage import ScorecardsEmailed
 
 from core.auth_utils import require_permission
+from core.models import AuditLog
 
 from .. import export
 from ..calculator import Standing, compute_standings, get_leaderboard
@@ -113,8 +114,11 @@ def email_scorecards(request: HttpRequest, event_id: int | None = None) -> HttpR
     if event_id is None:
         attempts = ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=OuterRef("pk"))
         earlier = legacy_delivered_recipients().filter(delivery__dispatch__event_id=OuterRef("pk"))
+        batches = AuditLog.objects.filter(
+            action=ScorecardsEmailed.ACTION, target_entity="event", target_id=OuterRef("pk")
+        )
         context["past_events"] = Event.objects.filter(
-            Q(is_finalized=True) | Exists(attempts) | Exists(earlier), is_active=False
+            Q(is_finalized=True) | Exists(attempts) | Exists(earlier) | Exists(batches), is_active=False
         ).order_by("-date", "-pk")
         context["landing"] = True
     return render(request, "scoring/email_scorecards_confirm.html", context)

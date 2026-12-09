@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from email.errors import HeaderParseError
 from email.headerregistry import Address
 from functools import cached_property
-from typing import cast
+from typing import TypedDict, cast
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -20,6 +20,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils.encoding import punycode
+from django_stubs_ext import WithAnnotations
 from registration.locks import school_list_held, school_list_lock
 from registration.models import Event, EventResult, EventTeamAssignment
 
@@ -221,11 +222,31 @@ class _EventScores:
         return snapshot, context_from_snapshot(snapshot)
 
 
+class _RecipientEvidence(TypedDict):
+    has_earlier_receipt: bool
+
+
+def _earlier_receipt() -> Exists:
+    return Exists(
+        AuditLog.objects.filter(
+            action="legacy_scorecard_delivered",
+            target_entity="scorecard_recipient",
+            target_id=OuterRef("pk"),
+            details__event=Func(OuterRef("delivery__dispatch__event_id"), function="TO_JSONB", output_field=JSONField()),
+        )
+    )
+
+
 def _ledger(dispatch: ScorecardDispatch | None) -> dict[tuple[int, int], ScorecardDelivery]:
     if dispatch is None:
         return {}
     cards = ScorecardDelivery.objects.filter(dispatch=dispatch).prefetch_related(
-        Prefetch("recipients", queryset=ScorecardRecipient.objects.order_by("pk").prefetch_related("attempts"))
+        Prefetch(
+            "recipients",
+            queryset=ScorecardRecipient.objects.annotate(has_earlier_receipt=_earlier_receipt())
+            .order_by("pk")
+            .prefetch_related("attempts"),
+        )
     )
     return {(card.team_number, card.school_id): card for card in cards}
 
@@ -299,13 +320,7 @@ def current_delivery_address_keys(deliveries: Iterable[ScorecardDelivery]) -> It
 
 def legacy_delivered_recipients() -> QuerySet[ScorecardRecipient]:
     """Recipients with historical evidence attached to their own event, not a current mail attempt."""
-    receipts = AuditLog.objects.filter(
-        action="legacy_scorecard_delivered",
-        target_entity="scorecard_recipient",
-        target_id=OuterRef("pk"),
-        details__event=Func(OuterRef("delivery__dispatch__event_id"), function="TO_JSONB", output_field=JSONField()),
-    )
-    return ScorecardRecipient.objects.filter(Exists(receipts))
+    return ScorecardRecipient.objects.filter(_earlier_receipt())
 
 
 def _recipient_rows(  # noqa: PLR0913
@@ -318,25 +333,27 @@ def _recipient_rows(  # noqa: PLR0913
     sendable: bool,
     paused: bool,
     owners: _AddressOwners,
-    legacy_receipt_ids: set[int],
 ) -> list[RecipientRow]:
     recipients: list[tuple[int | None, str, str, bool, bool, list[ScorecardAttempt]]] = []
     latest_by_address: dict[str, ScorecardAttempt] = {}
     earlier_addresses: set[str] = set()
     unresolved_addresses = set()
     has_capture = delivery is not None and delivery.payload_id is not None
-    stored = delivery.recipients.all() if delivery else ()
+    stored = (
+        cast("QuerySet[WithAnnotations[ScorecardRecipient, _RecipientEvidence]]", delivery.recipients.all())
+        if delivery
+        else ()
+    )
     addresses = _current_addresses(defaults, stored) if live else {}
     for recipient in stored:
         key = recipient.address_key
         current = addresses.pop(key, None) if recipient.enabled else None
         enabled = recipient.enabled and (not live or current is not None)
         attempts = list(recipient.attempts.all())
-        has_earlier_receipt = recipient.pk in legacy_receipt_ids
-        if has_earlier_receipt:
+        if recipient.has_earlier_receipt:
             # Editing or re-adding a mailbox creates a new recipient, but does not erase its history.
             earlier_addresses.add(scorecard_address_key(recipient.address))
-        if not attempts and not has_earlier_receipt and recipient.enabled and not enabled:
+        if not attempts and not recipient.has_earlier_receipt and recipient.enabled and not enabled:
             continue
         for attempt in attempts:
             attempt_key = scorecard_address_key(attempt.address)
@@ -350,7 +367,8 @@ def _recipient_rows(  # noqa: PLR0913
 
     rows = []
     for pk, address, key, enabled, bulk_eligible, attempts in recipients:
-        latest = latest_by_address.get(key)
+        wire_key = scorecard_address_key(address)
+        latest = latest_by_address.get(wire_key)
         # Settle the actual attempt even if an older ledger has multiple spellings for this mailbox.
         own_latest = attempts[0] if attempts else None
         if own_latest and (
@@ -358,10 +376,10 @@ def _recipient_rows(  # noqa: PLR0913
             or (own_latest.status == Status.UNKNOWN and not own_latest.reconciliation)
         ):
             latest = own_latest
-        legacy_delivered = scorecard_address_key(address) in earlier_addresses if earlier_addresses else False
+        legacy_delivered = wire_key in earlier_addresses
         legacy_untracked = legacy and not legacy_delivered and latest is None
         conflict = _address_conflicts(key, school_id, owners)
-        ready = enabled and sendable and not conflict and key not in unresolved_addresses
+        ready = enabled and sendable and not conflict and wire_key not in unresolved_addresses
         can_cancel = bool(paused and own_latest and own_latest.status == Status.PAUSED)
         rows.append(
             RecipientRow(
@@ -403,7 +421,6 @@ def _delivery_row(  # noqa: PLR0913
     busy_teams: set[int],
     processing_deliveries: set[tuple[int, int]],
     legacy: bool,
-    legacy_receipt_ids: set[int],
 ) -> DeliveryRow:
     defaults: dict[str, str] = {}
     if assignment is None:
@@ -444,7 +461,6 @@ def _delivery_row(  # noqa: PLR0913
         sendable=sendable,
         paused=paused,
         owners=contacts.owners,
-        legacy_receipt_ids=legacy_receipt_ids,
     )
     identity = [event.pk, event.is_active, subject, team_id, team_number, school_id, school_name, available]
     edit_token = _token([identity, [(r.id, r.address, r.enabled) for r in recipients]])
@@ -509,11 +525,6 @@ def _overview(
     from registration.stage import ScorecardsEmailed
 
     legacy = bool((dispatch and dispatch.legacy) or ScorecardsEmailed.sends(event).exists())
-    legacy_receipt_ids = (
-        set(legacy_delivered_recipients().filter(delivery__dispatch__event=event).values_list("pk", flat=True))
-        if deliveries
-        else set()
-    )
     busy_teams = set()
     processing_deliveries = set()
     sending = False
@@ -541,7 +552,6 @@ def _overview(
                 busy_teams=busy_teams,
                 processing_deliveries=processing_deliveries,
                 legacy=legacy,
-                legacy_receipt_ids=legacy_receipt_ids,
             )
             for assignment in assignments
         ]
@@ -558,7 +568,6 @@ def _overview(
             busy_teams=busy_teams,
             processing_deliveries=processing_deliveries,
             legacy=legacy,
-            legacy_receipt_ids=legacy_receipt_ids,
         )
         for card in sorted(deliveries.values(), key=lambda card: (card.team_number, card.pk))
     )
