@@ -232,7 +232,9 @@ def _earlier_receipt() -> Exists:
             action="legacy_scorecard_delivered",
             target_entity="scorecard_recipient",
             target_id=OuterRef("pk"),
-            details__event=Func(OuterRef("delivery__dispatch__event_id"), function="TO_JSONB", output_field=JSONField()),
+            details__event=Func(
+                OuterRef("delivery__dispatch__event_id"), function="TO_JSONB", output_field=JSONField()
+            ),
         )
     )
 

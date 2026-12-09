@@ -139,7 +139,9 @@ def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(deli
         ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
 
     expect(page.get_by_text("No new deliveries can be queued for this closed event.", exact=False)).to_be_visible()
-    expect(page.locator("#scorecard-delivery-status").get_by_role("alert")).to_contain_text("Scorecard delivery is paused.")
+    expect(page.locator("#scorecard-delivery-status").get_by_role("alert")).to_contain_text(
+        "Scorecard delivery is paused."
+    )
     expect(page.get_by_role("button", name="Resume Delivery")).to_be_visible()
     expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
     page.get_by_role("link", name="View Delivery History for Team 01").click()
