@@ -11,7 +11,7 @@
         <c-module>
             {% if overview.event %}
                 {% if overview.live %}
-                    <p>Manage scorecard delivery for {{ overview.event.name }}. Each address receives its own email.</p>
+                    <p>Manage scorecard delivery for {{ overview.event.name }}.</p>
                     {% if landing %}
                         <p><a href="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">Permanent link for {{ overview.event.name }}</a></p>
                     {% endif %}
