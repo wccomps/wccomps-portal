@@ -444,11 +444,20 @@ address and network access required by the relay. The relay must support SMTP AU
 `EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` on the worker. If the relay restricts senders by IP, check the
 worker's egress.
 
-Before the delivery migration, stop new requests on the old web replicas, let in-flight scorecard sends finish,
-and retire those replicas. The migration marks existing events' mail history untracked; an old web sender could
-otherwise send mail for a new event without leaving an address receipt. Run one worker replica with Recreate.
-Apply migrations and verify the new worker is ready before setting `SCORECARD_DELIVERY_ENABLED=true` on the web
-processes. Before rolling back the worker, disable new submissions and drain or resolve outstanding jobs.
+**Scorecard delivery cutover**
+
+1. **Gold:** Before the rollout starts, hold all scorecard sends (bulk, individual, and resend) and do not
+   resume paused mail. Close any open scorecard confirmation pages. Either bulk button on the new page can
+   reach the old web sender and start an untracked all-team send; the new delivery flag does not guard it.
+2. **Deploy operator:** Stop routing new requests to old web replicas. Drain requests they already accepted,
+   then wait for any detached scorecard sends to finish before retiring those replicas. Closing a browser tab
+   does not cancel a detached send. If the outcome is unclear, reconcile it against relay records before retrying.
+3. Apply migrations and run one upgraded worker replica with Recreate. Verify the worker is ready and only
+   upgraded web replicas are serving before setting `SCORECARD_DELIVERY_ENABLED=true` on the web processes.
+   Once the enabled web replicas are ready and old sends are accounted for, tell Gold to open Scorecard
+   Delivery **afresh** before submitting anything. Do not reuse a pre-cutover confirmation.
+
+Before rolling back the worker, disable new submissions and drain or resolve outstanding jobs.
 Scorecards require SMTP; non-loopback relays require certificate-verified TLS. The worker uses its configured
 `DEFAULT_FROM_EMAIL`. `SCORECARD_SEND_CONCURRENCY` limits parallel team jobs (default 3).
 
