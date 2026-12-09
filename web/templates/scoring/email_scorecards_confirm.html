@@ -3,6 +3,9 @@
 {% block title %}
     {% page_title 'scoring:email_scorecards' %}
 {% endblock title %}
+{% block messages %}
+    {% if messages %}<div id="scorecard-notices">{{ block.super }}</div>{% endif %}
+{% endblock messages %}
 {% block content %}
     <div id="content-main">
         <c-page_header title="{% page_title 'scoring:email_scorecards' %}"

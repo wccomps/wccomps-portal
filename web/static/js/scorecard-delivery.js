@@ -1,3 +1,10 @@
+const notices = document.getElementById('scorecard-notices');
+const feedbackSlot = document.getElementById(`${location.hash.slice(1)}-feedback`);
+if (notices && feedbackSlot) {
+    feedbackSlot.append(notices);
+    notices.scrollIntoView({block: 'nearest'});
+}
+
 document.addEventListener('formdata', (event) => {
     if (event.target.dataset.scorecardAdvisory === 'true') {
         event.formData.set('custom_message', document.getElementById('id_custom_message').value);

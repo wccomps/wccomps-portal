@@ -11,6 +11,7 @@
                 <div>{{ row.school_name }}</div>
             </td>
             <td>
+                <div id="{{ row_id }}-feedback" hx-preserve></div>
                 {% if row.processing %}
                     <p>Delivery in progress</p>
                 {% elif overview.live and row.new_delivery_blocker %}

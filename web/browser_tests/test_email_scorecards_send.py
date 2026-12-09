@@ -223,7 +223,7 @@ def test_conflicting_address_link_opens_the_right_editor_without_leaving_overvie
     address.fill(info.secondary_email)
     address.locator("xpath=ancestor::form").get_by_role("button", name="Save Address", exact=True).click()
     expect(page).to_have_url(f"{event_url}#team-1-{info.school_id}")
-    expect(page.get_by_text("That address is already on this scorecard.", exact=True)).to_be_visible()
+    expect(row.get_by_text("That address is already on this scorecard.", exact=True)).to_be_in_viewport()
     expect(page.get_by_text("Reopen the team from Scorecard Delivery", exact=False)).to_have_count(0)
     repair.click()
     expect(address).to_have_value(registered_address)
