@@ -1,5 +1,5 @@
 {% extends "admin/base_site.html" %}
-{% load cotton %}
+{% load cotton static %}
 {% block title %}
     Scorecard Delivery for Team {{ row.team_number|stringformat:"02d" }}
 {% endblock title %}
@@ -13,11 +13,5 @@
             {% include "scoring/_scorecard_team_status.html" %}
         </c-module>
     </div>
-    <script>
-        document.addEventListener('formdata', (event) => {
-            if (event.target.dataset.scorecardAdvisory === 'true') {
-                event.formData.set('custom_message', document.getElementById('id_custom_message').value);
-            }
-        }, true);
-    </script>
+    <script src="{% static 'js/scorecard-delivery.js' %}" defer></script>
 {% endblock content %}

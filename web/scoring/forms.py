@@ -441,7 +441,7 @@ class ScorecardDispatchForm(forms.Form):
         label="Advisory message",
         required=False,
         widget=forms.Textarea(attrs={"rows": 4}),
-        help_text="Optional message for scorecards that have not yet been captured.",
+        help_text="Included when capturing a new scorecard, not when sending a saved copy.",
     )
 
 

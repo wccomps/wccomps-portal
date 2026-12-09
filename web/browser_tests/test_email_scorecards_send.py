@@ -1,4 +1,4 @@
-"""Scorecard delivery survives reload and updates status without replacing address drafts."""
+"""Scorecard delivery progress, history, and address repair in the browser."""
 
 from datetime import date
 from decimal import Decimal
@@ -8,13 +8,13 @@ from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
 from playwright.sync_api import expect
-from registration.models import Event, Season
+from registration.models import Event, School, Season
 from registration.services import set_team_school
 from scoring.models import ScorecardAttempt, ScorecardDispatch, ScoringTemplate, ServiceScore
 
 from core.models import AuditLog, CompetitionConfig
 from core.tests.roles import role_user
-from team.models import Team
+from team.models import SchoolInfo, Team
 
 from .conftest import create_session_context
 
@@ -51,6 +51,7 @@ def delivery_page(live_server, pw_browser, settings):
 def test_delivery_progress_after_reload_and_resend_only_the_selected_address(delivery_page):
     page, origin, event, info = delivery_page
     page.goto(origin + reverse("scoring:email_scorecards"))
+    page.get_by_text("Add an advisory message", exact=True).click()
     page.get_by_label("Advisory message").fill("Review the scoring notes.")
     page.get_by_role("button", name="Queue Scorecards").click()
     expect(page).to_have_url(origin + reverse("scoring:event_scorecard_delivery", args=[event.pk]))
@@ -59,7 +60,7 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     team_url = origin + reverse(
         "scoring:event_team_scorecard_delivery", args=[event.pk, info.team.team_number, info.school_id]
     )
-    page.get_by_role("link", name="Manage Team 01").click()
+    page.get_by_role("link", name="Team 01", exact=True).click()
     expect(page).to_have_url(team_url)
     expect(page.get_by_role("button", name="Add Address")).to_be_disabled()
     draft = page.get_by_label("New delivery address")
@@ -138,15 +139,15 @@ def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(deli
         ScorecardDispatch.objects.filter(event=event).update(paused_at=timezone.now(), revision=1)
         ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
 
-    expect(page.get_by_text("No new deliveries can be queued for this closed event.", exact=False)).to_be_visible()
+    expect(page.get_by_text("Event closed", exact=True)).to_be_visible()
     expect(page.locator("#scorecard-delivery-status").get_by_role("alert")).to_contain_text(
         "Scorecard delivery is paused."
     )
     expect(page.get_by_role("button", name="Resume Delivery")).to_be_visible()
     expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
-    page.get_by_role("link", name="View Delivery History for Team 01").click()
+    page.get_by_role("link", name="Team 01", exact=True).click()
     expect(page.get_by_role("button", name="Add Address")).to_have_count(0)
-    expect(page.get_by_text("No new deliveries can be queued for this closed event.", exact=False)).to_be_visible()
+    expect(page.get_by_text("Event closed", exact=True)).to_be_visible()
     expect(page.locator("#scorecard-delivery-status").get_by_role("alert")).to_contain_text("Mail is paused.")
     expect(page.get_by_role("button", name=f"Send Current Scorecard to {info.contact_email}")).to_have_count(0)
     page.get_by_role("button", name=f"Cancel Paused Delivery to {info.contact_email}").click()
@@ -197,3 +198,34 @@ def test_earlier_receipt_stays_in_team_history_after_newer_attempt(delivery_page
     expect(status).to_contain_text("Not accepted by mail relay")
     row.get_by_text("Submission history").press("Enter")
     expect(row.get_by_text("Delivered (earlier mail)", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("viewport_width", [390, 1280], ids=["mobile", "desktop"])
+def test_conflicting_address_link_opens_the_right_editor_without_leaving_overview(delivery_page, viewport_width):
+    page, origin, event, info = delivery_page
+    registered_address = info.contact_email
+    other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
+    SchoolInfo.objects.create(
+        team=other, school=School.for_name("Other Example School"), contact_email=registered_address.upper()
+    )
+    page.set_viewport_size({"width": viewport_width, "height": 850})
+    event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    page.goto(event_url)
+    row = page.get_by_role("row").filter(has=page.get_by_role("link", name="Team 01", exact=True))
+    repair = row.get_by_role("link", name=f"Edit conflicting address {registered_address}", exact=True)
+    address = row.get_by_role("textbox", name="Delivery address 1:", exact=True)
+    expect(address).to_be_hidden()
+    repair.click()
+    expect(page).to_have_url(f"{event_url}#team-1-{info.school_id}-address-1")
+    expect(address).to_be_focused()
+    expect(address).to_have_value(registered_address)
+    expect(row.get_by_role("textbox", name="Delivery address 2:", exact=True)).to_have_value(info.secondary_email)
+    address.fill("corrected@example.edu")
+    address.locator("xpath=ancestor::form").get_by_role("button", name="Save Address", exact=True).click()
+    expect(page).to_have_url(f"{event_url}#team-1-{info.school_id}")
+    expect(page.get_by_text("Scorecard delivery addresses updated.", exact=True)).to_be_visible()
+    expect(row.get_by_text("corrected@example.edu:", exact=False)).to_be_visible()
+    expect(repair).to_have_count(0)
+    assert not ScorecardAttempt.objects.exists()
+    info.refresh_from_db()
+    assert info.contact_email == registered_address

@@ -1,29 +1,61 @@
-<tr>
-    <td>
-        {% if row.school_id %}
-            <a href="{% url 'scoring:event_team_scorecard_delivery' overview.event.pk row.team_number row.school_id %}">
-                {% if overview.live and row.available %}Manage{% else %}View Delivery History for{% endif %}
-                Team {{ row.team_number|stringformat:"02d" }}
-            </a>
-        {% else %}
-            Team {{ row.team_number|stringformat:"02d" }}
-        {% endif %}
-        <div>{{ row.school_name }}</div>
-    </td>
-    <td>
-        {% if row.processing %}
-            Delivery in progress
-        {% elif overview.live and row.new_delivery_blocker %}
-            {{ row.new_delivery_blocker }}
-        {% elif not row.recipients %}
-            No contact addresses
-        {% endif %}
-        {% if row.recipients %}
-            <ul class="m-0">
-                {% for recipient in row.recipients %}
-                    <li>{{ recipient.address }}: {% include "scoring/_scorecard_recipient_status.html" %}</li>
-                {% endfor %}
-            </ul>
-        {% endif %}
-    </td>
-</tr>
+{% with team_number=row.team_number|stringformat:"d" school_id=row.school_id|stringformat:"d" %}
+    {% with row_id="team-"|add:team_number|add:"-"|add:school_id inline_overview=True %}
+        {% url 'scoring:scorecard_delivery_action' row.team_number as address_action_url %}
+        <tr id="{{ row_id }}" tabindex="-1">
+            <td>
+                {% if row.school_id %}
+                    <a href="{% url 'scoring:event_team_scorecard_delivery' overview.event.pk row.team_number row.school_id %}">Team {{ row.team_number|stringformat:"02d" }}</a>
+                {% else %}
+                    Team {{ row.team_number|stringformat:"02d" }}
+                {% endif %}
+                <div>{{ row.school_name }}</div>
+            </td>
+            <td>
+                {% if row.processing %}
+                    <p>Delivery in progress</p>
+                {% elif overview.live and row.new_delivery_blocker %}
+                    <p>{{ row.new_delivery_blocker }}</p>
+                {% endif %}
+                {% if row.recipients %}
+                    <ul class="m-0 list-none">
+                        {% for recipient in row.recipients %}
+                            <li class="mb-10">
+                                {{ recipient.address }}: {% include "scoring/_scorecard_recipient_status.html" %}
+                                {% if overview.live and row.can_edit and recipient.enabled and recipient.address_conflict %}
+                                    <a href="#{{ row_id }}-address-{{ forloop.counter }}"
+                                       aria-label="Edit conflicting address {{ recipient.address }}">Edit conflicting address</a>
+                                {% endif %}
+                                {% if recipient.can_reconcile or recipient.can_cancel %}
+                                    <div class="d-flex flex-wrap gap-10">
+                                        {% include "scoring/_scorecard_recipient_actions.html" with action_group="corrective" %}
+                                    </div>
+                                {% endif %}
+                                {% if recipient.can_send or recipient.can_resend or recipient.can_send_current %}
+                                    <details>
+                                        <summary aria-label="Send options for {{ recipient.address }}">Send options</summary>
+                                        <div class="d-flex flex-wrap gap-10">
+                                            {% include "scoring/_scorecard_recipient_actions.html" with action_group="sending" %}
+                                        </div>
+                                    </details>
+                                {% endif %}
+                            </li>
+                        {% endfor %}
+                    </ul>
+                {% else %}
+                    <p>
+                        No contact addresses.
+                        {% if overview.live and row.can_edit %}
+                            <a href="#{{ row_id }}-new-address">Add a delivery address</a>
+                        {% endif %}
+                    </p>
+                {% endif %}
+                {% if overview.live and row.can_edit %}
+                    <details data-scorecard-editor>
+                        <summary>Edit delivery addresses</summary>
+                        {% include "scoring/_scorecard_address_editor.html" with address_prefix=row_id|add:"-" %}
+                    </details>
+                {% endif %}
+            </td>
+        </tr>
+    {% endwith %}
+{% endwith %}

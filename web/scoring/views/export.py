@@ -6,6 +6,7 @@ from django.core.exceptions import BadRequest, ValidationError
 from django.db.models import Exists, OuterRef, Q
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
@@ -234,6 +235,9 @@ def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpRes
             messages.success(request, "Submission outcome recorded. No email was sent by this action.")
         else:
             messages.success(request, "Scorecard delivery addresses updated.")
+    if request.POST.get("return_to") == "overview":
+        url = reverse("scoring:event_scorecard_delivery", args=[event_id], fragment=f"team-{team_number}-{school_id}")
+        return redirect(url)
     return _delivery_redirect(event_id, team_number, school_id)
 
 

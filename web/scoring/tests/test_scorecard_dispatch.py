@@ -4,11 +4,13 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
+from html import unescape
 
 import pytest
 from django.db import OperationalError, connection, transaction
 from django.template.loader import render_to_string
 from django.utils import timezone
+from django.utils.html import strip_tags
 from orange_team.models import OrangeCheck, OrangeCheckCriterion
 from registration.models import Event, EventResult, School, Season
 from registration.services import set_team_school
@@ -555,8 +557,12 @@ def _record_earlier_receipt(event_id: int, recipient_id: int) -> None:
     )
 
 
-def _address_status(recipient: RecipientRow) -> str:
-    return render_to_string("scoring/_scorecard_recipient_status.html", {"recipient": recipient}).strip()
+def _address_status(recipient: RecipientRow, *, show_recipient_details: bool = False) -> str:
+    rendered = render_to_string(
+        "scoring/_scorecard_recipient_status.html",
+        {"recipient": recipient, "show_recipient_details": show_recipient_details},
+    )
+    return " ".join(unescape(strip_tags(rendered)).split())
 
 
 def test_bulk_roster_token_refuses_to_replay_confirmed_earlier_delivery(
@@ -605,7 +611,7 @@ def test_archived_status_preserves_earlier_delivery_across_address_changes(
 
     row = _row()
     removed = _recipient(row, UNICODE_ADDRESS, enabled=False)
-    assert "Delivered (earlier mail)" in _address_status(removed)
+    assert _address_status(removed) == "Delivered (earlier mail) Inactive address"
     assert _address_status(_recipient(row, LOCAL_CASE_VARIANT)) == "Unknown (no per-address record)"
     _act(event, row, removed, "add", address=ASCII_ADDRESS)
     row = _row()
@@ -619,6 +625,8 @@ def test_archived_status_preserves_earlier_delivery_across_address_changes(
         _act(event, row, restored, "send_current", confirm=True)
         attempt = _settle(ScorecardAttempt.Status.FAILED)
         assert attempt.address == ASCII_ADDRESS
+        attempt.detail = "550 Recipient rejected"
+        attempt.save(update_fields=["detail"])
         # Older ledger rows can have stored keys that predate SMTP canonicalization.
         legacy_delivery.recipients.filter(pk=attempt.recipient_id).update(address_key=ASCII_ADDRESS)
 
@@ -628,6 +636,8 @@ def test_archived_status_preserves_earlier_delivery_across_address_changes(
         status = _address_status(recipient)
         if send_current:
             assert "Not accepted by mail relay" in status and "Delivered (earlier mail)" not in status
+            assert attempt.detail not in status
+            assert attempt.detail in _address_status(recipient, show_recipient_details=True)
         else:
             assert "Delivered (earlier mail)" in status
         assert not (recipient.can_send or recipient.can_resend or recipient.can_send_current)
