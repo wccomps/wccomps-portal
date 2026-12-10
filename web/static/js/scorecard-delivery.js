@@ -16,12 +16,14 @@ const scorecardReadingPosition = new WeakMap();
 function keepScorecardControls(event) {
     const {target, xhr} = event.detail;
     if (!target.matches('[data-scorecard-overview]')) return;
-    if (target.querySelector('#scorecard-advisory:focus-within, details[data-scorecard-controls][open], form[data-posting], tbody :focus-visible:not(summary)')) {
+    if (target.querySelector('#scorecard-advisory:focus-within, details[data-scorecard-controls][open], form[data-posting], #email_preview :focus-visible:not(summary, tr)')) {
         event.preventDefault();
     } else if (event.type === 'htmx:beforeSwap') {
         const open = target.querySelectorAll('details[data-scorecard-passive][open]');
-        const left = target.querySelector('.results')?.scrollLeft;
-        if (left || open.length) scorecardReadingPosition.set(xhr, {left, open: Array.from(open, detail => detail.id)});
+        const focusId = target.querySelector(':is(summary, tr):focus')?.id;
+        if (focusId || open.length) {
+            scorecardReadingPosition.set(xhr, {focusId, open: Array.from(open, detail => detail.id)});
+        }
     }
 }
 document.addEventListener('htmx:beforeRequest', keepScorecardControls);
@@ -34,6 +36,7 @@ document.addEventListener('htmx:afterSwap', (event) => {
         const detail = document.getElementById(id);
         if (detail) detail.open = true;
     }
-    const scroller = document.getElementById('email_preview')?.parentElement;
-    if (scroller && position.left) scroller.scrollLeft = position.left;
+    if (position.focusId) {
+        document.getElementById(position.focusId)?.focus({preventScroll: true});
+    }
 });

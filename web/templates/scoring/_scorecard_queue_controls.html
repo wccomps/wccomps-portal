@@ -1,22 +1,20 @@
 {% load cotton %}
-<c-button_row>
-    {% if overview.legacy %}
-        <c-button type="submit"
-                  form="scorecard-dispatch-form"
-                  formaction="{{ queue_url }}"
-                  name="confirm_legacy"
-                  value="1"
-                  variant="warning"
-                  data-confirm="Earlier delivery to these addresses is unknown. Sending now may duplicate earlier mail. Have you checked the mail records and confirmed that you want to send to the eligible addresses?">
-            {% if row %}Send to Team Addresses Without Records{% else %}Send to Addresses Without Records{% endif %}
-        </c-button>
-    {% else %}
-        <c-button type="submit"
-                  form="scorecard-dispatch-form"
-                  formaction="{{ queue_url }}"
-                  variant="primary"
-                  data-confirm="Queue delivery to eligible school addresses? Bulk delivery skips addresses with recorded attempts and manually changed addresses.">
-            {% if row %}Queue Team Scorecard{% else %}Queue Scorecards{% endif %}
-        </c-button>
-    {% endif %}
-</c-button_row>
+{% if overview.legacy %}
+    <c-button type="submit"
+              form="scorecard-dispatch-form"
+              formaction="{{ queue_url }}"
+              name="confirm_legacy"
+              value="1"
+              variant="warning"
+              data-confirm="Earlier delivery to these addresses is unknown. Sending now may duplicate earlier mail. Have you checked the mail records and confirmed that you want to send to the eligible addresses?">
+        {% if row %}Send to Team Addresses Without Records{% else %}Send to Addresses Without Records{% endif %}
+    </c-button>
+{% else %}
+    <c-button type="submit"
+              form="scorecard-dispatch-form"
+              formaction="{{ queue_url }}"
+              variant="primary"
+              data-confirm="Queue delivery to eligible school addresses? Bulk delivery skips addresses with recorded attempts and manually changed addresses.">
+        {% if row %}Queue Team Scorecard{% else %}Queue Scorecards{% endif %}
+    </c-button>
+{% endif %}

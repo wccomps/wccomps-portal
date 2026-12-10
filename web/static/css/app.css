@@ -578,14 +578,60 @@ p.help {
 #scorecard-delivery-status fieldset {
     min-inline-size: 0;
 }
-#email_preview {
-    min-width: 50rem;
+#email_preview .scorecard-school-column {
+    width: min(32%, 16rem);
+}
+#email_preview tbody :is(th, td) {
+    padding: 6px 8px;
+    vertical-align: top;
+}
+#email_preview > tbody > tr:focus {
+    outline: 2px solid var(--link-fg);
+    outline-offset: -2px;
+}
+.scorecard-addresses {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    gap: 8px 12px;
+}
+.scorecard-address {
+    border-inline-start: 2px solid var(--hairline-color);
+    padding-inline-start: 8px;
+}
+.scorecard-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    font-weight: normal;
+}
+.scorecard-controls:has(> *) {
+    margin-block-start: 4px;
+}
+.scorecard-controls > :is(details[open], .scorecard-recipient-review) {
+    flex-basis: 100%;
+}
+.scorecard-controls > * {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+}
+.scorecard-controls summary {
+    cursor: pointer;
+}
+.scorecard-controls input[type="email"] {
+    box-sizing: border-box;
+    width: 100%;
+}
+#email_preview button[type="submit"] {
+    min-width: 0;
+    max-width: 100%;
+    padding: 4px 8px !important;
 }
 #scorecard-delivery-status .badge {
     text-transform: none;
     letter-spacing: normal;
 }
-#scorecard-delivery-status :is(td, button) {
+#scorecard-delivery-status {
     overflow-wrap: anywhere;
 }
 #scorecard-delivery-status button {

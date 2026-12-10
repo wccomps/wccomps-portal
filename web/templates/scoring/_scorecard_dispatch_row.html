@@ -2,34 +2,30 @@
     {% with row_id="team-"|add:team_number|add:"-school-"|add:school_id %}
         {% url 'scoring:scorecard_delivery_action' row.team_number as address_action_url %}
         {% with edit_prefix=row_id|add:"-edit-" %}
-            <tbody id="{{ row_id }}" tabindex="-1">
-                {% for recipient in row.recipients %}
-                    <tr>
-                        {% if forloop.first %}{% include "scoring/_scorecard_school_header.html" %}{% endif %}
-                        <td>
-                            <div>{{ recipient.address }}</div>
-                            {% if overview.live and row.can_edit and recipient.enabled %}
-                                {% with ordinal=forloop.counter|stringformat:"d" %}
-                                    {% include "scoring/_scorecard_address_editor.html" with field_id=edit_prefix|add:"address-"|add:ordinal address_label="New address for "|add:recipient.address %}
-                                {% endwith %}
-                            {% endif %}
-                        </td>
-                        <td>{% include "scoring/_scorecard_recipient_status.html" %}</td>
-                        <td>{% include "scoring/_scorecard_recipient_history.html" %}</td>
-                        <td>{% include "scoring/_scorecard_recipient_actions.html" %}</td>
-                    </tr>
-                {% empty %}
-                    <tr>
-                        {% include "scoring/_scorecard_school_header.html" %}
-                        <td>
-                            No contact addresses.
-                        </td>
-                        <td></td>
-                        <td></td>
-                        <td></td>
-                    </tr>
-                {% endfor %}
-            </tbody>
+            <tr id="{{ row_id }}" tabindex="-1">
+                {% include "scoring/_scorecard_school_header.html" %}
+                <td>
+                    <div class="scorecard-addresses">
+                        {% for recipient in row.recipients %}
+                            <div class="scorecard-address" role="group" aria-label="{{ recipient.address }}">
+                                <strong>{{ recipient.address }}</strong>
+                                {% include "scoring/_scorecard_recipient_status.html" %}
+                                <div class="scorecard-controls">
+                                    {% if overview.live and row.can_edit and recipient.enabled %}
+                                        {% with ordinal=forloop.counter|stringformat:"d" %}
+                                            {% include "scoring/_scorecard_address_editor.html" with field_id=edit_prefix|add:"address-"|add:ordinal address_label="New address for "|add:recipient.address %}
+                                        {% endwith %}
+                                    {% endif %}
+                                    {% include "scoring/_scorecard_recipient_history.html" %}
+                                    {% include "scoring/_scorecard_recipient_actions.html" %}
+                                </div>
+                            </div>
+                        {% empty %}
+                            <span>No contact addresses.</span>
+                        {% endfor %}
+                    </div>
+                </td>
+            </tr>
         {% endwith %}
     {% endwith %}
 {% endwith %}
