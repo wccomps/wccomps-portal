@@ -120,6 +120,8 @@ NAV_MAPPING: dict[str, tuple[str, str]] = {
     "leaderboard_page": ("leaderboard", ""),
     "leaderboard_scorecard": ("leaderboard", ""),
     "leaderboard_scorecard_pdf": ("leaderboard", ""),
+    "email_scorecards": ("leaderboard", ""),
+    "event_scorecard_delivery": ("leaderboard", ""),
     # Scoring review pages
     "red_team_findings": ("scoring", "red_team"),
     "review_red_finding": ("scoring", "red_team"),

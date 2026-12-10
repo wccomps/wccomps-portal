@@ -1,110 +1,35 @@
 {% with team_number=row.team_number|stringformat:"d" school_id=row.school_id|stringformat:"d" %}
     {% with row_id="team-"|add:team_number|add:"-school-"|add:school_id %}
         {% url 'scoring:scorecard_delivery_action' row.team_number as address_action_url %}
-        <tr id="{{ row_id }}" tabindex="-1">
-            <td>
-                <a href="#{{ row_id }}">Team {{ row.team_number|stringformat:"02d" }}</a>
-                <div>{{ row.school_name }}</div>
-                {% if overview.live and not row.new_delivery_blocker %}
-                    <details id="{{ row_id }}-card" data-scorecard-passive>
-                        <summary id="{{ row_id }}-card-summary">Scorecard source</summary>
-                        {% if row.current_saved %}
-                            <p>Current scorecards use this school's saved event result, not the live leaderboard.</p>
-                        {% else %}
-                            <p><a href="{% url 'leaderboard_scorecard' row.team_number %}">View Current Team {{ row.team_number|stringformat:"02d" }} Scorecard</a></p>
-                        {% endif %}
-                        {% if overview.delivery_enabled and row.has_capture %}
-                            <p>
-                                Resending uses the card last attempted for that address, or the latest capture if there was no attempt.
-                                Sending the current scorecard captures a new card with the event advisory.
-                            </p>
-                        {% elif overview.delivery_enabled and overview.legacy %}
-                            <p>Sending the current scorecard may duplicate earlier mail.</p>
-                        {% endif %}
-                    </details>
-                {% endif %}
-            </td>
-            <td>
-                <div id="{{ row_id }}-feedback" hx-preserve></div>
-                {% if row.processing %}
-                    <p>Delivery in progress</p>
-                {% elif overview.live and row.new_delivery_blocker %}
-                    <p>{{ row.new_delivery_blocker }}</p>
-                {% endif %}
-                {% if row.recipients %}
-                    <ul class="m-0 list-none">
-                        {% for recipient in row.recipients %}
-                            <li class="mb-10">
-                                {{ recipient.address }}: {% include "scoring/_scorecard_recipient_status.html" %}
-                                {% if overview.live and row.can_edit and recipient.enabled and recipient.address_conflict %}
-                                    <a href="#{{ row_id }}-edit-address-{{ forloop.counter }}"
-                                       aria-label="Edit conflicting address {{ recipient.address }}">Edit conflicting address</a>
-                                {% endif %}
-                                {% if recipient.attempts or recipient.latest or recipient.legacy_delivered %}
-                                    {% with recipient_key=recipient.id|default:recipient.address_key|urlencode:"" %}
-                                        {% with history_id=row_id|add:"-history-"|add:recipient_key %}
-                                            <details id="{{ history_id }}" data-scorecard-passive>
-                                                <summary id="{{ history_id }}-summary" aria-label="Submission history for {{ recipient.address }}">Submission history</summary>
-                                                <ul>
-                                                    {% if recipient.latest and recipient.latest.recipient_id != recipient.id %}
-                                                        {% with latest=recipient.latest %}
-                                                            <li>
-                                                                Shared mailbox result: {{ latest.requested_at }}: {{ latest.get_status_display }} for {{ latest.address }}.
-                                                                {% if latest.reconciliation %}{{ latest.get_reconciliation_display }}.{% endif %}
-                                                                {% if latest.detail %}{{ latest.detail }}{% endif %}
-                                                            </li>
-                                                        {% endwith %}
-                                                    {% endif %}
-                                                    {% for attempt in recipient.attempts %}
-                                                        <li>
-                                                            {{ attempt.requested_at }}: {{ attempt.get_status_display }} for {{ attempt.address }} (requested by {{ attempt.requested_by }}).
-                                                            {% if attempt.started_at %}Began SMTP submission {{ attempt.started_at }}.{% endif %}
-                                                            {% if attempt.finished_at %}Finished {{ attempt.finished_at }}.{% endif %}
-                                                            {% if attempt.detail %}{{ attempt.detail }}{% endif %}
-                                                            {% if attempt.reconciled_at %}
-                                                                {% if attempt.status == 'canceled' %}
-                                                                    Canceled
-                                                                {% elif attempt.reconciliation == 'accepted' %}
-                                                                    Confirmed accepted
-                                                                {% else %}
-                                                                    Confirmed not accepted
-                                                                {% endif %}
-                                                                by {{ attempt.reconciled_by }} on {{ attempt.reconciled_at }}
-                                                            {% endif %}
-                                                        </li>
-                                                    {% endfor %}
-                                                    {% if recipient.legacy_delivered %}<li>Delivered (earlier mail)</li>{% endif %}
-                                                </ul>
-                                            </details>
-                                        {% endwith %}
-                                    {% endwith %}
-                                {% endif %}
-                                {% include "scoring/_scorecard_recipient_actions.html" %}
-                            </li>
-                        {% endfor %}
-                    </ul>
-                {% else %}
-                    <p>
-                        No contact addresses.
-                        {% if overview.live and row.can_edit %}
-                            <a href="#{{ row_id }}-edit-new-address">Add a delivery address</a>
-                        {% endif %}
-                    </p>
-                {% endif %}
-                {% if row.bulk_address_keys %}
-                    <details data-scorecard-controls>
-                        <summary id="{{ row_id }}-queue">Queue for this school</summary>
-                        {% url 'scoring:queue_team_scorecard_delivery' row.team_number row.school_id as queue_url %}
-                        {% include "scoring/_scorecard_queue_controls.html" %}
-                    </details>
-                {% endif %}
-                {% if overview.live and row.can_edit %}
-                    <details data-scorecard-controls>
-                        <summary id="{{ row_id }}-edit">Edit delivery addresses</summary>
-                        {% include "scoring/_scorecard_address_editor.html" with address_prefix=row_id|add:"-edit-" %}
-                    </details>
-                {% endif %}
-            </td>
-        </tr>
+        {% with edit_prefix=row_id|add:"-edit-" %}
+            <tbody id="{{ row_id }}" tabindex="-1">
+                {% for recipient in row.recipients %}
+                    <tr>
+                        {% if forloop.first %}{% include "scoring/_scorecard_school_header.html" %}{% endif %}
+                        <td>
+                            <div>{{ recipient.address }}</div>
+                            {% if overview.live and row.can_edit and recipient.enabled %}
+                                {% with ordinal=forloop.counter|stringformat:"d" %}
+                                    {% include "scoring/_scorecard_address_editor.html" with field_id=edit_prefix|add:"address-"|add:ordinal address_label="New address for "|add:recipient.address %}
+                                {% endwith %}
+                            {% endif %}
+                        </td>
+                        <td>{% include "scoring/_scorecard_recipient_status.html" %}</td>
+                        <td>{% include "scoring/_scorecard_recipient_history.html" %}</td>
+                        <td>{% include "scoring/_scorecard_recipient_actions.html" %}</td>
+                    </tr>
+                {% empty %}
+                    <tr>
+                        {% include "scoring/_scorecard_school_header.html" %}
+                        <td>
+                            No contact addresses.
+                        </td>
+                        <td></td>
+                        <td></td>
+                        <td></td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        {% endwith %}
     {% endwith %}
 {% endwith %}

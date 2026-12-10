@@ -575,9 +575,11 @@ p.help {
     width: 100%;
 }
 
-#scorecard-event a {
-    color: inherit;
-    text-decoration: underline;
+#scorecard-delivery-status fieldset {
+    min-inline-size: 0;
+}
+#email_preview {
+    min-width: 50rem;
 }
 #scorecard-delivery-status .badge {
     text-transform: none;

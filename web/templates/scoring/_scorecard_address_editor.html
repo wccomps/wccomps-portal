@@ -1,38 +1,33 @@
 {% load cotton %}
-{% with prefix=address_prefix %}
-    <p>Changes apply only to scorecard delivery for this school at this event. They do not send mail or change the school's registration contacts.</p>
-    {% for recipient in row.recipients %}
-        {% if recipient.enabled %}
-            {% with ordinal=forloop.counter|stringformat:"d" %}
-                {% with field_id=prefix|add:"address-"|add:ordinal %}
-                    <div class="d-flex flex-wrap gap-10 items-center mb-10">
-                        <c-form action="{{ address_action_url }}">
-                            {% csrf_token %}
-                            {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
-                            <c-form_field label="Delivery address {{ ordinal }}" id="{{ field_id }}">
-                                <input type="email" id="{{ field_id }}" name="address" value="{{ recipient.address }}" maxlength="254" required>
-                            </c-form_field>
-                            <c-button type="submit" name="action" value="edit">Save Address</c-button>
-                        </c-form>
-                        <c-form action="{{ address_action_url }}"
-                                data-confirm="Remove {{ recipient.address }} from future scorecard mail? Its history will be kept.">
-                            {% csrf_token %}
-                            {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
-                            <c-button type="submit" name="action" value="remove">Remove {{ recipient.address }}</c-button>
-                        </c-form>
-                    </div>
-                {% endwith %}
-            {% endwith %}
+<details data-scorecard-controls>
+    {% if recipient.address_conflict %}
+        <summary id="{{ field_id }}-summary" aria-label="Edit conflicting address {{ recipient.address }}">Edit conflicting address</summary>
+    {% elif recipient %}
+        <summary id="{{ field_id }}-summary" aria-label="Edit address {{ recipient.address }}">Edit address</summary>
+    {% else %}
+        <summary id="{{ field_id }}-summary">Add a delivery address</summary>
+    {% endif %}
+    <c-form action="{{ address_action_url }}" class="m-0">
+        {% csrf_token %}
+        {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
+        <c-form_field label="{{ address_label }}"
+                      id="{{ field_id }}"
+                      help_text="Saving applies only to scorecard delivery for this school at this event. It does not send mail or change registration contacts.">
+            <input type="email" id="{{ field_id }}" name="address" value="{{ recipient.address|default:'' }}" maxlength="254" required {% if not recipient %}hx-preserve{% endif %}>
+        </c-form_field>
+        {% if recipient %}
+            <c-button type="submit" name="action" value="edit">Save Address</c-button>
+        {% else %}
+            <c-button type="submit" variant="primary" name="action" value="add">Add Address</c-button>
         {% endif %}
-    {% endfor %}
-    {% with field_id=prefix|add:"new-address" %}
-        <c-form action="{{ address_action_url }}">
+    </c-form>
+    {% if recipient %}
+        <c-form action="{{ address_action_url }}"
+                class="m-0"
+                data-confirm="Remove {{ recipient.address }} from future scorecard mail? Its history will be kept.">
             {% csrf_token %}
             {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
-            <c-form_field label="New delivery address" id="{{ field_id }}">
-                <input type="email" id="{{ field_id }}" name="address" maxlength="254" required hx-preserve>
-            </c-form_field>
-            <c-button type="submit" variant="primary" name="action" value="add">Add Address</c-button>
+            <c-button type="submit" name="action" value="remove" aria-label="Remove {{ recipient.address }}">Remove</c-button>
         </c-form>
-    {% endwith %}
-{% endwith %}
+    {% endif %}
+</details>
