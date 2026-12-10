@@ -11,6 +11,12 @@
                 {{ dispatch_form.custom_message.as_field_group }}
             </details>
         {% endif %}
+        {% if overview.live and overview.delivery_enabled and overview.current_card_notice %}
+            <details id="scorecard-current-card-notice" data-scorecard-passive>
+                <summary id="scorecard-current-card-notice-summary">Creating current scorecards</summary>
+                <p>{{ overview.current_card_notice }}</p>
+            </details>
+        {% endif %}
         {% if overview.dispatch.paused_at %}
             <p role="alert">
                 <c-badge variant="warning">Scorecard delivery is paused.</c-badge>
@@ -50,14 +56,11 @@
     </div>
     <c-fieldset heading="Distribution Status">
         {% if overview.rows or overview.historical_rows %}
-            <c-table id="email_preview" aria_label="Scorecard delivery by team" grouped="true">
+            <c-table id="email_preview" aria_label="Scorecard delivery by team" fixed_layout="true" widths="28% 72%">
                 <c-slot name="headers">
                     <tr>
                         <c-table_header sortable="false">Team and school</c-table_header>
-                        <c-table_header sortable="false">Address</c-table_header>
-                        <c-table_header sortable="false">Status</c-table_header>
-                        <c-table_header sortable="false">Requested at</c-table_header>
-                        <c-table_header sortable="false">Action</c-table_header>
+                        <c-table_header sortable="false">Delivery addresses</c-table_header>
                     </tr>
                 </c-slot>
                 {% for row in overview.rows %}

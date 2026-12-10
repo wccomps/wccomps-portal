@@ -211,7 +211,7 @@ Data table with header and body slots.
 
 Props: `id`, `class`, `aria_label`, `fixed_layout`,
 `widths` (column widths, space separated: `widths="40px 20% 30%"`; template tags may pick them).
-Slot: `headers`. Set `grouped="true"` when the caller supplies a `<tbody>` for each group of related rows.
+Slot: `headers`.
 
 #### `<c-table_header>`
 Sortable table column header.

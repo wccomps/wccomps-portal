@@ -1,11 +1,13 @@
-{% if recipient.latest %}
-    <time datetime="{{ recipient.latest.requested_at|date:'c' }}">{{ recipient.latest.requested_at|date:"Y-m-d H:i T" }}</time>
-{% endif %}
 {% if recipient.attempts or recipient.latest or recipient.legacy_delivered %}
     {% with recipient_key=recipient.id|default:recipient.address_key|urlencode:"" %}
         {% with history_id=row_id|add:"-history-"|add:recipient_key %}
             <details id="{{ history_id }}" data-scorecard-passive>
                 <summary id="{{ history_id }}-summary" aria-label="Submission history for {{ recipient.address }}">Submission history</summary>
+                {% if recipient.latest %}
+                    <p>
+                        Latest request: <time datetime="{{ recipient.latest.requested_at|date:'c' }}">{{ recipient.latest.requested_at|date:"Y-m-d H:i T" }}</time>
+                    </p>
+                {% endif %}
                 <ul>
                     {% if recipient.latest and recipient.latest.recipient_id != recipient.id %}
                         {% with latest=recipient.latest %}

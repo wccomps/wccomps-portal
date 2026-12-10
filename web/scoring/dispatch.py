@@ -39,6 +39,10 @@ Status = ScorecardAttempt.Status
 Reconciliation = ScorecardAttempt.Reconciliation
 _REFRESH = "This event or its deliveries changed. Reload the page and try again."
 _DISABLED = "Scorecard delivery is disabled. Ask an administrator to enable it after updating the mail worker."
+# Older forms hashed this legacy refusal verbatim. Changing UI copy must not invalidate reviewed actions.
+_LEGACY_ROSTER_FINGERPRINT_INPUT = (
+    "The school roster for earlier scores is unverified. Only saved school scorecards can be sent."
+)
 
 
 class DispatchConflictError(Exception):
@@ -162,6 +166,7 @@ class DispatchOverview:
     can_resume: bool = False
     resume_conflict: bool = False
     historical_rows: tuple[DeliveryRow, ...] = ()
+    current_card_notice: str = ""
 
 
 @dataclass
@@ -169,6 +174,7 @@ class _EventScores:
     standings: list[Standing]
     live: dict[int, Standing]
     saved: dict[int, _SavedCard]
+    current_card_notice: str
 
     @classmethod
     def read(cls, event: Event) -> _EventScores:
@@ -178,9 +184,14 @@ class _EventScores:
                 "school_id", "pk", "team_number", "rank"
             )
         }
-        use_live_scores = not (saved or event.is_finalized) and event.roster_state == Event.RosterState.FROZEN
-        standings = compute_standings() if use_live_scores else []
-        return cls(standings, {score.team.pk: score for score in standings}, saved)
+        needs_live_scores = not (saved or event.is_finalized)
+        standings = compute_standings() if needs_live_scores and event.roster_state == Event.RosterState.FROZEN else []
+        notice = (
+            "You can view earlier deliveries, but you can’t email a new scorecard from this event’s live standings."
+            if needs_live_scores and event.roster_state == Event.RosterState.LEGACY
+            else ""
+        )
+        return cls(standings, {score.team.pk: score for score in standings}, saved, notice)
 
     def source(self, event: Event, assignment: EventTeamAssignment) -> _CardSource:
         saved = self.saved.get(assignment.school_id)
@@ -194,8 +205,8 @@ class _EventScores:
             return (
                 "Live scorecard mail requires a roster frozen at Start and no earlier scoring evidence for this team."
             )
-        if event.roster_state == Event.RosterState.LEGACY:
-            return "The school roster for earlier scores is unverified. Only saved school scorecards can be sent."
+        if self.current_card_notice:
+            return self.current_card_notice
         if assignment.prestart_score_evidence:
             return "This team has scoring or grading evidence from before Start. Only its saved scorecard can be sent."
         return self.live.get(assignment.team_id)
@@ -486,7 +497,7 @@ def _delivery_row(  # noqa: PLR0913
             working,
             ranked,
             source.pk if isinstance(source, _SavedCard) else None,
-            source_error,
+            _LEGACY_ROSTER_FINGERPRINT_INPUT if assignment and scores and scores.current_card_notice else source_error,
             sorted(bulk_address_keys),
             [
                 (
@@ -591,6 +602,7 @@ def _overview(
         can_resume=settings.SCORECARD_DELIVERY_ENABLED and paused and not sending and not resume_conflict,
         resume_conflict=resume_conflict,
         historical_rows=historical_rows,
+        current_card_notice=scores.current_card_notice if scores is not None else "",
     )
 
 

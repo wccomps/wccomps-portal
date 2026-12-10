@@ -25,12 +25,12 @@ def _accept_dialog(dialog: Dialog) -> None:
     dialog.accept()
 
 
-def _team_group(page, info):
-    return page.locator(f"tbody#team-{info.team.team_number}-school-{info.school_id}")
+def _team_row(page, info):
+    return page.locator(f"tr#team-{info.team.team_number}-school-{info.school_id}")
 
 
-def _recipient_row(group, address):
-    return group.get_by_role("row").filter(has=group.page.get_by_text(address, exact=True))
+def _recipient(row, address):
+    return row.get_by_role("group", name=address, exact=True)
 
 
 def _tab_to(page, control):
@@ -77,29 +77,31 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     expect(page).to_have_url(origin + reverse("scoring:event_scorecard_delivery", args=[event.pk]))
     page.reload()
     expect(page.get_by_text("Scorecard delivery in progress", exact=False)).to_be_visible()
-    group = _team_group(page, info)
-    contact_row = _recipient_row(group, info.contact_email)
-    expect(group.get_by_text("Add a delivery address", exact=True)).to_have_count(0)
+    row = _team_row(page, info)
+    contact = _recipient(row, info.contact_email)
+    expect(row.get_by_text("Add a delivery address", exact=True)).to_have_count(0)
     page.get_by_text("Add an advisory message", exact=True).click()
     advisory = page.get_by_label("Advisory message")
     advisory.fill("Draft for a future capture.")
     expect(page.locator("#scorecard-delivery-status").get_by_role("alert")).to_have_count(0)
     original = ScorecardAttempt.objects.get(address=info.contact_email)
     assert "Review the scoring notes." in original.payload.text_body
-    history = contact_row.get_by_label(f"Submission history for {info.contact_email}", exact=True)
+    history = contact.get_by_label(f"Submission history for {info.contact_email}", exact=True)
     history.press("Enter")
 
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
     expect(history.locator("..").get_by_text("Accepted by mail relay", exact=False).last).to_be_visible()
     expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
     expect(advisory).to_have_value("Draft for a future capture.")
-    group.get_by_text("Add a delivery address", exact=True).click()
-    group.get_by_label("New delivery address").fill("draft@example.edu")
-    group.get_by_role("button", name="Add Address", exact=True).click()
+    row.get_by_text("Add a delivery address", exact=True).click()
+    row.get_by_label("New delivery address").fill("draft@example.edu")
+    row.get_by_role("button", name="Add Address", exact=True).click()
     expect(page.get_by_text("Scorecard delivery addresses updated.", exact=True)).to_be_visible()
-    expect(_recipient_row(group, "draft@example.edu")).to_be_visible()
+    addresses = row.get_by_role("cell")
+    for address in (info.contact_email, info.secondary_email, "draft@example.edu"):
+        expect(_recipient(addresses, address).get_by_text(address, exact=True)).to_be_visible()
     ServiceScore.objects.filter(team=info.team).update(service_points=Decimal("500"))
-    contact_row.get_by_role("button", name=f"Resend Captured Scorecard to {info.contact_email}", exact=True).click()
+    contact.get_by_role("button", name=f"Resend Captured Scorecard to {info.contact_email}", exact=True).click()
     expect(page.get_by_text("Queued scorecard delivery.", exact=True)).to_be_visible()
     resend = ScorecardAttempt.objects.get(address=info.contact_email, status=ScorecardAttempt.Status.QUEUED)
     assert resend.payload_id == original.payload_id
@@ -114,7 +116,7 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     history.press("Enter")
     expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
     expect(advisory).to_have_value("Corrected scores.")
-    contact_row.get_by_role("button", name=f"Send Current Scorecard to {info.contact_email}", exact=True).click()
+    contact.get_by_role("button", name=f"Send Current Scorecard to {info.contact_email}", exact=True).click()
     expect(page.get_by_text("Queued the current scorecard for delivery.", exact=True)).to_be_visible()
     corrected = ScorecardAttempt.objects.get(address=info.contact_email, status=ScorecardAttempt.Status.QUEUED)
     assert corrected.payload.fingerprint != original.payload.fingerprint
@@ -131,13 +133,11 @@ def test_first_individual_delivery_while_stopped_captures_the_advisory_for_the_s
     event_path = reverse("scoring:event_scorecard_delivery", args=[event.pk])
     page.goto(origin + reverse("scoring:email_scorecard", args=[info.team.team_number]))
     expect(page).to_have_url(f"{origin}{event_path}#team-1-school-{info.school_id}")
-    group = _team_group(page, info)
-    expect(group.get_by_role("rowheader")).to_contain_text(info.school_name)
+    row = _team_row(page, info)
+    expect(row.get_by_role("rowheader")).to_contain_text(info.school_name)
     page.get_by_text("Add an advisory message", exact=True).click()
     page.get_by_label("Advisory message").fill("Please review the score breakdown.")
-    _recipient_row(group, info.contact_email).get_by_role(
-        "button", name=f"Send to {info.contact_email}", exact=True
-    ).click()
+    _recipient(row, info.contact_email).get_by_role("button", name=f"Send to {info.contact_email}", exact=True).click()
     expect(page.get_by_text("Queued scorecard delivery.", exact=True)).to_be_visible()
     attempt = ScorecardAttempt.objects.get()
     assert attempt.address == info.contact_email
@@ -163,11 +163,11 @@ def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(deli
     )
     expect(page.get_by_role("button", name="Resume Delivery")).to_be_visible()
     expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
-    group = _team_group(page, info)
-    contact_row = _recipient_row(group, info.contact_email)
-    expect(group.get_by_role("button", name="Add Address")).to_have_count(0)
-    expect(contact_row.get_by_role("button", name=f"Send Current Scorecard to {info.contact_email}")).to_have_count(0)
-    cancel = contact_row.get_by_role("button", name=f"Cancel Paused Delivery to {info.contact_email}", exact=True)
+    row = _team_row(page, info)
+    contact = _recipient(row, info.contact_email)
+    expect(row.get_by_role("button", name="Add Address")).to_have_count(0)
+    expect(contact.get_by_role("button", name=f"Send Current Scorecard to {info.contact_email}")).to_have_count(0)
+    cancel = contact.get_by_role("button", name=f"Cancel Paused Delivery to {info.contact_email}", exact=True)
     cancel.click()
     expect(page.get_by_text("Paused delivery canceled.", exact=False)).to_be_visible()
     expect(cancel).to_have_count(0)
@@ -203,9 +203,9 @@ def test_earlier_receipt_stays_in_team_history_after_newer_attempt(delivery_page
     expect(page).to_have_url(
         origin + reverse("scoring:event_scorecard_delivery", args=[event.pk]) + f"#team-1-school-{info.school_id}"
     )
-    contact_row = _recipient_row(_team_group(page, info), info.contact_email)
-    history = contact_row.get_by_label(f"Submission history for {info.contact_email}", exact=True)
-    expect(contact_row.get_by_text("Not accepted by mail relay", exact=True).first).to_be_visible()
+    contact = _recipient(_team_row(page, info), info.contact_email)
+    history = contact.get_by_label(f"Submission history for {info.contact_email}", exact=True)
+    expect(contact.get_by_text("Not accepted by mail relay", exact=True).first).to_be_visible()
     expect(history.locator("..").get_by_text(reason, exact=False).last).to_be_hidden()
     history.press("Enter")
     expect(history.locator("..").get_by_text(reason, exact=False).last).to_be_visible()
@@ -216,18 +216,28 @@ def test_earlier_receipt_stays_in_team_history_after_newer_attempt(delivery_page
     attempt.recipient = recipient.delivery.recipients.create(address=alias, address_key=alias, enabled=False)
     attempt.address = alias
     attempt.save(update_fields=["recipient", "address"])
+    Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
 
     page.reload()
-    expect(contact_row.get_by_text("Not accepted by mail relay", exact=True).first).to_be_visible()
+    expect(contact.get_by_text("Not accepted by mail relay", exact=True).first).to_be_visible()
     history.press("Enter")
     expect(history.locator("..").get_by_text("Delivered (earlier mail)", exact=True)).to_be_visible()
     shared = history.locator("..").get_by_text("Shared mailbox result:", exact=False)
     expect(shared).to_contain_text(alias)
     expect(shared).to_contain_text(reason)
 
+    notice = page.get_by_text(
+        "You can view earlier deliveries, but you can’t email a new scorecard from this event’s live standings.",
+        exact=True,
+    )
+    expect(notice).to_have_count(1)
+    expect(notice).to_be_hidden()
+    page.get_by_text("Creating current scorecards", exact=True).press("Enter")
+    expect(notice).to_be_visible()
+
 
 @pytest.mark.parametrize("viewport_width", [390, 1280], ids=["mobile", "desktop"])
-def test_delivery_columns_keep_history_and_actions_with_their_addresses(delivery_page, viewport_width):
+def test_compact_delivery_rows_keep_history_and_actions_with_their_addresses(delivery_page, viewport_width):
     page, origin, event, info = delivery_page
     address = "long-coach-contact-" + "a" * 43 + "@example.invalid"
     SchoolInfo.objects.filter(pk=info.pk).update(contact_email=address)
@@ -238,8 +248,9 @@ def test_delivery_columns_keep_history_and_actions_with_their_addresses(delivery
 
     page.set_viewport_size({"width": viewport_width, "height": 850})
     event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
-    group = _team_group(page, info)
-    contact = _recipient_row(group, address)
+    row = _team_row(page, info)
+    addresses = row.get_by_role("cell")
+    contact = _recipient(addresses, address)
     page.goto(event_url)
     contact.get_by_role("button", name=f"Send to {address}", exact=True).click()
     expect(page.get_by_text("Queued scorecard delivery.", exact=True)).to_be_visible()
@@ -249,52 +260,57 @@ def test_delivery_columns_keep_history_and_actions_with_their_addresses(delivery
     )
     page.goto(event_url)
 
-    table = page.get_by_role("table").filter(has=group)
-    expect(table.get_by_role("columnheader")).to_have_text(
-        ["Team and school", "Address", "Status", "Requested at", "Action"]
-    )
-    expect(group.get_by_role("row")).to_have_count(2)
-    heading = group.get_by_role("rowheader")
-    expect(heading).to_have_attribute("scope", "rowgroup")
-    expect(heading).to_have_attribute("rowspan", "2")
+    table = page.get_by_role("table").filter(has=row)
+    expect(table.get_by_role("columnheader")).to_have_text(["Team and school", "Delivery addresses"])
+    expect(table.get_by_role("row")).to_have_count(3)
+    expect(row).to_have_attribute("tabindex", "-1")
+    heading = row.get_by_role("rowheader")
+    expect(heading).to_have_attribute("scope", "row")
     expect(heading.get_by_role("link", name="Team 01", exact=True)).to_be_visible()
     expect(heading.get_by_text(info.school_name, exact=True)).to_be_visible()
-    cells = contact.get_by_role("cell")
-    expect(cells).to_have_count(4)
-    saved_address = cells.nth(0).get_by_text(address, exact=True)
+    expect(addresses).to_have_count(1)
+    saved_address = contact.get_by_text(address, exact=True)
     expect(saved_address).to_be_visible()
-    expect(cells.nth(1)).to_contain_text("Accepted by mail relay")
-    last_attempt = cells.nth(2).locator("time")
-    expect(last_attempt).to_be_visible()
-    timestamp = last_attempt.get_attribute("datetime")
-    assert timestamp is not None
-    assert datetime.fromisoformat(timestamp) == requested_at
+    expect(contact.get_by_text("Accepted by mail relay", exact=True)).to_be_visible()
 
-    alternate = _recipient_row(group, info.secondary_email)
-    alternate_cells = alternate.get_by_role("cell")
-    expect(alternate_cells).to_have_count(4)
-    expect(alternate_cells.nth(0).get_by_text(info.secondary_email, exact=True)).to_be_visible()
-    expect(alternate_cells.nth(1)).to_contain_text("No attempt recorded")
-    expect(alternate_cells.nth(2)).to_be_empty()
-    alternate_send = alternate_cells.nth(3).get_by_role(
+    alternate = _recipient(addresses, info.secondary_email)
+    expect(alternate.get_by_text(info.secondary_email, exact=True)).to_be_visible()
+    expect(alternate.get_by_text("No attempt recorded", exact=True)).to_be_visible()
+    expect(alternate.locator("time")).to_have_count(0)
+    alternate_send = alternate.get_by_role(
         "button", name=f"Send Captured Scorecard to {info.secondary_email}", exact=True
     )
     expect(alternate_send).to_be_visible()
     expect(alternate.get_by_label(f"Submission history for {address}", exact=True)).to_have_count(0)
     expect(alternate.get_by_role("button", name=f"Resend Captured Scorecard to {address}", exact=True)).to_have_count(0)
-    empty_school = _team_group(page, other_info)
+    empty_school = _team_row(page, other_info)
     expect(empty_school.get_by_text("No contact addresses.", exact=True)).to_be_visible()
     expect(empty_school.get_by_text("Add a delivery address", exact=True)).to_be_visible()
     expect(empty_school.get_by_label(f"Submission history for {address}", exact=True)).to_have_count(0)
 
+    first, second = contact.bounding_box(), alternate.bounding_box()
+    assert first is not None and second is not None
+    if viewport_width == 1280:
+        left, right = sorted((first, second), key=lambda box: box["x"])
+        assert left["x"] + left["width"] <= right["x"]
+        assert left["y"] == pytest.approx(right["y"], abs=1)
+    else:
+        upper, lower = sorted((first, second), key=lambda box: box["y"])
+        assert upper["y"] + upper["height"] <= lower["y"]
+        assert upper["x"] == pytest.approx(lower["x"], abs=1)
+    for recipient in (contact, alternate):
+        assert recipient.evaluate("(element) => element.scrollWidth <= element.clientWidth")
+
     assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
-    editor = cells.nth(0).get_by_label(f"Edit address {address}", exact=True)
+    last_attempt = contact.locator("time").first
+    expect(last_attempt).to_be_hidden()
+    editor = contact.get_by_label(f"Edit address {address}", exact=True)
     _tab_to(page, editor)
     expect(editor).to_be_in_viewport()
     page.keyboard.press("Enter")
     page.keyboard.press("Tab")
     draft_address = "unsaved@example.invalid"
-    address_field = cells.nth(0).get_by_role("textbox", name=f"New address for {address}:", exact=True)
+    address_field = contact.get_by_role("textbox", name=f"New address for {address}:", exact=True)
     expect(address_field).to_be_focused()
     expect(address_field).to_be_in_viewport()
     address_field.fill(draft_address)
@@ -305,18 +321,36 @@ def test_delivery_columns_keep_history_and_actions_with_their_addresses(delivery
     expect(history).to_be_in_viewport()
     page.keyboard.press("Enter")
     expect(history.locator("..").get_by_text(f"Accepted by mail relay for {address}", exact=False)).to_be_visible()
-    resend = cells.nth(3).get_by_role("button", name=f"Resend Captured Scorecard to {address}", exact=True)
+    expect(last_attempt).to_be_visible()
+    timestamp = last_attempt.get_attribute("datetime")
+    assert timestamp is not None
+    assert datetime.fromisoformat(timestamp) == requested_at
+    resend = contact.get_by_role("button", name=f"Resend Captured Scorecard to {address}", exact=True)
     _tab_to(page, resend)
     expect(resend).to_be_in_viewport()
     questions: list[str] = []
+
+    def dismiss_resend(dialog: Dialog) -> None:
+        questions.append(dialog.message)
+        dialog.dismiss()
+
     page.remove_listener("dialog", _accept_dialog)
-    page.on("dialog", lambda dialog: (questions.append(dialog.message), dialog.dismiss()))
+    page.on("dialog", dismiss_resend)
     page.keyboard.press("Enter")
     assert len(questions) == 1
     assert address in questions[0]
     assert draft_address not in questions[0]
     assert list(ScorecardAttempt.objects.values_list("address", flat=True)) == [address]
     assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
+
+    page.remove_listener("dialog", dismiss_resend)
+    page.on("dialog", _accept_dialog)
+    alternate_send.click()
+    expect(page.get_by_text("Queued scorecard delivery.", exact=True)).to_be_visible()
+    captured = ScorecardAttempt.objects.get(address=address, status=ScorecardAttempt.Status.ACCEPTED)
+    queued = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
+    assert (queued.address, queued.payload_id) == (info.secondary_email, captured.payload_id)
+    assert ScorecardAttempt.objects.count() == 2
 
 
 @pytest.mark.parametrize("viewport_width", [390, 1280], ids=["mobile", "desktop"])
@@ -330,10 +364,10 @@ def test_conflicting_address_editor_repairs_only_the_selected_address(delivery_p
     page.set_viewport_size({"width": viewport_width, "height": 850})
     event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
     page.goto(event_url)
-    group = _team_group(page, info)
-    contact_row = _recipient_row(group, registered_address)
-    repair = contact_row.get_by_label(f"Edit conflicting address {registered_address}", exact=True)
-    address = contact_row.get_by_role("textbox", name=f"New address for {registered_address}:", exact=True)
+    row = _team_row(page, info)
+    contact = _recipient(row, registered_address)
+    repair = contact.get_by_label(f"Edit conflicting address {registered_address}", exact=True)
+    address = contact.get_by_role("textbox", name=f"New address for {registered_address}:", exact=True)
     expect(address).to_be_hidden()
     repair.press("Enter")
     page.keyboard.press("Tab")
@@ -341,18 +375,18 @@ def test_conflicting_address_editor_repairs_only_the_selected_address(delivery_p
     expect(address).to_be_focused()
     expect(address).to_have_value(registered_address)
     address.fill(info.secondary_email)
-    contact_row.get_by_role("button", name="Save Address", exact=True).click()
+    contact.get_by_role("button", name="Save Address", exact=True).click()
     expect(page).to_have_url(f"{event_url}#team-1-school-{info.school_id}")
-    expect(group.get_by_text("That address is already on this scorecard.", exact=True)).to_be_in_viewport()
+    expect(row.get_by_text("That address is already on this scorecard.", exact=True)).to_be_in_viewport()
     expect(page.get_by_text("Reopen the team from Scorecard Delivery", exact=False)).to_have_count(0)
     repair.click()
     expect(address).to_have_value(registered_address)
     address.fill("corrected@example.edu")
-    contact_row.get_by_role("button", name="Save Address", exact=True).click()
+    contact.get_by_role("button", name="Save Address", exact=True).click()
     expect(page).to_have_url(f"{event_url}#team-1-school-{info.school_id}")
     expect(page.get_by_text("Scorecard delivery addresses updated.", exact=True)).to_be_visible()
-    expect(_recipient_row(group, "corrected@example.edu")).to_be_visible()
-    expect(_recipient_row(group, info.secondary_email)).to_be_visible()
+    expect(_recipient(row, "corrected@example.edu")).to_be_visible()
+    expect(_recipient(row, info.secondary_email)).to_be_visible()
     expect(repair).to_have_count(0)
     assert not ScorecardAttempt.objects.exists()
     info.refresh_from_db()
@@ -372,10 +406,10 @@ def test_closing_the_keyboard_editor_refreshes_the_reviewed_submission(delivery_
     event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
     page.set_viewport_size({"width": 390, "height": 850})
     page.goto(event_url)
-    other_group = _team_group(page, other_info)
-    editor = other_group.get_by_text("Add a delivery address", exact=True)
+    other_row = _team_row(page, other_info)
+    editor = other_row.get_by_text("Add a delivery address", exact=True)
     editor.press("Enter")
-    draft = other_group.get_by_label("New delivery address:", exact=True)
+    draft = other_row.get_by_label("New delivery address:", exact=True)
     draft.fill("draft@example.edu")
     attempt = ScorecardAttempt.objects.get()
     attempt.status = ScorecardAttempt.Status.UNKNOWN
@@ -383,17 +417,15 @@ def test_closing_the_keyboard_editor_refreshes_the_reviewed_submission(delivery_
     attempt.detail = "Relay acknowledgement unavailable"
     attempt.save(update_fields=["status", "started_at", "detail"])
     editor.press("Enter")
-    scroller = page.locator("#email_preview").locator("..")
-    scroller.evaluate("(el) => { el.scrollLeft = 150; }")
-    row = _recipient_row(_team_group(page, info), info.contact_email)
-    expect(row.get_by_text("Needs reconciliation", exact=True)).to_be_visible()
-    expect(scroller).to_have_js_property("scrollLeft", 150)
+    contact = _recipient(_team_row(page, info), info.contact_email)
+    expect(contact.get_by_text("Needs reconciliation", exact=True)).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
     expect(draft).to_have_value("draft@example.edu")
-    expect(row).to_contain_text("SMTP started")
-    expect(row).to_contain_text(attempt.detail)
-    row.get_by_role("button", name="Record Accepted", exact=True).click()
+    expect(contact).to_contain_text("SMTP started")
+    expect(contact).to_contain_text(attempt.detail)
+    contact.get_by_role("button", name="Record Accepted", exact=True).click()
     expect(page).to_have_url(f"{event_url}#team-1-school-{info.school_id}")
-    expect(row.get_by_text("Confirmed accepted", exact=True)).to_be_visible()
+    expect(contact.get_by_text("Confirmed accepted", exact=True)).to_be_visible()
     assert ScorecardAttempt.objects.count() == 1
 
 
@@ -410,7 +442,7 @@ def test_school_queue_uses_the_event_advisory_without_queuing_the_other_school(d
     page.goto(event_url)
     page.get_by_text("Add an advisory message", exact=True).click()
     page.get_by_label("Advisory message").fill("School queue advisory.")
-    _team_group(page, info).get_by_role("button", name="Queue Team Scorecard", exact=True).click()
+    _team_row(page, info).get_by_role("button", name="Queue Team Scorecard", exact=True).click()
     expect(page).to_have_url(f"{event_url}#team-1-school-{info.school_id}")
     attempts = list(ScorecardAttempt.objects.select_related("payload").order_by("address"))
     assert [attempt.address for attempt in attempts] == sorted([info.contact_email, info.secondary_email])
