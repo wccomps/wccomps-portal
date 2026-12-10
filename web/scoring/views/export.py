@@ -77,6 +77,7 @@ def _dispatch_context(overview: DispatchOverview) -> dict[str, object]:
     return {
         "overview": overview,
         "can_queue": any(row.bulk_address_keys for row in overview.rows),
+        "dispatch_form": ScorecardDispatchForm() if overview.live and overview.delivery_enabled else None,
     }
 
 
@@ -106,8 +107,6 @@ def _has_delivery_row(event_id: int, team_number: int, school_id: int) -> bool:
 def email_scorecards(request: HttpRequest, event_id: int | None = None) -> HttpResponse:
     overview = _overview_for_event(event_id)
     context = _dispatch_context(overview)
-    if overview.live:
-        context["dispatch_form"] = ScorecardDispatchForm()
     if event_id is None:
         attempts = ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=OuterRef("pk"))
         earlier = legacy_delivered_recipients().filter(delivery__dispatch__event_id=OuterRef("pk"))
@@ -165,13 +164,14 @@ def _refused_delivery(
 
 @require_permission("gold_team")
 @require_POST
-def queue_scorecard_delivery(request: HttpRequest, team_number: int | None = None) -> HttpResponse:
+def queue_scorecard_delivery(
+    request: HttpRequest, team_number: int | None = None, school_id: int | None = None
+) -> HttpResponse:
     form = ScorecardDispatchForm(request.POST)
     if not form.is_valid():
         raise BadRequest("Confirm the recipients before queuing scorecards.")
     event_id = form.cleaned_data["event_id"]
-    school_id = form.cleaned_data["school_id"]
-    if (team_number is None) != (school_id is None):
+    if form.cleaned_data["school_id"] is not None and form.cleaned_data["school_id"] != school_id:
         raise BadRequest("Confirm whether to queue for one school or the whole event.")
     try:
         queued = queue_unsent(

@@ -1,10 +1,9 @@
-{% load cotton %}
 {% with team_number=row.team_number|stringformat:"d" school_id=row.school_id|stringformat:"d" %}
     {% with row_id="team-"|add:team_number|add:"-school-"|add:school_id %}
         {% url 'scoring:scorecard_delivery_action' row.team_number as address_action_url %}
         <tr id="{{ row_id }}" tabindex="-1">
             <td>
-                <a id="{{ row_id }}-link" href="#{{ row_id }}">Team {{ row.team_number|stringformat:"02d" }}</a>
+                <a href="#{{ row_id }}">Team {{ row.team_number|stringformat:"02d" }}</a>
                 <div>{{ row.school_name }}</div>
                 {% if overview.live and not row.new_delivery_blocker %}
                     <details id="{{ row_id }}-card" data-scorecard-passive>
@@ -12,9 +11,7 @@
                         {% if row.current_saved %}
                             <p>Current scorecards use this school's saved event result, not the live leaderboard.</p>
                         {% else %}
-                            <p>
-                                <a id="{{ row_id }}-current-card" href="{% url 'leaderboard_scorecard' row.team_number %}">View Current Team {{ row.team_number|stringformat:"02d" }} Scorecard</a>
-                            </p>
+                            <p><a href="{% url 'leaderboard_scorecard' row.team_number %}">View Current Team {{ row.team_number|stringformat:"02d" }} Scorecard</a></p>
                         {% endif %}
                         {% if overview.delivery_enabled and row.has_capture %}
                             <p>
@@ -43,12 +40,21 @@
                                     <a href="#{{ row_id }}-edit-address-{{ forloop.counter }}"
                                        aria-label="Edit conflicting address {{ recipient.address }}">Edit conflicting address</a>
                                 {% endif %}
-                                {% if recipient.attempts or recipient.legacy_delivered and recipient.latest %}
+                                {% if recipient.attempts or recipient.latest or recipient.legacy_delivered %}
                                     {% with recipient_key=recipient.id|default:recipient.address_key|urlencode:"" %}
                                         {% with history_id=row_id|add:"-history-"|add:recipient_key %}
                                             <details id="{{ history_id }}" data-scorecard-passive>
                                                 <summary id="{{ history_id }}-summary" aria-label="Submission history for {{ recipient.address }}">Submission history</summary>
                                                 <ul>
+                                                    {% if recipient.latest and recipient.latest.recipient_id != recipient.id %}
+                                                        {% with latest=recipient.latest %}
+                                                            <li>
+                                                                Shared mailbox result: {{ latest.requested_at }}: {{ latest.get_status_display }} for {{ latest.address }}.
+                                                                {% if latest.reconciliation %}{{ latest.get_reconciliation_display }}.{% endif %}
+                                                                {% if latest.detail %}{{ latest.detail }}{% endif %}
+                                                            </li>
+                                                        {% endwith %}
+                                                    {% endif %}
                                                     {% for attempt in recipient.attempts %}
                                                         <li>
                                                             {{ attempt.requested_at }}: {{ attempt.get_status_display }} for {{ attempt.address }} (requested by {{ attempt.requested_by }}).
@@ -88,14 +94,8 @@
                 {% if row.bulk_address_keys %}
                     <details data-scorecard-controls>
                         <summary>Queue for this school</summary>
-                        {% with queue_form_id=row_id|add:"-queue-form" %}
-                            <c-form id="{{ queue_form_id }}"
-                                    action="{% url 'scoring:queue_team_scorecard_delivery' row.team_number %}"
-                                    data-scorecard-advisory="true">
-                                {% csrf_token %}
-                                {% include "scoring/_scorecard_queue_controls.html" %}
-                            </c-form>
-                        {% endwith %}
+                        {% url 'scoring:queue_team_scorecard_delivery' row.team_number row.school_id as queue_url %}
+                        {% include "scoring/_scorecard_queue_controls.html" %}
                     </details>
                 {% endif %}
                 {% if overview.live and row.can_edit %}

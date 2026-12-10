@@ -196,6 +196,9 @@ def test_earlier_receipt_stays_in_team_history_after_newer_attempt(delivery_page
     expect(row.get_by_text("Not accepted by mail relay", exact=True).first).to_be_visible()
     history.press("Enter")
     expect(history.locator("..").get_by_text("Delivered (earlier mail)", exact=True)).to_be_visible()
+    shared = history.locator("..").get_by_text("Shared mailbox result:", exact=False)
+    expect(shared).to_contain_text(alias)
+    expect(shared).to_contain_text(reason)
 
 
 @pytest.mark.parametrize("viewport_width", [390, 1280], ids=["mobile", "desktop"])
@@ -276,6 +279,7 @@ def test_school_queue_uses_the_event_advisory_without_queuing_the_other_school(d
     ServiceScore.objects.create(team=other, service_points=Decimal("510"))
 
     event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    page.route("**/scorecard-delivery.js*", lambda route: route.abort())
     page.goto(event_url)
     page.get_by_text("Add an advisory message", exact=True).click()
     page.get_by_label("Advisory message").fill("School queue advisory.")

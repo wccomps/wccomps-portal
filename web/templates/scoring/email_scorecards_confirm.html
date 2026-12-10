@@ -20,16 +20,6 @@
                         {{ overview.event.name }}
                     {% endif %}
                 </h2>
-                {% if overview.live and overview.delivery_enabled %}
-                    <details>
-                        <summary>Add an advisory message</summary>
-                        <c-form id="scorecard-dispatch-form" action="{% url 'scoring:queue_scorecard_delivery' %}">
-                            {% csrf_token %}
-                            <c-form_errors :form="dispatch_form" />
-                            {{ dispatch_form.custom_message.as_field_group }}
-                        </c-form>
-                    </details>
-                {% endif %}
                 {% include "scoring/_scorecard_dispatch_status.html" %}
             {% else %}
                 {% if overview.delivery_enabled %}

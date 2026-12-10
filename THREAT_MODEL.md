@@ -38,9 +38,11 @@ during an event.
 6. **Scoring integrity**: point adjustments, inject grades, incident and red team scores that decide placings.
    School scorecard mail also contains private scores, approved feedback, Gold's advisory and recipient addresses.
    Mail records (`web/scoring/models.py` `ScorecardPayload`, `ScorecardRecipient`, `ScorecardAttempt`) remain in
-   PostgreSQL after Close Out. The delivery and history pages require Gold. Database and backup readers can see those
-   records; protect backups as school records. Dispatch tokens detect stale roster and delivery state; they do not
-   encrypt stored mail.
+   PostgreSQL after Close Out; protect database backups as school records. The event delivery page and its status
+   fragment require Gold and disable caching. Old team links check the event/team/school before redirecting
+   (`web/scoring/views/export.py`). A school queue requires a Gold, CSRF-protected POST; `queue_unsent` checks
+   the roster token and exact team/school pair in the active event under the roster lock (`web/scoring/dispatch.py`).
+   Dispatch tokens detect stale state; they do not encrypt stored mail.
 7. **`SECRET_KEY` and sessions**: sign sessions, CSRF tokens and OAuth state.
 8. **Registrant contact details**: school contact names and email addresses.
 9. **Availability during an event**: ticketing, box resets and scoring must keep working for every team.

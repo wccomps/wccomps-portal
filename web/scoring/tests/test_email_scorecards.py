@@ -78,13 +78,9 @@ def _action_fields(row, action, *, label=None):
     return {**_hidden_fields(matching[0]), "action": action}
 
 
-def _team_bulk_fields(row):
-    (form,) = [form for form in re.findall(rb"<form\b.*?</form>", row, re.DOTALL) if b'name="roster_token"' in form]
-    return _hidden_fields(form)
-
-
 def _bulk_fields(content):
-    return _hidden_fields(b"".join(re.findall(rb'<input\b[^>]*\bform="scorecard-dispatch-form"[^>]*>', content)))
+    (form,) = re.findall(rb'<form\b[^>]*\bid="scorecard-dispatch-form"[^>]*>.*?</form>', content, re.DOTALL)
+    return _hidden_fields(form)
 
 
 def _address_post(client, event, info, data):
@@ -296,7 +292,7 @@ def test_rollout_switch_blocks_reviewed_posts_and_displays_settled_pause(client,
     assert b"Event closed" not in landing.content
 
 
-def test_paused_dispatch_polls_event_overview_with_only_busy_row_marked_in_progress(client, roster):
+def test_paused_dispatch_polls_overview_and_marks_only_sending_row_in_progress(client, roster):
     event, (first, second, _) = roster
     _bulk_post(client, event)
     ScorecardDispatch.objects.filter(event=event).update(paused_at=timezone.now())
@@ -424,25 +420,27 @@ def test_resend_refuses_transferred_address_but_keeps_the_right_addresses_card(c
     assert (resent.address, resent.payload_id) == (first.secondary_email, secondary.payload_id)
 
 
-@pytest.mark.parametrize(("action", "has_history"), [("bulk", False), ("add", True)])
-def test_stale_team_submission_after_close_returns_to_event_without_sending(client, roster, action, has_history):
+@pytest.mark.parametrize(("action", "has_delivery_record"), [("bulk", False), ("add", True)])
+def test_stale_team_post_after_close_returns_to_event_without_sending(client, roster, action, has_delivery_record):
     event, (old, _, _) = roster
     url = _event_url(event)
-    row = _row(client.get(url).content, old)
-    if has_history:
+    content = client.get(url).content
+    row = _row(content, old)
+    if has_delivery_record:
         _address_post(client, event, old, {**_action_fields(row, "add"), "address": "manual@example.edu"})
         row = _row(client.get(url).content, old)
-    reviewed = _team_bulk_fields(row) if action == "bulk" else _action_fields(row, "add")
+    reviewed = _bulk_fields(content) if action == "bulk" else _action_fields(row, "add")
     event.close()
     if action == "bulk":
-        response = client.post(reverse("scoring:queue_team_scorecard_delivery", args=[old.team.team_number]), reviewed)
+        queue_url = reverse("scoring:queue_team_scorecard_delivery", args=[old.team.team_number, old.school_id])
+        response = client.post(queue_url, reviewed)
     else:
         response = _address_post(client, event, old, {**reviewed, "address": "new@example.edu"})
-    assert response.url == (f"{url}#{_team_fragment(old)}" if has_history else url)
+    assert response.url == (f"{url}#{_team_fragment(old)}" if has_delivery_record else url)
     follow = client.get(response.url)
     assert follow.status_code == 200
     assert b"changed. Reload the page and try again." in follow.content
-    if has_history:
+    if has_delivery_record:
         assert b"manual@example.edu" in _row(follow.content, old)
         assert b"new@example.edu" not in _row(follow.content, old)
     else:
@@ -485,7 +483,7 @@ def test_status_and_mutations_require_gold(client, roster):
     assert client.get(_team_url(event, info)).status_code == 403
     assert client.get(reverse("scoring:email_scorecard", args=[info.team.team_number])).status_code == 403
     assert client.get(reverse("scoring:scorecard_delivery_status", args=[event.pk])).status_code == 403
-    team_queue = reverse("scoring:queue_team_scorecard_delivery", args=[info.team.team_number])
+    team_queue = reverse("scoring:queue_team_scorecard_delivery", args=[info.team.team_number, info.school_id])
     assert client.post(team_queue).status_code == 403
     assert _address_post(client, event, info, {"action": "add", "address": "invalid@example.edu"}).status_code == 403
 
@@ -506,13 +504,13 @@ def test_live_team_entries_go_straight_to_the_exact_overview_row(client, roster)
 
 def test_team_bulk_does_not_queue_another_school_or_become_event_bulk(client, roster):
     event, (info, other, _) = roster
-    row = _row(client.get(_event_url(event)).content, info)
-    fields = _team_bulk_fields(row)
-    url = reverse("scoring:queue_team_scorecard_delivery", args=[info.team.team_number])
-    wrong_school = client.post(url, {**fields, "school_id": other.school_id})
-    assert wrong_school.url == _event_url(event)
-    assert client.post(url, {**fields, "school_id": ""}).status_code == 400
-    assert client.post(reverse("scoring:queue_scorecard_delivery"), fields).status_code == 400
+    fields = _bulk_fields(client.get(_event_url(event)).content)
+    url = reverse("scoring:queue_team_scorecard_delivery", args=[info.team.team_number, info.school_id])
+    wrong_school = reverse("scoring:queue_team_scorecard_delivery", args=[info.team.team_number, other.school_id])
+    assert client.post(wrong_school, fields).url == _event_url(event)
+    assert client.post(_event_url(event), fields).status_code == 405
+    event_queue = reverse("scoring:queue_scorecard_delivery")
+    assert client.post(event_queue, {**fields, "school_id": info.school_id}).status_code == 400
     assert not ScorecardAttempt.objects.exists()
 
     queued = client.post(url, fields)

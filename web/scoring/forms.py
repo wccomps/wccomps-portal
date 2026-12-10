@@ -440,7 +440,7 @@ class ScorecardDispatchForm(forms.Form):
     custom_message = forms.CharField(
         label="Advisory message",
         required=False,
-        widget=forms.Textarea(attrs={"rows": 4}),
+        widget=forms.Textarea(attrs={"rows": 4, "form": "scorecard-dispatch-form"}),
         help_text="Included when capturing a new scorecard, not when sending a saved copy.",
     )
 

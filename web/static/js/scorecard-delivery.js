@@ -11,14 +11,12 @@ document.addEventListener('formdata', (event) => {
     }
 }, true);
 
-// Do not replace controls while someone is editing or reviewing a guarded action.
-// The advisory stays outside the swap; read-only disclosures can refresh in place.
+// A swap would discard an open draft or replace the action's reviewed token.
 const openScorecardDetails = new WeakMap();
 function keepScorecardControls(event) {
     const {target, xhr} = event.detail;
     if (!target.matches('[data-scorecard-overview]')) return;
-    if (target.querySelector('details[data-scorecard-controls][open], form[data-posting], td :focus-visible:not(summary, a[id])') ||
-        document.getElementById('scorecard-dispatch-form')?.dataset.posting) {
+    if (target.querySelector('details[data-scorecard-controls][open], form[data-posting], td :focus-visible:not(summary)')) {
         event.preventDefault();
     } else if (event.type === 'htmx:beforeSwap') {
         const open = target.querySelectorAll('details[data-scorecard-passive][open]');
