@@ -251,7 +251,7 @@ def test_delivery_columns_keep_history_and_actions_with_their_addresses(delivery
 
     table = page.get_by_role("table").filter(has=group)
     expect(table.get_by_role("columnheader")).to_have_text(
-        ["Team and school", "Address", "Status", "Last attempt", "Action"]
+        ["Team and school", "Address", "Status", "Requested at", "Action"]
     )
     expect(group.get_by_role("row")).to_have_count(2)
     heading = group.get_by_role("rowheader")
@@ -370,18 +370,25 @@ def test_closing_the_keyboard_editor_refreshes_the_reviewed_submission(delivery_
     page.goto(origin + team_url)
     page.get_by_role("button", name=f"Send to {info.contact_email}", exact=True).click()
     event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    page.set_viewport_size({"width": 390, "height": 850})
     page.goto(event_url)
-    other_row = _recipient_row(_team_group(page, other_info), other_address)
-    editor = other_row.get_by_label(f"Edit address {other_address}", exact=True)
+    other_group = _team_group(page, other_info)
+    editor = other_group.get_by_text("Add a delivery address", exact=True)
     editor.press("Enter")
+    draft = other_group.get_by_label("New delivery address:", exact=True)
+    draft.fill("draft@example.edu")
     attempt = ScorecardAttempt.objects.get()
     attempt.status = ScorecardAttempt.Status.UNKNOWN
     attempt.started_at = timezone.now()
     attempt.detail = "Relay acknowledgement unavailable"
     attempt.save(update_fields=["status", "started_at", "detail"])
     editor.press("Enter")
+    scroller = page.locator("#email_preview").locator("..")
+    scroller.evaluate("(el) => { el.scrollLeft = 150; }")
     row = _recipient_row(_team_group(page, info), info.contact_email)
     expect(row.get_by_text("Needs reconciliation", exact=True)).to_be_visible()
+    expect(scroller).to_have_js_property("scrollLeft", 150)
+    expect(draft).to_have_value("draft@example.edu")
     expect(row).to_contain_text("SMTP started")
     expect(row).to_contain_text(attempt.detail)
     row.get_by_role("button", name="Record Accepted", exact=True).click()

@@ -9,15 +9,16 @@
 {% block admin_content %}
     <c-page_header title="{% page_title 'scoring:email_scorecards' %}"
                    parent_url="{% url 'leaderboard_page' %}"
-                   parent_label="Leaderboard" />
-    {% if overview.event %}
-        <p class="page-header-subtitle">
+                   parent_label="Leaderboard">
+        <c-slot name="subtitle">
             {% if landing and overview.live %}
                 <a href="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">{{ overview.event.name }}</a>
             {% else %}
                 {{ overview.event.name }}
             {% endif %}
-        </p>
+        </c-slot>
+    </c-page_header>
+    {% if overview.event %}
         {% include "scoring/_scorecard_dispatch_status.html" %}
     {% elif overview.delivery_enabled %}
         <p>Open an event before queuing scorecard mail.</p>

@@ -13,7 +13,7 @@
         <c-form_field label="{{ address_label }}"
                       id="{{ field_id }}"
                       help_text="Saving applies only to scorecard delivery for this school at this event. It does not send mail or change registration contacts.">
-            <input type="email" id="{{ field_id }}" name="address" value="{{ recipient.address|default:'' }}" maxlength="254" required>
+            <input type="email" id="{{ field_id }}" name="address" value="{{ recipient.address|default:'' }}" maxlength="254" required {% if not recipient %}hx-preserve{% endif %}>
         </c-form_field>
         {% if recipient %}
             <c-button type="submit" name="action" value="edit">Save Address</c-button>
