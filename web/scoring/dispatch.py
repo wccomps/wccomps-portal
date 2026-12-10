@@ -40,7 +40,7 @@ Reconciliation = ScorecardAttempt.Reconciliation
 _REFRESH = "This event or its deliveries changed. Reload the page and try again."
 _DISABLED = "Scorecard delivery is disabled. Ask an administrator to enable it after updating the mail worker."
 # Older forms hashed this legacy refusal verbatim. Changing UI copy must not invalidate reviewed actions.
-_LEGACY_ROSTER_TOKEN_VALUE = (
+_LEGACY_ROSTER_FINGERPRINT_INPUT = (
     "The school roster for earlier scores is unverified. Only saved school scorecards can be sent."
 )
 
@@ -497,7 +497,7 @@ def _delivery_row(  # noqa: PLR0913
             working,
             ranked,
             source.pk if isinstance(source, _SavedCard) else None,
-            _LEGACY_ROSTER_TOKEN_VALUE if assignment and scores and scores.current_card_notice else source_error,
+            _LEGACY_ROSTER_FINGERPRINT_INPUT if assignment and scores and scores.current_card_notice else source_error,
             sorted(bulk_address_keys),
             [
                 (
