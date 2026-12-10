@@ -1,4 +1,4 @@
-{% extends "admin/base_site.html" %}
+{% extends "admin/ops_base.html" %}
 {% load cotton page_titles static %}
 {% block title %}
     {% page_title 'scoring:email_scorecards' %}
@@ -6,37 +6,32 @@
 {% block messages %}
     <div id="scorecard-notices">{{ block.super }}</div>
 {% endblock messages %}
-{% block content %}
-    <div id="content-main">
-        <c-page_header title="{% page_title 'scoring:email_scorecards' %}"
-                       parent_url="{% url 'leaderboard_page' %}"
-                       parent_label="Leaderboard" />
-        <c-module>
-            {% if overview.event %}
-                <h2 id="scorecard-event">
-                    {% if landing and overview.live %}
-                        <a href="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">{{ overview.event.name }}</a>
-                    {% else %}
-                        {{ overview.event.name }}
-                    {% endif %}
-                </h2>
-                {% include "scoring/_scorecard_dispatch_status.html" %}
+{% block admin_content %}
+    <c-page_header title="{% page_title 'scoring:email_scorecards' %}"
+                   parent_url="{% url 'leaderboard_page' %}"
+                   parent_label="Leaderboard" />
+    {% if overview.event %}
+        <p class="page-header-subtitle">
+            {% if landing and overview.live %}
+                <a href="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">{{ overview.event.name }}</a>
             {% else %}
-                {% if overview.delivery_enabled %}
-                    <p>Open an event before queuing scorecard mail.</p>
-                {% else %}
-                    {% include "scoring/_scorecard_event_notices.html" %}
-                {% endif %}
+                {{ overview.event.name }}
             {% endif %}
-            {% if past_events %}
-                <h2>Past Events</h2>
-                <ul>
-                    {% for event in past_events %}
-                        <li><a href="{% url 'scoring:event_scorecard_delivery' event.pk %}">{{ event.name }} ({{ event.date }})</a></li>
-                    {% endfor %}
-                </ul>
-            {% endif %}
-        </c-module>
-    </div>
+        </p>
+        {% include "scoring/_scorecard_dispatch_status.html" %}
+    {% elif overview.delivery_enabled %}
+        <p>Open an event before queuing scorecard mail.</p>
+    {% else %}
+        {% include "scoring/_scorecard_event_notices.html" %}
+    {% endif %}
+    {% if past_events %}
+        <c-fieldset heading="Past Events">
+            <ul>
+                {% for event in past_events %}
+                    <li><a href="{% url 'scoring:event_scorecard_delivery' event.pk %}">{{ event.name }} ({{ event.date }})</a></li>
+                {% endfor %}
+            </ul>
+        </c-fieldset>
+    {% endif %}
     <script src="{% static 'js/scorecard-delivery.js' %}" defer></script>
-{% endblock content %}
+{% endblock admin_content %}
