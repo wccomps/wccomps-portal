@@ -578,9 +578,6 @@ p.help {
 #scorecard-delivery-status fieldset {
     min-inline-size: 0;
 }
-#email_preview .scorecard-school-column {
-    width: min(32%, 16rem);
-}
 #email_preview tbody :is(th, td) {
     padding: 6px 8px;
     vertical-align: top;
@@ -589,36 +586,11 @@ p.help {
     outline: 2px solid var(--link-fg);
     outline-offset: -2px;
 }
-.scorecard-addresses {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
-    gap: 8px 12px;
-}
-.scorecard-address {
-    border-inline-start: 2px solid var(--hairline-color);
-    padding-inline-start: 8px;
-}
-.scorecard-controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 10px;
-    font-weight: normal;
-}
-.scorecard-controls:has(> *) {
-    margin-block-start: 4px;
-}
-.scorecard-controls > :is(details[open], .scorecard-recipient-review) {
+#email_preview details[open] {
     flex-basis: 100%;
-}
-.scorecard-controls > * {
     min-inline-size: 0;
-    max-inline-size: 100%;
 }
-.scorecard-controls summary {
-    cursor: pointer;
-}
-.scorecard-controls input[type="email"] {
+#email_preview input[type="email"] {
     box-sizing: border-box;
     width: 100%;
 }

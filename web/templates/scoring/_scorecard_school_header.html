@@ -5,7 +5,7 @@
     {% if row.processing %}
         <p>Delivery in progress</p>
     {% endif %}
-    <div class="scorecard-controls">
+    <div class="d-flex flex-wrap items-center gap-10">
         {% if overview.live %}
             {% if row.new_delivery_blocker %}
                 {% if overview.delivery_enabled %}

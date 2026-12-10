@@ -39,6 +39,10 @@ Status = ScorecardAttempt.Status
 Reconciliation = ScorecardAttempt.Reconciliation
 _REFRESH = "This event or its deliveries changed. Reload the page and try again."
 _DISABLED = "Scorecard delivery is disabled. Ask an administrator to enable it after updating the mail worker."
+# Older forms hashed this legacy refusal verbatim. Changing UI copy must not invalidate reviewed actions.
+_LEGACY_ROSTER_TOKEN_VALUE = (
+    "The school roster for earlier scores is unverified. Only saved school scorecards can be sent."
+)
 
 
 class DispatchConflictError(Exception):
@@ -183,7 +187,7 @@ class _EventScores:
         needs_live_scores = not (saved or event.is_finalized)
         standings = compute_standings() if needs_live_scores and event.roster_state == Event.RosterState.FROZEN else []
         notice = (
-            "Portal can show earlier deliveries, but it can’t generate a new scorecard from this event’s live standings."
+            "You can view earlier deliveries, but you can’t email a new scorecard from this event’s live standings."
             if needs_live_scores and event.roster_state == Event.RosterState.LEGACY
             else ""
         )
@@ -493,7 +497,7 @@ def _delivery_row(  # noqa: PLR0913
             working,
             ranked,
             source.pk if isinstance(source, _SavedCard) else None,
-            source_error,
+            _LEGACY_ROSTER_TOKEN_VALUE if assignment and scores and scores.current_card_notice else source_error,
             sorted(bulk_address_keys),
             [
                 (

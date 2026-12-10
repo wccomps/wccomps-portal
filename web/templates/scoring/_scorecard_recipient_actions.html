@@ -1,6 +1,6 @@
 {% load cotton %}
 {% if recipient.can_reconcile %}
-    <p class="m-0 scorecard-recipient-review">
+    <p class="m-0 w-full">
         Check the relay record for {{ recipient.latest.address }} ·
         {% if recipient.latest.started_at %}
             SMTP started {{ recipient.latest.started_at|date:"Y-m-d H:i:s T" }}.

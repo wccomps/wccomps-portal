@@ -5,12 +5,12 @@
             <tr id="{{ row_id }}" tabindex="-1">
                 {% include "scoring/_scorecard_school_header.html" %}
                 <td>
-                    <div class="scorecard-addresses">
+                    <div class="grid-2">
                         {% for recipient in row.recipients %}
-                            <div class="scorecard-address" role="group" aria-label="{{ recipient.address }}">
+                            <div role="group" aria-label="{{ recipient.address }}">
                                 <strong>{{ recipient.address }}</strong>
                                 {% include "scoring/_scorecard_recipient_status.html" %}
-                                <div class="scorecard-controls">
+                                <div class="d-flex flex-wrap items-center gap-10">
                                     {% if overview.live and row.can_edit and recipient.enabled %}
                                         {% with ordinal=forloop.counter|stringformat:"d" %}
                                             {% include "scoring/_scorecard_address_editor.html" with field_id=edit_prefix|add:"address-"|add:ordinal address_label="New address for "|add:recipient.address %}

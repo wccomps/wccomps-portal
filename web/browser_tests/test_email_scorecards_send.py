@@ -227,7 +227,7 @@ def test_earlier_receipt_stays_in_team_history_after_newer_attempt(delivery_page
     expect(shared).to_contain_text(reason)
 
     notice = page.get_by_text(
-        "Portal can show earlier deliveries, but it can’t generate a new scorecard from this event’s live standings.",
+        "You can view earlier deliveries, but you can’t email a new scorecard from this event’s live standings.",
         exact=True,
     )
     expect(notice).to_have_count(1)

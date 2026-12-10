@@ -12,7 +12,7 @@ document.addEventListener('formdata', (event) => {
 }, true);
 
 // A swap would discard an open draft or replace the action's reviewed token.
-const scorecardReadingPosition = new WeakMap();
+const openScorecardDetails = new WeakMap();
 function keepScorecardControls(event) {
     const {target, xhr} = event.detail;
     if (!target.matches('[data-scorecard-overview]')) return;
@@ -20,23 +20,17 @@ function keepScorecardControls(event) {
         event.preventDefault();
     } else if (event.type === 'htmx:beforeSwap') {
         const open = target.querySelectorAll('details[data-scorecard-passive][open]');
-        const focusId = target.querySelector(':is(summary, tr):focus')?.id;
-        if (focusId || open.length) {
-            scorecardReadingPosition.set(xhr, {focusId, open: Array.from(open, detail => detail.id)});
-        }
+        if (open.length) openScorecardDetails.set(xhr, Array.from(open, detail => detail.id));
     }
 }
 document.addEventListener('htmx:beforeRequest', keepScorecardControls);
 document.addEventListener('htmx:beforeSwap', keepScorecardControls);
 document.addEventListener('htmx:afterSwap', (event) => {
-    const position = scorecardReadingPosition.get(event.detail.xhr);
-    if (!position) return;
-    scorecardReadingPosition.delete(event.detail.xhr);
-    for (const id of position.open) {
+    const open = openScorecardDetails.get(event.detail.xhr);
+    if (!open) return;
+    openScorecardDetails.delete(event.detail.xhr);
+    for (const id of open) {
         const detail = document.getElementById(id);
         if (detail) detail.open = true;
-    }
-    if (position.focusId) {
-        document.getElementById(position.focusId)?.focus({preventScroll: true});
     }
 });

@@ -22,7 +22,7 @@ from team.models import SchoolInfo, Team
 pytestmark = pytest.mark.django_db(transaction=True)
 
 LEGACY_CURRENT_CARD_REASON = (
-    "Portal can show earlier deliveries, but it can’t generate a new scorecard from this event’s live standings."
+    "You can view earlier deliveries, but you can’t email a new scorecard from this event’s live standings."
 )
 
 
