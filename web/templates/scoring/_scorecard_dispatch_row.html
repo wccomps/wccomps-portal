@@ -93,7 +93,7 @@
                 {% endif %}
                 {% if row.bulk_address_keys %}
                     <details data-scorecard-controls>
-                        <summary>Queue for this school</summary>
+                        <summary id="{{ row_id }}-queue">Queue for this school</summary>
                         {% url 'scoring:queue_team_scorecard_delivery' row.team_number row.school_id as queue_url %}
                         {% include "scoring/_scorecard_queue_controls.html" %}
                     </details>

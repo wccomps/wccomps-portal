@@ -91,6 +91,7 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     ScorecardAttempt.objects.filter(pk=resend.pk).update(
         status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now()
     )
+    history.press("Enter")
     expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
     expect(advisory).to_have_value("Corrected scores.")
     row.get_by_label(f"Send options for {info.contact_email}", exact=True).click()

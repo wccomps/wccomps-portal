@@ -16,7 +16,7 @@ const openScorecardDetails = new WeakMap();
 function keepScorecardControls(event) {
     const {target, xhr} = event.detail;
     if (!target.matches('[data-scorecard-overview]')) return;
-    if (target.querySelector('details[data-scorecard-controls][open], form[data-posting], td :focus-visible:not(summary)')) {
+    if (target.querySelector('#scorecard-advisory:focus-within, details[data-scorecard-controls][open], form[data-posting], td :focus-visible:not(summary)')) {
         event.preventDefault();
     } else if (event.type === 'htmx:beforeSwap') {
         const open = target.querySelectorAll('details[data-scorecard-passive][open]');
