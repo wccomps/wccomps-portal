@@ -90,11 +90,11 @@ class RecipientRow:
     address: str
     address_key: str
     enabled: bool
-    bulk_eligible: bool
     attempts: list[ScorecardAttempt]
     latest: ScorecardAttempt | None
     legacy_untracked: bool
     legacy_delivered: bool
+    can_queue: bool
     can_send: bool
     can_resend: bool
     can_reconcile: bool
@@ -375,6 +375,7 @@ def _recipient_rows(  # noqa: PLR0913
         legacy_untracked = legacy and not legacy_delivered and latest is None
         conflict = _address_conflicts(key, school_id, owners)
         ready = enabled and sendable and not conflict and wire_key not in unresolved_addresses
+        first_send = ready and latest is None and not legacy_delivered
         can_cancel = bool(paused and own_latest and own_latest.status == Status.PAUSED)
         rows.append(
             RecipientRow(
@@ -382,12 +383,12 @@ def _recipient_rows(  # noqa: PLR0913
                 address,
                 key,
                 enabled,
-                bulk_eligible,
                 attempts,
                 latest,
                 legacy_untracked,
                 legacy_delivered,
-                can_send=ready and latest is None and not (legacy_untracked or legacy_delivered),
+                can_queue=first_send and bulk_eligible,
+                can_send=first_send and not legacy_untracked,
                 can_resend=ready and (latest is not None or (legacy_untracked and has_capture)),
                 can_reconcile=bool(
                     own_latest and own_latest.status == Status.UNKNOWN and not own_latest.reconciliation
@@ -459,11 +460,7 @@ def _delivery_row(  # noqa: PLR0913
     )
     identity = [event.pk, event.is_active, subject, team_id, team_number, school_id, school_name, available]
     edit_token = _token([identity, [(r.id, r.address, r.enabled) for r in recipients]])
-    bulk_address_keys = frozenset(
-        r.address_key
-        for r in recipients
-        if r.bulk_eligible and (r.can_send or (r.legacy_untracked and r.can_send_current))
-    )
+    bulk_address_keys = frozenset(r.address_key for r in recipients if r.can_queue)
     token = _token(
         [
             edit_token,
@@ -642,8 +639,6 @@ def _capture(
     scores: _EventScores,
     row: DeliveryRow,
     custom_message: str,
-    *,
-    shared: bool,
 ) -> ScorecardPayload:
     snapshot, pdf_context = scores.snapshot(row)
     score = cast("dict[str, object]", pdf_context["score"])
@@ -666,7 +661,7 @@ def _capture(
     text_body = render_to_string("emails/scorecard.txt", context)
     html_body = render_to_string("emails/scorecard.html", context)
     pdf_html = render_scorecard_html({**pdf_context, "delivery_school": row.school_name})
-    payload = ScorecardPayload.objects.create(
+    return ScorecardPayload.objects.create(
         delivery=delivery,
         subject=subject,
         text_body=text_body,
@@ -674,7 +669,17 @@ def _capture(
         pdf_html=pdf_html,
         fingerprint=card_fingerprint(delivery.team_number, snapshot),
     )
-    if shared:
+
+
+def _shared_payload(
+    event: Event,
+    delivery: ScorecardDelivery,
+    scores: _EventScores,
+    row: DeliveryRow,
+    custom_message: str,
+) -> ScorecardPayload:
+    if (payload := delivery.payload) is None:
+        payload = _capture(event, delivery, scores, row, custom_message)
         delivery.payload = payload
         delivery.save(update_fields=["payload"])
     return payload
@@ -748,8 +753,8 @@ def queue_unsent(  # noqa: PLR0913
         if not row.bulk_address_keys:
             continue
         delivery = _current_delivery(dispatch, row)
-        recipients = [r for r in row.recipients if r.enabled and r.address_key in row.bulk_address_keys]
-        payload = delivery.payload or _capture(event, delivery, scores, row, custom_message, shared=True)
+        recipients = [r for r in row.recipients if r.can_queue]
+        payload = _shared_payload(event, delivery, scores, row, custom_message)
         _enqueue(delivery, payload, recipients, actor)
         queued += 1
     return queued
@@ -842,13 +847,14 @@ def delivery_action(  # noqa: PLR0913
     elif not recipient.can_send:
         raise DispatchConflictError("This address is not ready to send. Review its delivery status first.")
     delivery = _current_delivery(dispatch, row)
+    if action == "send_current" or (action == "send" and delivery.payload_id is None):
+        validate_jsonb_storable(custom_message)
     if action == "resend":
         payload = latest.payload if latest is not None else cast(ScorecardPayload, delivery.payload)
-    elif action == "send_current" or delivery.payload is None:
-        validate_jsonb_storable(custom_message)
-        payload = _capture(event, delivery, cast(_EventScores, scores), row, custom_message, shared=action == "send")
+    elif action == "send_current":
+        payload = _capture(event, delivery, cast(_EventScores, scores), row, custom_message)
     else:
-        payload = delivery.payload
+        payload = _shared_payload(event, delivery, cast(_EventScores, scores), row, custom_message)
     _enqueue(delivery, payload, [recipient], actor)
 
 

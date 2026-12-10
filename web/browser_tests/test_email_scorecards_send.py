@@ -511,46 +511,54 @@ def test_historical_bulk_confirmation_queues_only_the_selected_scope_and_skips_r
 
     event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
     page.route("**/scorecard-delivery.js*", lambda route: route.abort())
+    page.route("**/utils.js*", lambda route: route.abort())
     page.goto(event_url)
     page.get_by_text("Add an advisory message", exact=True).click()
     page.get_by_label("Advisory message").fill("School queue advisory.")
     team_queue = _team_row(page, info).get_by_role("button", name="Queue Team Scorecard", exact=True)
     event_queue = page.get_by_role("button", name="Queue Scorecards", exact=True)
-    questions: list[str] = []
-
-    def confirm(dialog: Dialog) -> None:
-        questions.append(dialog.message)
-        if len(questions) == 1:
-            dialog.dismiss()
-        else:
-            dialog.accept()
-
-    page.remove_listener("dialog", _accept_dialog)
-    page.on("dialog", confirm)
-    team_queue.click()
-    (canceled,) = questions
-    assert "Sending now may duplicate earlier mail." in canceled
+    consent = page.get_by_role(
+        "checkbox", name="I understand that sending to addresses without records may duplicate earlier mail."
+    )
+    expect(consent).not_to_be_checked()
+    for queue in (team_queue, event_queue):
+        queue.click()
+        expect(consent).to_be_focused()
     expect(page).to_have_url(event_url)
     assert not ScorecardAttempt.objects.exists()
     expect(page.get_by_label("Advisory message")).to_have_value("School queue advisory.")
 
+    consent.check()
     team_queue.click()
     expect(page).to_have_url(f"{event_url}#team-1-school-{info.school_id}")
-    assert len(questions) == 2
     attempts = list(ScorecardAttempt.objects.select_related("payload").order_by("address"))
     assert [attempt.address for attempt in attempts] == sorted([info.contact_email, info.secondary_email])
     assert all("School queue advisory." in attempt.payload.text_body for attempt in attempts)
 
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
+    page.unroute("**/utils.js*")
     page.reload()
     contact = _recipient(_team_row(page, info), info.contact_email)
     expect(contact.get_by_text("Accepted by mail relay", exact=True)).to_be_visible()
     expect(team_queue).to_have_count(0)
+    expect(consent).not_to_be_checked()
+    event_queue.click()
+    expect(consent).to_be_focused()
+    assert ScorecardAttempt.objects.count() == 2
+
+    questions: list[str] = []
+
+    def record_dialog(dialog: Dialog) -> None:
+        questions.append(dialog.message)
+        dialog.accept()
+
+    page.remove_listener("dialog", _accept_dialog)
+    page.on("dialog", record_dialog)
+    consent.check()
     event_queue.click()
     expect(page).to_have_url(event_url)
     expect(page.get_by_text("Queued scorecard delivery for 1 team(s).", exact=True)).to_be_visible()
-    assert len(questions) == 3
-    assert all("Sending now may duplicate earlier mail." in question for question in questions)
+    assert not questions
     assert sorted(ScorecardAttempt.objects.values_list("address", flat=True)) == sorted(
         [info.contact_email, info.secondary_email, "other@example.edu"]
     )

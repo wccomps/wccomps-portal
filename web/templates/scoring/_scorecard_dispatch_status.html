@@ -39,11 +39,16 @@
         {% endif %}
         {% if can_queue %}
             {# The default action is GET-only: only a queue button selects a sending endpoint. #}
-            <c-form id="scorecard-dispatch-form" action="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">
+            <c-form id="scorecard-dispatch-form"
+                    action="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}"
+                    class="d-flex flex-wrap items-center gap-10">
                 {% csrf_token %}
                 <input type="hidden" name="confirm" value="1">
                 <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
                 <input type="hidden" name="roster_token" value="{{ overview.roster_token }}">
+                {% if overview.legacy %}
+                    {{ dispatch_form.confirm_legacy.as_field_group }}
+                {% endif %}
                 {% url 'scoring:queue_scorecard_delivery' as queue_url %}
                 {% include "scoring/_scorecard_queue_controls.html" %}
             </c-form>

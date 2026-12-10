@@ -2,9 +2,7 @@
 <c-button type="submit"
           form="scorecard-dispatch-form"
           formaction="{{ queue_url }}"
-          name="{% if overview.legacy %}confirm_legacy{% endif %}"
-          value="{% if overview.legacy %}1{% endif %}"
           variant="{{ overview.legacy|yesno:'warning,primary' }}"
-          data-confirm="Queue delivery to eligible school contact addresses for this {% if row %}team{% else %}event{% endif %}? This skips manually added or changed addresses and addresses with a recorded delivery or attempt.{% if overview.legacy %} There is no delivery record for these addresses. Sending now may duplicate earlier mail.{% endif %}">
+          data-confirm="{% if not overview.legacy %}Queue delivery to eligible school contact addresses for this {% if row %}team{% else %}event{% endif %}? This skips manually added or changed addresses and addresses with a recorded delivery or attempt.{% endif %}">
     {% if row %}Queue Team Scorecard{% else %}Queue Scorecards{% endif %}
 </c-button>
