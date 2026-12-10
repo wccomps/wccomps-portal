@@ -10,17 +10,15 @@
                             <div role="group" aria-label="{{ recipient.address }}">
                                 <strong>{{ recipient.address }}</strong>
                                 {% include "scoring/_scorecard_recipient_status.html" %}
-                                {% if recipient.attempts or recipient.latest or recipient.legacy_delivered or recipient.can_reconcile or recipient.can_cancel or recipient.can_send or recipient.can_resend or recipient.can_send_current or overview.live and row.can_edit and recipient.enabled %}
-                                    <div class="d-flex flex-wrap items-center gap-10">
-                                        {% if overview.live and row.can_edit and recipient.enabled %}
-                                            {% with ordinal=forloop.counter|stringformat:"d" %}
-                                                {% include "scoring/_scorecard_address_editor.html" with field_id=edit_prefix|add:"address-"|add:ordinal address_label="New address for "|add:recipient.address %}
-                                            {% endwith %}
-                                        {% endif %}
-                                        {% include "scoring/_scorecard_recipient_history.html" %}
-                                        {% include "scoring/_scorecard_recipient_actions.html" %}
-                                    </div>
-                                {% endif %}
+                                <div class="d-flex flex-wrap items-center gap-10">
+                                    {% if overview.live and row.can_edit and recipient.enabled %}
+                                        {% with ordinal=forloop.counter|stringformat:"d" %}
+                                            {% include "scoring/_scorecard_address_editor.html" with field_id=edit_prefix|add:"address-"|add:ordinal address_label="New address for "|add:recipient.address %}
+                                        {% endwith %}
+                                    {% endif %}
+                                    {% include "scoring/_scorecard_recipient_history.html" %}
+                                    {% include "scoring/_scorecard_recipient_actions.html" %}
+                                </div>
                             </div>
                         {% empty %}
                             <span>No contact addresses.</span>

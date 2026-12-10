@@ -446,14 +446,20 @@ worker's egress.
 
 **Scorecard delivery**
 
-Gold can queue eligible scorecards and resume paused deliveries from Scorecard Delivery. Upgrading does not send
-mail or resume a paused batch. The old `SCORECARD_DELIVERY_ENABLED=false` setting no longer blocks submissions.
+Gold can queue eligible scorecards and resume paused deliveries from Scorecard Delivery. Upgrading does not queue
+new mail or resume paused deliveries; already queued mail can still go out. The old `SCORECARD_DELIVERY_ENABLED=false`
+setting no longer blocks submissions.
 
-If upgrading from the detached bulk sender or rolling back to it, block access to scorecard submission routes
-before mixing versions. Drain old web requests and let detached sends finish; closing a browser tab does not
-cancel a send. Reconcile uncertain outcomes against the relay rather than retrying a batch. Before rolling back
-the worker, drain or resolve its outstanding jobs. Apply migrations and verify only the intended web and worker
-versions are ready before reopening the routes. Gold should open a fresh page before submitting.
+Before a worker rollback or a change to or from the detached bulk sender:
+
+1. Block POSTs to all scorecard mail routes at ingress, including the old bulk and team forms and the current
+   event queue, school queue, address action and resume routes. Let detached sends finish; closing a browser tab
+   does not cancel a send. Drain or resolve outstanding jobs before stopping the worker. Check uncertain outcomes
+   against the relay instead of retrying the batch.
+2. Apply migrations and replace the worker without overlap (one replica, `Recreate`). Starting a second worker
+   while the first is submitting mail can mark its in-flight attempts unknown.
+3. Verify only the intended web replicas and worker are ready before reopening the routes. Gold should open a
+   fresh page before submitting.
 
 Scorecards require SMTP; non-loopback relays require certificate-verified TLS. The worker uses its configured
 `DEFAULT_FROM_EMAIL`. `SCORECARD_SEND_CONCURRENCY` limits parallel team jobs (default 3).

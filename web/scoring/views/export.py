@@ -74,19 +74,10 @@ def _generate_team_pdf(
 
 
 def _dispatch_context(overview: DispatchOverview) -> dict[str, object]:
-    can_edit_advisory = overview.live and (
-        # Keep drafts through polling while a submission is being settled.
-        overview.processing
-        or any(
-            (not row.has_capture and (row.bulk_address_keys or any(recipient.can_send for recipient in row.recipients)))
-            or any(recipient.can_send_current for recipient in row.recipients)
-            for row in overview.rows
-        )
-    )
     return {
         "overview": overview,
         "can_queue": any(row.bulk_address_keys for row in overview.rows),
-        "dispatch_form": ScorecardDispatchForm() if can_edit_advisory else None,
+        "dispatch_form": ScorecardDispatchForm() if overview.live else None,
     }
 
 

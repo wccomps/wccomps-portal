@@ -143,6 +143,22 @@ def test_first_individual_delivery_while_stopped_captures_the_advisory_for_the_s
     assert "Please review the score breakdown." in attempt.payload.text_body
 
 
+def test_auth_pause_poll_keeps_gold_advisory_draft(delivery_page):
+    page, origin, event, _info = delivery_page
+    page.goto(origin + reverse("scoring:event_scorecard_delivery", args=[event.pk]))
+    page.get_by_role("button", name="Queue Scorecards").click()
+    summary = page.get_by_text("Add an advisory message", exact=True)
+    summary.click()
+    advisory = page.get_by_label("Advisory message")
+    advisory.fill("Include the corrected scoring window.")
+    page.get_by_role("heading", name="Distribution Status").click()
+    with transaction.atomic():
+        ScorecardDispatch.objects.filter(event=event).update(paused_at=timezone.now(), revision=1)
+        ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
+    expect(page.get_by_role("button", name="Resume Delivery")).to_be_visible()
+    expect(advisory).to_have_value("Include the corrected scoring window.")
+
+
 def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(delivery_page):
     page, origin, event, info = delivery_page
     event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])

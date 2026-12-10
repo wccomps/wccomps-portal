@@ -6,39 +6,37 @@
         <p>Delivery in progress</p>
     {% endif %}
     {% if overview.live %}
-        {% if row.can_edit or row.bulk_address_keys or not row.new_delivery_blocker or not overview.current_card_notice or not row.available %}
-            <div class="d-flex flex-wrap items-center gap-10">
-                {% if not row.new_delivery_blocker %}
-                    <details id="{{ row_id }}-card" data-scorecard-passive>
-                        <summary id="{{ row_id }}-card-summary">Scorecard source</summary>
-                        {% if row.current_saved %}
-                            <p>Current scorecards use this school's saved event result, not the live leaderboard.</p>
-                        {% else %}
-                            <p><a href="{% url 'leaderboard_scorecard' row.team_number %}">View Current Team {{ row.team_number|stringformat:"02d" }} Scorecard</a></p>
-                        {% endif %}
-                        {% if row.has_capture %}
-                            <p>
-                                Resending uses the card last attempted for that address, or the latest capture if there was no attempt.
-                                Sending the current scorecard captures a new card with the event advisory.
-                            </p>
-                        {% elif overview.legacy %}
-                            <p>Sending the current scorecard may duplicate earlier mail.</p>
-                        {% endif %}
-                    </details>
-                {% elif not overview.current_card_notice or not row.available %}
-                    <details id="{{ row_id }}-blocker" data-scorecard-passive>
-                        <summary id="{{ row_id }}-blocker-summary">New delivery unavailable</summary>
-                        <p>{{ row.new_delivery_blocker }}</p>
-                    </details>
-                {% endif %}
-                {% if row.can_edit %}
-                    {% include "scoring/_scorecard_address_editor.html" with recipient=None field_id=edit_prefix|add:"new-address" address_label="New delivery address" %}
-                {% endif %}
-                {% if row.bulk_address_keys %}
-                    {% url 'scoring:queue_team_scorecard_delivery' row.team_number row.school_id as queue_url %}
-                    {% include "scoring/_scorecard_queue_controls.html" %}
-                {% endif %}
-            </div>
-        {% endif %}
+        <div class="d-flex flex-wrap items-center gap-10">
+            {% if not row.new_delivery_blocker %}
+                <details id="{{ row_id }}-card" data-scorecard-passive>
+                    <summary id="{{ row_id }}-card-summary">Scorecard source</summary>
+                    {% if row.current_saved %}
+                        <p>Current scorecards use this school's saved event result, not the live leaderboard.</p>
+                    {% else %}
+                        <p><a href="{% url 'leaderboard_scorecard' row.team_number %}">View Current Team {{ row.team_number|stringformat:"02d" }} Scorecard</a></p>
+                    {% endif %}
+                    {% if row.has_capture %}
+                        <p>
+                            Resending uses the card last attempted for that address, or the latest capture if there was no attempt.
+                            Sending the current scorecard captures a new card with the event advisory.
+                        </p>
+                    {% elif overview.legacy %}
+                        <p>Sending the current scorecard may duplicate earlier mail.</p>
+                    {% endif %}
+                </details>
+            {% elif not overview.current_card_notice or not row.available %}
+                <details id="{{ row_id }}-blocker" data-scorecard-passive>
+                    <summary id="{{ row_id }}-blocker-summary">New delivery unavailable</summary>
+                    <p>{{ row.new_delivery_blocker }}</p>
+                </details>
+            {% endif %}
+            {% if row.can_edit %}
+                {% include "scoring/_scorecard_address_editor.html" with recipient=None field_id=edit_prefix|add:"new-address" address_label="New delivery address" %}
+            {% endif %}
+            {% if row.bulk_address_keys %}
+                {% url 'scoring:queue_team_scorecard_delivery' row.team_number row.school_id as queue_url %}
+                {% include "scoring/_scorecard_queue_controls.html" %}
+            {% endif %}
+        </div>
     {% endif %}
 </th>
