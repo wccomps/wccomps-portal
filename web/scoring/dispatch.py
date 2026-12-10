@@ -38,10 +38,6 @@ from .snapshot import context_from_snapshot, read_frozen_scorecard, serialize_sc
 Status = ScorecardAttempt.Status
 Reconciliation = ScorecardAttempt.Reconciliation
 _REFRESH = "This event or its deliveries changed. Reload the page and try again."
-# Older forms hashed this legacy refusal verbatim. Changing UI copy must not invalidate reviewed actions.
-_LEGACY_ROSTER_FINGERPRINT_INPUT = (
-    "The school roster for earlier scores is unverified. Only saved school scorecards can be sent."
-)
 
 
 class DispatchConflictError(Exception):
@@ -164,7 +160,6 @@ class DispatchOverview:
     can_resume: bool = False
     resume_conflict: bool = False
     historical_rows: tuple[DeliveryRow, ...] = ()
-    current_card_notice: str = ""
 
 
 @dataclass
@@ -172,7 +167,6 @@ class _EventScores:
     standings: list[Standing]
     live: dict[int, Standing]
     saved: dict[int, _SavedCard]
-    current_card_notice: str
 
     @classmethod
     def read(cls, event: Event) -> _EventScores:
@@ -183,13 +177,8 @@ class _EventScores:
             )
         }
         needs_live_scores = not (saved or event.is_finalized)
-        standings = compute_standings() if needs_live_scores and event.roster_state == Event.RosterState.FROZEN else []
-        notice = (
-            "You can view earlier deliveries, but you can’t email a new scorecard from this event’s live standings."
-            if needs_live_scores and event.roster_state == Event.RosterState.LEGACY
-            else ""
-        )
-        return cls(standings, {score.team.pk: score for score in standings}, saved, notice)
+        standings = compute_standings() if needs_live_scores and event.roster_is_locked else []
+        return cls(standings, {score.team.pk: score for score in standings}, saved)
 
     def source(self, event: Event, assignment: EventTeamAssignment) -> _CardSource:
         saved = self.saved.get(assignment.school_id)
@@ -200,11 +189,7 @@ class _EventScores:
         if self.saved or event.is_finalized:
             return "This school has no recorded final scorecard."
         if event.roster_state == Event.RosterState.SETUP:
-            return (
-                "Live scorecard mail requires a roster frozen at Start and no earlier scoring evidence for this team."
-            )
-        if self.current_card_notice:
-            return self.current_card_notice
+            return "Live scorecard mail is not available before Start."
         if assignment.prestart_score_evidence:
             return "This team has scoring or grading evidence from before Start. Only its saved scorecard can be sent."
         return self.live.get(assignment.team_id)
@@ -345,6 +330,7 @@ def _recipient_rows(  # noqa: PLR0913
     live: bool,
     legacy: bool,
     sendable: bool,
+    legacy_live: bool,
     paused: bool,
     owners: _AddressOwners,
 ) -> list[RecipientRow]:
@@ -402,12 +388,12 @@ def _recipient_rows(  # noqa: PLR0913
                 latest,
                 legacy_untracked,
                 legacy_delivered,
-                can_send=ready and not (legacy_untracked or legacy_delivered) and latest is None,
+                can_send=ready and not (legacy_live or legacy_untracked or legacy_delivered) and latest is None,
                 can_resend=ready and (latest is not None or (legacy_untracked and has_capture)),
                 can_reconcile=bool(
                     own_latest and own_latest.status == Status.UNKNOWN and not own_latest.reconciliation
                 ),
-                can_send_current=ready and (has_capture or legacy_untracked or legacy_delivered),
+                can_send_current=ready and (legacy_live or has_capture or legacy_untracked or legacy_delivered),
                 can_cancel=can_cancel,
                 address_conflict=live and (enabled or bool(attempts)) and conflict,
                 resume_conflict=(
@@ -462,6 +448,8 @@ def _delivery_row(  # noqa: PLR0913
     working = team_number in busy_teams
     paused = bool(dispatch and dispatch.paused_at)
     sendable = not new_delivery_blocker and not working and not paused
+    # Legacy standings may only be captured by explicitly choosing the current card for one address.
+    legacy_live = event.roster_state == Event.RosterState.LEGACY and isinstance(source, Standing)
     recipients = _recipient_rows(
         delivery,
         defaults,
@@ -469,6 +457,7 @@ def _delivery_row(  # noqa: PLR0913
         live=assignment is not None,
         legacy=legacy,
         sendable=sendable,
+        legacy_live=legacy_live,
         paused=paused,
         owners=contacts.owners,
     )
@@ -478,6 +467,7 @@ def _delivery_row(  # noqa: PLR0913
         r.address_key
         for r in recipients
         if sendable
+        and not legacy_live
         and r.enabled
         and r.bulk_eligible
         and not r.address_conflict
@@ -494,7 +484,7 @@ def _delivery_row(  # noqa: PLR0913
             working,
             ranked,
             source.pk if isinstance(source, _SavedCard) else None,
-            _LEGACY_ROSTER_FINGERPRINT_INPUT if assignment and scores and scores.current_card_notice else source_error,
+            source_error,
             sorted(bulk_address_keys),
             [
                 (
@@ -598,7 +588,6 @@ def _overview(
         can_resume=paused and not sending and not resume_conflict,
         resume_conflict=resume_conflict,
         historical_rows=historical_rows,
-        current_card_notice=scores.current_card_notice if scores is not None else "",
     )
 
 
@@ -693,9 +682,10 @@ def _capture(
         pdf_html=pdf_html,
         fingerprint=card_fingerprint(delivery.team_number, snapshot),
     )
-    # Only capturing a version changes the default for new addresses. Resending an old one doesn't.
-    delivery.payload = payload
-    delivery.save(update_fields=["payload"])
+    # A legacy live card is approved for one address, not as a default for other recipients.
+    if event.roster_state != Event.RosterState.LEGACY or row.current_saved:
+        delivery.payload = payload
+        delivery.save(update_fields=["payload"])
     return payload
 
 

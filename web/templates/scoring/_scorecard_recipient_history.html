@@ -1,4 +1,4 @@
-{% if recipient.attempts or recipient.latest or recipient.legacy_delivered %}
+{% if recipient.attempts or recipient.latest %}
     {% with recipient_key=recipient.id|default:recipient.address_key|urlencode:"" %}
         {% with history_id=row_id|add:"-history-"|add:recipient_key %}
             <details id="{{ history_id }}" data-scorecard-passive>

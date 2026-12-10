@@ -17,14 +17,14 @@
                     {% endif %}
                     {% if row.has_capture %}
                         <p>
-                            Resending uses the card last attempted for that address, or the latest capture if there was no attempt.
+                            Resending uses a captured scorecard.
                             Sending the current scorecard captures a new card with the event advisory.
                         </p>
                     {% elif overview.legacy %}
                         <p>Sending the current scorecard may duplicate earlier mail.</p>
                     {% endif %}
                 </details>
-            {% elif not overview.current_card_notice or not row.available %}
+            {% else %}
                 <details id="{{ row_id }}-blocker" data-scorecard-passive>
                     <summary id="{{ row_id }}-blocker-summary">New delivery unavailable</summary>
                     <p>{{ row.new_delivery_blocker }}</p>

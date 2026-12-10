@@ -470,10 +470,11 @@ processes before migrating. The migration locks any already-open event, even in 
 reconcile scored slots with no assigned school on the previous release. Resume writes and scheduled Starts only
 with roster-aware processes.
 
-Events open at the roster-lock migration require matching saved school scorecards. A later event with a frozen
-roster and no saved cards can use live scores for slots without pre-Start scoring evidence. Once the event has
-saved cards, delivery uses those cards, not live scores. The delivery migration marks existing events' mail history
-untracked; it does not change score eligibility. Bulk sending to untracked addresses requires Gold's confirmation.
+For an open legacy event with no saved results, use **Send Current Scorecard** beside one address. Confirm the
+team, school and destination. Bulk mail cannot generate these cards. A frozen roster with no saved results can use
+live scores for slots without pre-Start scoring evidence. Once any school result is saved, only saved cards can be
+generated. The delivery migration marks earlier mail history untracked. Bulk sending to untracked addresses requires
+Gold's confirmation.
 Close Out does not reopen mail delivery.
 
 Gold manages scorecard mail on the event's **Scorecard Delivery** page. Expand a recipient's **Submission history**

@@ -126,8 +126,9 @@ def _settle(status: ScorecardAttempt.Status) -> ScorecardAttempt:
 
 
 def test_unknown_must_be_reconciled_even_after_same_address_is_edited(event: Event) -> None:
+    Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
     row = _row()
-    _act(event, row, _recipient(row), "send")
+    _act(event, row, _recipient(row), "send_current", confirm=True)
     ambiguous = _settle(ScorecardAttempt.Status.UNKNOWN)
 
     row = _row()
@@ -135,8 +136,9 @@ def test_unknown_must_be_reconciled_even_after_same_address_is_edited(event: Eve
         _act(event, row, _recipient(row), "resend", confirm=True)
     _act(event, row, _recipient(row), "edit", address=DOMAIN_CASE_VARIANT)
     edited = _row()
-    with pytest.raises(DispatchConflictError, match="Reconcile"):
-        _act(event, edited, _recipient(edited, DOMAIN_CASE_VARIANT), "resend", confirm=True)
+    for action in ("resend", "send_current"):
+        with pytest.raises(DispatchConflictError, match="Reconcile"):
+            _act(event, edited, _recipient(edited, DOMAIN_CASE_VARIANT), action, confirm=True)
     _act(event, edited, _recipient(edited, enabled=False), "reconcile_failed", confirm=True)
     with pytest.raises(DispatchConflictError, match="changed"):
         _act(event, edited, _recipient(edited, DOMAIN_CASE_VARIANT), "resend", confirm=True)
@@ -320,19 +322,22 @@ def test_two_idna_spellings_share_one_default_even_when_listed_for_both_schools(
     assert set(ScorecardAttempt.objects.values_list("address", flat=True)) == {UNICODE_ADDRESS, ASCII_ADDRESS}
 
 
-def test_case_distinct_contacts_of_different_schools_both_block_delivery(setup_event: Event) -> None:
+@pytest.mark.parametrize("legacy", [False, True], ids=["frozen", "legacy"])
+def test_case_distinct_contacts_of_different_schools_both_block_delivery(setup_event: Event, legacy: bool) -> None:
     SchoolInfo.objects.update(contact_email=UNICODE_ADDRESS)
     other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
     set_team_school(other, "Other Example School", contact_email=LOCAL_CASE_VARIANT)
     ServiceScore.objects.create(team=other, service_points=Decimal(275))
     event = _freeze(setup_event)
+    if legacy:
+        Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
 
     preview = dispatch_overview()
     for row in preview.rows:
         (recipient,) = row.recipients
         assert recipient.address_conflict and not recipient.can_send
         with pytest.raises(DispatchConflictError, match="conflicts with another school's contact"):
-            _act(event, row, recipient, "send")
+            _act(event, row, recipient, "send_current" if legacy else "send", confirm=True)
     assert _bulk(event, preview.roster_token) == 0
     assert not ScorecardAttempt.objects.exists()
 
@@ -557,6 +562,61 @@ def _record_earlier_receipt(event_id: int, recipient_id: int) -> None:
     )
 
 
+def test_legacy_current_card_captures_only_the_reviewed_address(
+    event: Event, legacy_delivery: ScorecardDelivery
+) -> None:
+    Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
+    SchoolInfo.objects.update(secondary_email=SECONDARY)
+    earlier = legacy_delivery.recipients.create(address=PRIMARY, address_key=PRIMARY)
+    inactive = legacy_delivery.recipients.create(address=CORRECTED, address_key=CORRECTED, enabled=False)
+    for recipient in (earlier, inactive):
+        _record_earlier_receipt(event.pk, recipient.pk)
+    receipts = AuditLog.objects.filter(action="legacy_scorecard_delivered").order_by("pk")
+    imported = list(receipts.values())
+    assert legacy_delivery.payload_id is None and not event.results.exists()
+
+    overview = dispatch_overview()
+    row = overview.rows[0]
+    selected = _recipient(row)
+    assert selected.can_send_current and not selected.can_resend
+    for opt_in in (False, True):
+        assert _bulk(event, overview.roster_token, confirm_legacy=opt_in) == 0
+    with pytest.raises(DispatchConflictError, match="not ready"):
+        _act(event, row, _recipient(row, SECONDARY), "send", confirm=True)
+    with pytest.raises(DispatchConflictError, match="Confirm sending the current"):
+        _act(event, row, selected, "send_current")
+    assert not ScorecardPayload.objects.exists()
+    assert not QueuedTask.objects.filter(task_type=SendScorecardTeam.task_type).exists()
+
+    ServiceScore.objects.update(service_points=Decimal(575))
+    _act(event, row, selected, "send_current", confirm=True)
+    original = _settle(ScorecardAttempt.Status.ACCEPTED)
+    assert original.recipient_id == earlier.pk and original.task_id is not None
+    legacy_delivery.refresh_from_db()
+    assert legacy_delivery.payload_id is None
+    with pytest.raises(DispatchConflictError, match="changed"):
+        _act(event, row, selected, "send_current", confirm=True)
+
+    ServiceScore.objects.update(service_points=Decimal(650))
+    overview = dispatch_overview()
+    assert _bulk(event, overview.roster_token, confirm_legacy=True) == 0
+    row = overview.rows[0]
+    _act(event, row, _recipient(row), "send_current", confirm=True)
+    current = _settle(ScorecardAttempt.Status.ACCEPTED)
+    assert "Total Score: 650.00" in current.payload.text_body
+    assert "Total Score: 575.00" in original.payload.text_body
+    assert current.payload.fingerprint != original.payload.fingerprint
+    assert list(ScorecardAttempt.objects.values_list("address", flat=True)) == [PRIMARY, PRIMARY]
+    assert list(receipts.values()) == imported
+
+    SchoolInfo.objects.update(school=School.for_name("New School"))
+    row = _row()
+    selected = _recipient(row, enabled=False)
+    assert not selected.can_send_current
+    with pytest.raises(DispatchConflictError):
+        _act(event, row, selected, "send_current", confirm=True)
+
+
 def _address_status(recipient: RecipientRow) -> str:
     rendered = render_to_string("scoring/_scorecard_recipient_status.html", {"recipient": recipient})
     return " ".join(unescape(strip_tags(rendered)).split())
@@ -667,6 +727,11 @@ def test_partial_official_cohort_never_sends_live_cards_for_omitted_schools(setu
     assert not blocked.bulk_address_keys
     assert _bulk(event, overview.roster_token) == 1
     assert _settle(ScorecardAttempt.Status.ACCEPTED).address == SECONDARY
+    Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
+    blocked = _row()
+    with pytest.raises(DispatchConflictError, match="scoring or grading evidence from before Start"):
+        _act(event, blocked, _recipient(blocked), "send_current", confirm=True)
+    Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.FROZEN)
     token_before_result = dispatch_overview().roster_token
     standing = next(score for score in standings if score.team.team_number == blocked.team_number)
     EventResult.objects.create(
@@ -680,18 +745,18 @@ def test_partial_official_cohort_never_sends_live_cards_for_omitted_schools(setu
 
     with pytest.raises(DispatchConflictError, match="changed"):
         _bulk(event, token_before_result)
+    Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
     overview = dispatch_overview()
     omitted = overview.rows[1]
-    with pytest.raises(DispatchConflictError, match="no recorded final scorecard"):
-        _act(event, omitted, _recipient(omitted, SECONDARY), "send")
+    for action in ("send", "send_current"):
+        with pytest.raises(DispatchConflictError, match="no recorded final scorecard"):
+            _act(event, omitted, _recipient(omitted, SECONDARY), action, confirm=True)
     assert _bulk(event, overview.roster_token) == 1
     assert ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED).address == PRIMARY
 
 
 @pytest.mark.parametrize("result_kind", ["valid", "wrong_slot", "wrong_school", "malformed"])
-def test_legacy_live_scores_can_only_be_mailed_from_a_valid_official_record(
-    setup_event: Event, result_kind: str
-) -> None:
+def test_saved_official_record_takes_precedence_over_legacy_live_scores(setup_event: Event, result_kind: str) -> None:
     event = setup_event
     event.roster_state = Event.RosterState.LEGACY
     event.save(update_fields=["roster_state"])
@@ -714,6 +779,12 @@ def test_legacy_live_scores_can_only_be_mailed_from_a_valid_official_record(
         attempt = ScorecardAttempt.objects.get()
         assert attempt.address == PRIMARY
         assert "Total Score: 400.00" in attempt.payload.text_body
+        _settle(ScorecardAttempt.Status.ACCEPTED)
+        reviewed = _row()
+        _act(event, reviewed, _recipient(reviewed), "send_current", confirm=True)
+        replacement = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
+        assert "Total Score: 400.00" in replacement.payload.text_body
+        assert replacement.payload.fingerprint == attempt.payload.fingerprint
         return
     error = {
         "wrong_slot": "different team number",
@@ -722,7 +793,12 @@ def test_legacy_live_scores_can_only_be_mailed_from_a_valid_official_record(
     }[result_kind]
     with pytest.raises(DispatchConflictError, match=error):
         _act(event, row, _recipient(row), "send")
+    ScorecardDispatch.objects.create(event=event, legacy=True)
+    row = _row()
+    with pytest.raises(DispatchConflictError, match=error):
+        _act(event, row, _recipient(row), "send_current", confirm=True)
     assert not ScorecardAttempt.objects.exists()
+    assert not ScorecardPayload.objects.exists()
 
 
 def test_saved_card_remains_authoritative_when_live_scores_change(event: Event) -> None:
