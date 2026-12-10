@@ -42,8 +42,7 @@ def _tab_to(page, control):
 
 
 @pytest.fixture
-def delivery_page(live_server, pw_browser, settings):
-    settings.SCORECARD_DELIVERY_ENABLED = True
+def delivery_page(live_server, pw_browser):
     operator = role_user("gold_team")
     season = Season.objects.create(name="Example season", year=2026, is_active=True)
     event = Event.objects.create(

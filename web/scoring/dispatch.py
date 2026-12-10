@@ -38,7 +38,6 @@ from .snapshot import context_from_snapshot, read_frozen_scorecard, serialize_sc
 Status = ScorecardAttempt.Status
 Reconciliation = ScorecardAttempt.Reconciliation
 _REFRESH = "This event or its deliveries changed. Reload the page and try again."
-_DISABLED = "Scorecard delivery is disabled. Ask an administrator to enable it after updating the mail worker."
 # Older forms hashed this legacy refusal verbatim. Changing UI copy must not invalidate reviewed actions.
 _LEGACY_ROSTER_FINGERPRINT_INPUT = (
     "The school roster for earlier scores is unverified. Only saved school scorecards can be sent."
@@ -159,7 +158,6 @@ class DispatchOverview:
     dispatch: ScorecardDispatch | None
     rows: list[DeliveryRow]
     roster_token: str
-    delivery_enabled: bool
     legacy: bool = False
     processing: bool = False
     live: bool = False
@@ -463,7 +461,7 @@ def _delivery_row(  # noqa: PLR0913
         new_delivery_blocker = "New deliveries can be queued only for ranked teams. This team is not ranked."
     working = team_number in busy_teams
     paused = bool(dispatch and dispatch.paused_at)
-    sendable = not new_delivery_blocker and not working and not paused and settings.SCORECARD_DELIVERY_ENABLED
+    sendable = not new_delivery_blocker and not working and not paused
     recipients = _recipient_rows(
         delivery,
         defaults,
@@ -491,7 +489,6 @@ def _delivery_row(  # noqa: PLR0913
             edit_token,
             event.roster_state,
             legacy,
-            settings.SCORECARD_DELIVERY_ENABLED,
             delivery.payload_id if delivery else None,
             dispatch.revision if dispatch else 0,
             working,
@@ -595,11 +592,10 @@ def _overview(
         dispatch,
         rows,
         roster_token,
-        settings.SCORECARD_DELIVERY_ENABLED,
         live=scores is not None,
         legacy=legacy,
         processing=bool(processing_deliveries),
-        can_resume=settings.SCORECARD_DELIVERY_ENABLED and paused and not sending and not resume_conflict,
+        can_resume=paused and not sending and not resume_conflict,
         resume_conflict=resume_conflict,
         historical_rows=historical_rows,
         current_card_notice=scores.current_card_notice if scores is not None else "",
@@ -610,7 +606,7 @@ def dispatch_overview(event_id: int | None = None) -> DispatchOverview:
     """Current event or persisted history; a GET never materializes contacts or creates a dispatch."""
     event = Event.objects.open() if event_id is None else Event.objects.filter(pk=event_id).first()
     if event is None:
-        return DispatchOverview(None, None, [], "", settings.SCORECARD_DELIVERY_ENABLED)
+        return DispatchOverview(None, None, [], "")
     # Read the pause and its attempts under the worker's lock, then release it before computing standings.
     with transaction.atomic():
         dispatch = ScorecardDispatch.objects.select_for_update().filter(event=event).first()
@@ -704,7 +700,6 @@ def _capture(
 
 
 def _task_for(delivery: ScorecardDelivery) -> QueuedTask:
-    _require_delivery_enabled()
     (task,) = QueuedTask.enqueue(SendScorecardTeam(card_id=delivery.pk))
     return task
 
@@ -728,11 +723,6 @@ def _enqueue(
         )
         for recipient in recipients
     )
-
-
-def _require_delivery_enabled() -> None:
-    if not settings.SCORECARD_DELIVERY_ENABLED:
-        raise DispatchConflictError(_DISABLED)
 
 
 def address_conflicts_with_other_schools(address: str, school_id: int) -> bool:
@@ -759,7 +749,6 @@ def queue_unsent(  # noqa: PLR0913
     """Queue new default addresses, requiring explicit opt-in for untracked legacy deliveries."""
     validate_jsonb_storable(custom_message)
     event, dispatch = _locked_dispatch(event_id)
-    _require_delivery_enabled()
     scores = _EventScores.read(event)
     overview = _overview(event, dispatch, _ledger(dispatch), scores, _Contacts.read())
     if not constant_time_compare(roster_token, overview.roster_token):
@@ -858,7 +847,6 @@ def delivery_action(  # noqa: PLR0913
 
     if (latest.pk if latest else None) != attempt_id:
         raise DispatchConflictError(_REFRESH)
-    _require_delivery_enabled()
     if latest and latest.status == Status.UNKNOWN and not latest.reconciliation:
         raise DispatchConflictError("Reconcile the previous unknown submission before sending to this address again.")
     _reject_conflicting_address(recipient.address_key, row.school_id, contacts.owners)
@@ -914,7 +902,6 @@ def resume_dispatch(*, event_id: int, revision: int) -> int:
     """Requeue paused attempts the relay did not accept; never replay an unknown submission."""
     school_list_lock()
     _, dispatch = _locked_dispatch(event_id, settling=True)
-    _require_delivery_enabled()
     attempts = ScorecardAttempt.objects.filter(recipient__delivery__dispatch=dispatch)
     if dispatch.paused_at is None or dispatch.revision != revision:
         raise DispatchConflictError(_REFRESH)

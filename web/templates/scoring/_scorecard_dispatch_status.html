@@ -2,58 +2,62 @@
 <div id="scorecard-delivery-status"
      data-scorecard-overview
      {% if overview.processing %}hx-get="{% url 'scoring:scorecard_delivery_status' overview.event.pk %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
-    <div class="status-bar d-flex flex-wrap items-center justify-between gap-10">
-        {% include "scoring/_scorecard_event_notices.html" %}
-        {% if overview.live and overview.delivery_enabled %}
-            <details id="scorecard-advisory" hx-preserve>
-                <summary>Add an advisory message</summary>
-                <c-form_errors :form="dispatch_form" />
-                {{ dispatch_form.custom_message.as_field_group }}
-            </details>
-        {% endif %}
-        {% if overview.live and overview.delivery_enabled and overview.current_card_notice %}
-            <details id="scorecard-current-card-notice" data-scorecard-passive>
-                <summary id="scorecard-current-card-notice-summary">Creating current scorecards</summary>
-                <p>{{ overview.current_card_notice }}</p>
-            </details>
-        {% endif %}
-        {% if overview.dispatch.paused_at %}
-            <p role="alert">
-                <c-badge variant="warning">Scorecard delivery is paused.</c-badge>
-                Fix the mail configuration before resuming. Cancel paused deliveries with incorrect addresses.
-            </p>
-            {% if overview.can_resume %}
-                <c-form action="{% url 'scoring:resume_scorecard_delivery' %}"
-                        data-confirm="Resume paused deliveries to their listed addresses? This will not retry unknown submissions or canceled deliveries.">
-                    {% csrf_token %}
-                    <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
-                    <input type="hidden" name="revision" value="{{ overview.dispatch.revision }}">
-                    <input type="hidden" name="confirm" value="1">
-                    <c-button type="submit" variant="primary">Resume Delivery</c-button>
-                </c-form>
-            {% elif overview.delivery_enabled %}
-                <c-button type="button" disabled>Resume Delivery</c-button>
-                {% if overview.resume_conflict %}
+    {% if not overview.live or dispatch_form or overview.current_card_notice or overview.dispatch.paused_at or overview.processing or can_queue %}
+        <div class="status-bar d-flex flex-wrap items-center justify-between gap-10">
+            {% if not overview.live %}
+                <p>
+                    <c-badge variant="neutral">Event closed</c-badge>
+                    {% if overview.processing %}Already queued mail may still be sent.{% endif %}
+                </p>
+            {% endif %}
+            {% if dispatch_form %}
+                <details id="scorecard-advisory" hx-preserve>
+                    <summary>Add an advisory message</summary>
+                    <c-form_errors :form="dispatch_form" />
+                    {{ dispatch_form.custom_message.as_field_group }}
+                </details>
+            {% endif %}
+            {% if overview.current_card_notice %}
+                <details id="scorecard-current-card-notice" data-scorecard-passive>
+                    <summary id="scorecard-current-card-notice-summary">Creating current scorecards</summary>
+                    <p>{{ overview.current_card_notice }}</p>
+                </details>
+            {% endif %}
+            {% if overview.dispatch.paused_at %}
+                <p role="alert">
+                    <c-badge variant="warning">Scorecard delivery is paused.</c-badge>
+                    Fix the mail configuration before resuming. Cancel paused deliveries with incorrect addresses.
+                </p>
+                {% if overview.can_resume %}
+                    <c-form action="{% url 'scoring:resume_scorecard_delivery' %}"
+                            data-confirm="Resume paused deliveries to their listed addresses? This will not retry unknown submissions or canceled deliveries.">
+                        {% csrf_token %}
+                        <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
+                        <input type="hidden" name="revision" value="{{ overview.dispatch.revision }}">
+                        <input type="hidden" name="confirm" value="1">
+                        <c-button type="submit" variant="primary">Resume Delivery</c-button>
+                    </c-form>
+                {% elif overview.resume_conflict %}
                     <p>Cancel paused attempts with a school contact conflict before resuming.</p>
                 {% else %}
                     <p>Wait for in-progress submissions to settle before resuming.</p>
                 {% endif %}
+            {% elif overview.processing %}
+                <p><c-badge variant="info">Scorecard delivery in progress</c-badge></p>
             {% endif %}
-        {% elif overview.processing %}
-            <p><c-badge variant="info">Scorecard delivery in progress</c-badge></p>
-        {% endif %}
-        {% if can_queue %}
-            {# The default action is GET-only: only a queue button selects a sending endpoint. #}
-            <c-form id="scorecard-dispatch-form" action="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">
-                {% csrf_token %}
-                <input type="hidden" name="confirm" value="1">
-                <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
-                <input type="hidden" name="roster_token" value="{{ overview.roster_token }}">
-                {% url 'scoring:queue_scorecard_delivery' as queue_url %}
-                {% include "scoring/_scorecard_queue_controls.html" %}
-            </c-form>
-        {% endif %}
-    </div>
+            {% if can_queue %}
+                {# The default action is GET-only: only a queue button selects a sending endpoint. #}
+                <c-form id="scorecard-dispatch-form" action="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="confirm" value="1">
+                    <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
+                    <input type="hidden" name="roster_token" value="{{ overview.roster_token }}">
+                    {% url 'scoring:queue_scorecard_delivery' as queue_url %}
+                    {% include "scoring/_scorecard_queue_controls.html" %}
+                </c-form>
+            {% endif %}
+        </div>
+    {% endif %}
     <c-fieldset heading="Distribution Status">
         {% if overview.rows or overview.historical_rows %}
             <c-table id="email_preview" aria_label="Scorecard delivery by team" fixed_layout="true" widths="28% 72%">

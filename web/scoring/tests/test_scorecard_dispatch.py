@@ -853,16 +853,22 @@ def test_closed_event_can_cancel_one_paused_address_and_resume_the_other(
     assert ScorecardAttempt.objects.count() == 2
 
 
-def test_rollout_gate_prevents_new_work_and_resuming_paused_authorizations(event: Event, settings) -> None:
+def test_paused_dispatch_refuses_new_work_for_other_schools(setup_event: Event) -> None:
+    other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
+    set_team_school(other, "Other Example School", contact_email=SECONDARY)
+    ServiceScore.objects.create(team=other, service_points=Decimal(300))
+    event = _freeze(setup_event)
     row = _row()
     _act(event, row, _recipient(row), "send")
-    dispatch = _pause(event)
-    settings.SCORECARD_DELIVERY_ENABLED = False
+    ready = next(row for row in dispatch_overview(event.pk).rows if row.team_number == other.team_number)
+    assert _recipient(ready, SECONDARY).can_send
+    _pause(event)
+
     overview = dispatch_overview(event.pk)
-    assert not overview.can_resume and not overview.processing
-    with pytest.raises(DispatchConflictError, match="delivery is disabled"):
-        resume_dispatch(event_id=event.pk, revision=dispatch.revision)
-    with pytest.raises(DispatchConflictError, match="delivery is disabled"):
+    other_row = next(row for row in overview.rows if row.team_number == other.team_number)
+    with pytest.raises(DispatchConflictError, match="not ready to send"):
+        _act(event, other_row, _recipient(other_row, SECONDARY), "send")
+    with pytest.raises(DispatchConflictError, match="mail is paused"):
         _bulk(event, overview.roster_token)
     attempt = ScorecardAttempt.objects.get()
     assert attempt.status == ScorecardAttempt.Status.PAUSED

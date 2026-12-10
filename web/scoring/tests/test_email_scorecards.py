@@ -13,7 +13,8 @@ from registration.models import Event, Season
 from registration.services import EventKeptError, cancel_event, delete_event, set_team_school
 from registration.tests.shown import legacy_bulk_receipt
 
-from core.models import AuditLog
+from core.models import AuditLog, QueuedTask
+from core.queued_tasks import SendScorecardTeam
 from core.tests.roles import role_user
 from scoring.models import ScorecardAttempt, ScorecardDispatch, ScoringExclusion, ScoringTemplate, ServiceScore
 from scoring.scorecard_pdf import render_pdf
@@ -221,7 +222,7 @@ def test_unproven_live_scores_cannot_be_sent_but_addresses_remain_editable(clien
     assert not ScorecardAttempt.objects.exists()
 
 
-def test_disabled_legacy_event_shows_confirmed_outcomes_without_a_new_scorecard_notice(client, roster, settings):
+def test_legacy_event_shows_delivery_outcomes_alongside_the_current_scorecard_notice(client, roster):
     event, (first, second, _) = roster
     _bulk_post(client, event)
     ScorecardAttempt.objects.filter(address=first.contact_email).update(
@@ -237,13 +238,9 @@ def test_disabled_legacy_event_shows_confirmed_outcomes_without_a_new_scorecard_
         status=ScorecardAttempt.Status.FAILED, finished_at=timezone.now()
     )
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
-    settings.SCORECARD_DELIVERY_ENABLED = False
 
     page = client.get(_event_url(event)).content
-    assert b"New sends and resumes off" in page
-    assert b"Creating current scorecards" not in page
-    assert LEGACY_CURRENT_CARD_REASON.encode() not in page
-    assert b"The school roster for earlier scores is unverified." not in page
+    assert LEGACY_CURRENT_CARD_REASON.encode() in page
     assert b"Confirmed accepted" in _team_row(page, first)
     assert b"Not accepted by mail relay" in _team_row(page, first)
     assert b"Accepted by mail relay" in _team_row(page, second)
@@ -291,42 +288,36 @@ def test_unranked_team_cannot_send_after_preview(client, roster):
     assert not ScorecardAttempt.objects.filter(recipient__delivery__school_id=info.school_id).exists()
 
 
-def test_rollout_switch_blocks_reviewed_posts_and_displays_settled_pause(client, roster, settings):
-    event, (info, _, _) = roster
-    url = _event_url(event)
-    preview = client.get(url).content
-    send = _action_fields(_team_row(preview, info), "send", label=b"Send to coach@example.edu")
-    bulk = _bulk_fields(preview)
-    settings.SCORECARD_DELIVERY_ENABLED = False
-    disabled_notice = b"New sends and resumes off"
-    queued_notice = b"Already queued mail may still be sent."
-    page = client.get(url).content
-    assert disabled_notice in page
-    assert queued_notice not in page
-    assert b"Send to coach@example.edu" not in _team_row(page, info)
-    _address_post(client, event, info, send)
-    _bulk_post(client, event, reviewed=bulk)
+def test_repeated_delivery_page_and_status_gets_do_not_queue_or_resume_mail(client, roster):
+    event, _ = roster
+    landing_url = reverse("scoring:email_scorecards")
+    event_url = _event_url(event)
+    status_url = reverse("scoring:scorecard_delivery_status", args=[event.pk])
+    reviewed = _bulk_fields(client.get(event_url).content)
+    tasks = QueuedTask.objects.filter(task_type=SendScorecardTeam.task_type)
 
-    settings.SCORECARD_DELIVERY_ENABLED = True
-    _bulk_post(client, event)
-    settings.SCORECARD_DELIVERY_ENABLED = False
-    assert queued_notice in client.get(url).content
+    for _ in range(2):
+        assert client.get(landing_url).status_code == 200
+        assert client.get(event_url, reviewed).status_code == 200
+        assert client.get(status_url).status_code == 200
+    assert not ScorecardAttempt.objects.exists()
+    assert not tasks.exists()
+
+    _bulk_post(client, event, reviewed=reviewed)
+    task_count = tasks.count()
+    assert task_count > 0
     ScorecardDispatch.objects.filter(event=event).update(paused_at=timezone.now(), revision=1)
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
-    status = client.get(reverse("scoring:scorecard_delivery_status", args=[event.pk]))
-    assert disabled_notice in status.content
-    assert queued_notice not in status.content
-    assert b"Resume Delivery" not in status.content
-    assert b"hx-trigger" not in status.content
-    assert b"Cancel Paused Delivery to coach@example.edu" in _team_row(status.content, info)
-    client.post(reverse("scoring:resume_scorecard_delivery"), {"event_id": event.pk, "revision": 1, "confirm": "1"})
-    assert ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.PAUSED).count() == 3
+    original = dict(ScorecardAttempt.objects.values_list("pk", "task_id"))
 
-    event.close()
-    landing = client.get(reverse("scoring:email_scorecards"))
-    assert disabled_notice in landing.content
-    assert queued_notice not in landing.content
-    assert b"Event closed" not in landing.content
+    for _ in range(2):
+        assert client.get(landing_url).status_code == 200
+        assert client.get(event_url).status_code == 200
+        assert b"Resume Delivery" in client.get(status_url).content
+    paused = ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.PAUSED)
+    assert dict(paused.values_list("pk", "task_id")) == original
+    assert ScorecardAttempt.objects.count() == len(original)
+    assert tasks.count() == task_count
 
 
 def test_paused_dispatch_polls_overview_and_marks_only_sending_team_in_progress(client, roster):
@@ -505,6 +496,8 @@ def test_archived_team_link_never_exposes_the_next_events_school(client, roster)
     assert b"Accepted by mail relay" in row
     assert b"replacement@example.edu" not in history
     assert b"Add Address" not in row
+    assert b"Event closed" in history
+    assert b"Send Current Scorecard to coach@example.edu" not in row
     assert client.get(_team_url(event, replacement)).status_code == 404
     assert client.get(_team_url(next_event, info)).status_code == 404
     current = client.get(reverse("scoring:email_scorecard", args=[info.team.team_number]))
@@ -523,6 +516,8 @@ def test_status_and_mutations_require_gold(client, roster):
     team_queue = reverse("scoring:queue_team_scorecard_delivery", args=[info.team.team_number, info.school_id])
     assert client.post(team_queue).status_code == 403
     assert _address_post(client, event, info, {"action": "add", "address": "invalid@example.edu"}).status_code == 403
+    resume_url = reverse("scoring:resume_scorecard_delivery")
+    assert client.post(resume_url, {"event_id": event.pk, "revision": 1, "confirm": "1"}).status_code == 403
 
 
 def test_live_team_entries_go_straight_to_the_exact_overview_row(client, roster):
