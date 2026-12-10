@@ -282,8 +282,9 @@ queue Zulip fills with the messages in the streams the bot is subscribed to, so 
    replicas take turns (`web/core/management/commands/prepare_database.py` `Command.handle`).
    Before mixing sender versions, block POSTs to all scorecard mail routes at ingress, including the old bulk and
    team forms and the current event queue, school queue, address action and resume routes (`web/scoring/urls.py`).
-   Drain detached sends before the delivery migration takes its baseline. A route hold does not stop queued or
-   in-flight work; drain or reconcile it before rolling back the worker. Reopen only after migration and replacement.
+   Drain requests already accepted by the old web replicas, then wait for detached sends before migrating or
+   retiring those replicas. A route hold does not stop queued or in-flight work; drain or reconcile it before
+   rolling back the worker. Reopen only after migration and replacement.
 4. A separate private GitOps repository pins that tag; production changes only when a person merges the tag bump there.
    Production secrets live there (a chat backend's credentials, `DISCORD_BOT_TOKEN` or the `ZULIP_*` settings, among
    them), never in this repository. Its configmap also sets the group names, team accounts,

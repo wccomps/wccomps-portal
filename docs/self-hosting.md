@@ -453,9 +453,9 @@ setting no longer blocks submissions.
 Before a worker rollback or a change to or from the detached bulk sender:
 
 1. Block POSTs to all scorecard mail routes at ingress, including the old bulk and team forms and the current
-   event queue, school queue, address action and resume routes. Let detached sends finish; closing a browser tab
-   does not cancel a send. Drain or resolve outstanding jobs before stopping the worker. Check uncertain outcomes
-   against the relay instead of retrying the batch.
+   event queue, school queue, address action and resume routes. Drain requests the old web replicas already accepted,
+   then let any detached sends finish; closing a browser tab does not cancel a send. Drain or resolve outstanding
+   jobs before stopping the worker. Check uncertain outcomes against the relay instead of retrying the batch.
 2. Apply migrations and replace the worker without overlap (one replica, `Recreate`). Starting a second worker
    while the first is submitting mail can mark its in-flight attempts unknown.
 3. Verify only the intended web replicas and worker are ready before reopening the routes. Gold should open a
