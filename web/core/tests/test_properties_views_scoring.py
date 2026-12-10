@@ -218,11 +218,6 @@ CASES = [
     ViewCase("scoring:email_scorecards", GOLD, methods=("GET",)),
     ViewCase("scoring:event_scorecard_delivery", GOLD, methods=("GET",)),
     ViewCase("scoring:scorecard_delivery_status", GOLD, methods=("GET",)),
-    ViewCase(
-        "scoring:scorecard_team_delivery_status",
-        GOLD,
-        methods=("GET",),
-    ),
     ViewCase("scoring:email_scorecard", GOLD, methods=("GET",)),
     ViewCase(
         "scoring:event_team_scorecard_delivery",

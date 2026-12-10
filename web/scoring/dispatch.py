@@ -741,7 +741,7 @@ def queue_unsent(  # noqa: PLR0913
     roster_token: str,
     actor: str,
     custom_message: str = "",
-    team_number: int | None = None,
+    team_school: tuple[int, int] | None = None,
     confirm_legacy: bool = False,
 ) -> int:
     """Queue new default addresses, requiring explicit opt-in for untracked legacy deliveries."""
@@ -752,13 +752,18 @@ def queue_unsent(  # noqa: PLR0913
     overview = _overview(event, dispatch, _ledger(dispatch), scores, _Contacts.read())
     if not constant_time_compare(roster_token, overview.roster_token):
         raise DispatchConflictError(_REFRESH)
+    rows = overview.rows
+    if team_school is not None:
+        rows = [row for row in rows if (row.team_number, row.school_id) == team_school]
+        if not rows:
+            raise DispatchConflictError(_REFRESH)
     if dispatch.paused_at:
         raise DispatchConflictError("Scorecard mail is paused. Fix the mail configuration and resume before sending.")
     if overview.legacy and not confirm_legacy:
         return 0
     queued = 0
-    for row in overview.rows:
-        if (team_number is not None and row.team_number != team_number) or not row.bulk_address_keys:
+    for row in rows:
+        if not row.bulk_address_keys:
             continue
         delivery = _current_delivery(dispatch, row)
         recipients = [r for r in row.recipients if r.enabled and r.address_key in row.bulk_address_keys]

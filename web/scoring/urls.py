@@ -65,11 +65,6 @@ urlpatterns = [
     path("email-scorecards/send/", views.queue_scorecard_delivery, name="queue_scorecard_delivery"),
     path("email-scorecards/resume/", views.resume_scorecard_delivery, name="resume_scorecard_delivery"),
     path("email-scorecards/<int:event_id>/status/", views.scorecard_delivery_status, name="scorecard_delivery_status"),
-    path(
-        "email-scorecards/<int:event_id>/team/<int:team_number>/school/<int:school_id>/status/",
-        views.scorecard_team_delivery_status,
-        name="scorecard_team_delivery_status",
-    ),
     path("team/<int:team_number>/scorecard/email/", views.email_scorecard, name="email_scorecard"),
     path(
         "email-scorecards/<int:event_id>/team/<int:team_number>/school/<int:school_id>/",
@@ -77,7 +72,7 @@ urlpatterns = [
         name="event_team_scorecard_delivery",
     ),
     path(
-        "team/<int:team_number>/scorecard/email/send/",
+        "team/<int:team_number>/school/<int:school_id>/scorecard/email/send/",
         views.queue_scorecard_delivery,
         name="queue_team_scorecard_delivery",
     ),

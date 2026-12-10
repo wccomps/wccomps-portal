@@ -381,6 +381,7 @@ URL_EXCEPTIONS = {
     "scoring:leaderboard": "Old /scoring/ address of the leaderboard (now /leaderboard/), kept for bookmarks",
     "scoring:scorecard": "Old /scoring/ address of a scorecard (now under /leaderboard/), kept for bookmarks",
     "scoring:scorecard_pdf": "Old /scoring/ address of a scorecard PDF (now under /leaderboard/), kept for bookmarks",
+    "scoring:event_team_scorecard_delivery": "Old team delivery bookmarks open the school's row on the event page",
     "scoring:orange_team_redirect": "Old orange team address, redirects to the orange team dashboard for bookmarks",
     "scoring:submit_orange_check": "Old orange check address, redirects to the orange team dashboard for bookmarks",
     "admin_task_status": "The Sync Roles page polls /ops/admin/task/<id>/status/ by path from its script",

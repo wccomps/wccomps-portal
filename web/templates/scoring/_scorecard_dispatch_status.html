@@ -3,6 +3,13 @@
      data-scorecard-overview
      {% if overview.processing %}hx-get="{% url 'scoring:scorecard_delivery_status' overview.event.pk %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
     {% include "scoring/_scorecard_event_notices.html" %}
+    {% if overview.live and overview.delivery_enabled %}
+        <details id="scorecard-advisory" hx-preserve>
+            <summary>Add an advisory message</summary>
+            <c-form_errors :form="dispatch_form" />
+            {{ dispatch_form.custom_message.as_field_group }}
+        </details>
+    {% endif %}
     {% if overview.dispatch.paused_at %}
         <p role="alert">
             <c-badge variant="warning">Scorecard delivery is paused.</c-badge>
@@ -51,5 +58,15 @@
     {% else %}
         <p>No per-address delivery history has been recorded for this event.</p>
     {% endif %}
-    {% include "scoring/_scorecard_queue_controls.html" %}
+    {% if can_queue %}
+        {# Only an explicit submit button may select a queue endpoint. The default URL is GET-only. #}
+        <c-form id="scorecard-dispatch-form" action="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">
+            {% csrf_token %}
+            <input type="hidden" name="confirm" value="1">
+            <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
+            <input type="hidden" name="roster_token" value="{{ overview.roster_token }}">
+            {% url 'scoring:queue_scorecard_delivery' as queue_url %}
+            {% include "scoring/_scorecard_queue_controls.html" %}
+        </c-form>
+    {% endif %}
 </div>
