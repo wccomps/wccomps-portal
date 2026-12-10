@@ -1,4 +1,4 @@
-{% extends "admin/ops_base.html" %}
+{% extends "admin/base_site.html" %}
 {% load cotton page_titles static %}
 {% block title %}
     {% page_title 'scoring:email_scorecards' %}
@@ -6,7 +6,7 @@
 {% block messages %}
     <div id="scorecard-notices">{{ block.super }}</div>
 {% endblock messages %}
-{% block admin_content %}
+{% block content %}
     <c-page_header title="{% page_title 'scoring:email_scorecards' %}"
                    parent_url="{% url 'leaderboard_page' %}"
                    parent_label="Leaderboard">
@@ -35,4 +35,4 @@
         </c-fieldset>
     {% endif %}
     <script src="{% static 'js/scorecard-delivery.js' %}" defer></script>
-{% endblock admin_content %}
+{% endblock content %}
