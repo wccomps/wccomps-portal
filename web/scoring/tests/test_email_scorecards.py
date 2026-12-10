@@ -7,6 +7,7 @@ from html import unescape
 
 import pytest
 from django.contrib.messages import get_messages
+from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 from registration.models import Event, Season
@@ -21,10 +22,6 @@ from scoring.scorecard_pdf import render_pdf
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db(transaction=True)
-
-LEGACY_CURRENT_CARD_REASON = (
-    "You can view earlier deliveries, but you can’t email a new scorecard from this event’s live standings."
-)
 
 
 @pytest.fixture
@@ -185,32 +182,17 @@ def test_legacy_receipt_is_not_address_evidence_or_permission_to_bulk_resend(cli
     assert attempt.status == ScorecardAttempt.Status.QUEUED
 
 
-@pytest.mark.parametrize(
-    ("state", "reason"),
-    [
-        (
-            Event.RosterState.SETUP,
-            "Live scorecard mail requires a roster frozen at Start and no earlier scoring evidence for this team.",
-        ),
-        (Event.RosterState.LEGACY, LEGACY_CURRENT_CARD_REASON),
-    ],
-)
-def test_unproven_live_scores_cannot_be_sent_but_addresses_remain_editable(client, roster, state, reason):
-    event, infos = roster
-    info = infos[0]
+def test_setup_live_scores_cannot_be_sent_but_addresses_remain_editable(client, roster):
+    event, (info, _, _) = roster
     url = _event_url(event)
     before = client.get(url).content
     send = _action_fields(_team_row(before, info), "send", label=b"Send to coach@example.edu")
     bulk = _bulk_fields(before)
-    Event.objects.filter(pk=event.pk).update(roster_state=state)
+    Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.SETUP)
     page = client.get(url).content
     row = _team_row(page, info)
-    if state == Event.RosterState.LEGACY:
-        assert page.count(reason.encode()) == 1
-        assert b"Creating current scorecards" in page
-        assert all(reason.encode() not in _team_row(page, school) for school in infos)
-    else:
-        assert reason.encode() in row
+    assert b"Live scorecard mail is not available before Start." in row
+    assert b"Send Current Scorecard" not in row
     assert b"Send to coach@example.edu" not in row
     assert b"Add Address" in row
     response = _address_post(client, event, info, send)
@@ -222,7 +204,7 @@ def test_unproven_live_scores_cannot_be_sent_but_addresses_remain_editable(clien
     assert not ScorecardAttempt.objects.exists()
 
 
-def test_legacy_event_shows_delivery_outcomes_alongside_the_current_scorecard_notice(client, roster):
+def test_legacy_event_shows_existing_delivery_outcomes_alongside_the_current_action(client, roster):
     event, (first, second, _) = roster
     _bulk_post(client, event)
     ScorecardAttempt.objects.filter(address=first.contact_email).update(
@@ -240,7 +222,8 @@ def test_legacy_event_shows_delivery_outcomes_alongside_the_current_scorecard_no
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
 
     page = client.get(_event_url(event)).content
-    assert LEGACY_CURRENT_CARD_REASON.encode() in page
+    assert b"Scorecard source" in page
+    assert b"Send Current Scorecard to coach@example.org" in _team_row(page, second)
     assert b"Confirmed accepted" in _team_row(page, first)
     assert b"Not accepted by mail relay" in _team_row(page, first)
     assert b"Accepted by mail relay" in _team_row(page, second)
@@ -274,17 +257,23 @@ def test_unknown_attempt_needs_exact_audited_reconciliation(client, roster):
     assert b"Confirmed not accepted" in _team_row(client.get(url).content, info)
 
 
-def test_unranked_team_cannot_send_after_preview(client, roster):
+@pytest.mark.parametrize("action", ["send", "send_current"])
+def test_unranked_team_cannot_send_after_preview(client, roster, action):
     event, (info, _, _) = roster
+    if action == "send_current":
+        Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
     url = _event_url(event)
     before = _team_row(client.get(url).content, info)
-    reviewed = _action_fields(before, "send", label=b"Send to coach@example.edu")
+    label = b"Send Current Scorecard" if action == "send_current" else b"Send"
+    label += b" to coach@example.edu"
+    reviewed = _action_fields(before, action, label=label)
     ScoringExclusion.objects.create(team=info.team)
     row = _team_row(client.get(url).content, info)
     assert b"This team is not ranked." in row
-    assert b"Send to coach@example.edu" not in row
+    assert label not in row
     _address_post(client, event, info, reviewed)
-    _bulk_post(client, event)
+    if action == "send":
+        _bulk_post(client, event)
     assert not ScorecardAttempt.objects.filter(recipient__delivery__school_id=info.school_id).exists()
 
 
@@ -518,6 +507,28 @@ def test_status_and_mutations_require_gold(client, roster):
     assert _address_post(client, event, info, {"action": "add", "address": "invalid@example.edu"}).status_code == 403
     resume_url = reverse("scoring:resume_scorecard_delivery")
     assert client.post(resume_url, {"event_id": event.pk, "revision": 1, "confirm": "1"}).status_code == 403
+
+
+def test_legacy_current_delivery_requires_gold_and_csrf(client, roster):
+    event, (info, _, _) = roster
+    Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
+    row = _team_row(client.get(_event_url(event)).content, info)
+    reviewed = _action_fields(row, "send_current", label=b"Send Current Scorecard to coach@example.edu")
+
+    client.force_login(role_user("red_team"))
+    assert _address_post(client, event, info, reviewed).status_code == 403
+
+    csrf_client = Client(enforce_csrf_checks=True)
+    csrf_client.force_login(role_user("gold_team", username="csrf-gold"))
+    response = csrf_client.get(_event_url(event))
+    authorized = _action_fields(
+        _team_row(response.content, info), "send_current", label=b"Send Current Scorecard to coach@example.edu"
+    )
+    csrf_token = authorized.pop("csrfmiddlewaretoken")
+    assert _address_post(csrf_client, event, info, authorized).status_code == 403
+    assert not ScorecardAttempt.objects.exists()
+    assert _address_post(csrf_client, event, info, {**authorized, "csrfmiddlewaretoken": csrf_token}).status_code == 302
+    assert ScorecardAttempt.objects.get().address == info.contact_email
 
 
 def test_live_team_entries_go_straight_to_the_exact_overview_row(client, roster):

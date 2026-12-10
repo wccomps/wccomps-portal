@@ -450,6 +450,10 @@ Gold can queue eligible scorecards and resume paused deliveries from Scorecard D
 new mail or resume paused deliveries; already queued mail can still go out. The old `SCORECARD_DELIVERY_ENABLED=false`
 setting no longer blocks submissions.
 
+For an open event that predates roster freezing and has no saved results, choose **Send Current Scorecard**
+beside the intended address. Check the team, school and destination before confirming. This sends a newly
+generated card from current standings, not a copy of the earlier email. A bulk send cannot generate it.
+
 Before a worker rollback or a change to or from the detached bulk sender:
 
 1. Block POSTs to all scorecard mail routes at ingress, including the old bulk and team forms and the current

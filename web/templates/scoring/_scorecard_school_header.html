@@ -24,7 +24,7 @@
                         <p>Sending the current scorecard may duplicate earlier mail.</p>
                     {% endif %}
                 </details>
-            {% elif not overview.current_card_notice or not row.available %}
+            {% else %}
                 <details id="{{ row_id }}-blocker" data-scorecard-passive>
                     <summary id="{{ row_id }}-blocker-summary">New delivery unavailable</summary>
                     <p>{{ row.new_delivery_blocker }}</p>

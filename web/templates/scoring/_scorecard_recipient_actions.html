@@ -71,7 +71,7 @@
     <c-form action="{{ address_action_url }}"
             class="m-0"
             data-scorecard-advisory="true"
-            data-confirm="Capture the current scorecard with the event advisory and send it to {{ recipient.address }}? This may send a new version or duplicate an earlier email.">
+            data-confirm="Verify that {{ row.school_name }} is assigned to Team {{ row.team_number|stringformat:'02d' }} and {{ recipient.address }} is the correct destination. Capture and send the current scorecard with the event advisory? This may send a new version or duplicate an earlier email.">
         {% csrf_token %}
         {% include "scoring/_scorecard_action_fields.html" with token=row.token reviewed_attempt=recipient.latest %}
         <c-button type="submit" name="action" value="send_current" aria-label="Send Current Scorecard to {{ recipient.address }}">
