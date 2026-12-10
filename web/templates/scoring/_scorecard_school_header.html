@@ -29,7 +29,7 @@
             {% if row.can_edit %}
                 {% include "scoring/_scorecard_address_editor.html" with recipient=None field_id=edit_prefix|add:"new-address" address_label="New delivery address" %}
             {% endif %}
-            {% if row.bulk_address_keys %}
+            {% if row.bulk_recipients %}
                 {% url 'scoring:queue_team_scorecard_delivery' row.team_number row.school_id as queue_url %}
                 {% include "scoring/_scorecard_queue_controls.html" %}
             {% endif %}

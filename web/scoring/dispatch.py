@@ -128,7 +128,7 @@ class DeliveryRow:
     available: bool
     working: bool
     processing: bool
-    bulk_address_keys: frozenset[str]
+    bulk_recipients: tuple[RecipientRow, ...]
     source: _CardSource
 
     @property
@@ -375,7 +375,7 @@ def _recipient_rows(  # noqa: PLR0913
         legacy_untracked = legacy and not legacy_delivered and latest is None
         conflict = _address_conflicts(key, school_id, owners)
         ready = enabled and sendable and not conflict and wire_key not in unresolved_addresses
-        first_send = ready and latest is None and not legacy_delivered
+        ready_without_record = ready and latest is None and not legacy_delivered
         can_cancel = bool(paused and own_latest and own_latest.status == Status.PAUSED)
         rows.append(
             RecipientRow(
@@ -387,8 +387,8 @@ def _recipient_rows(  # noqa: PLR0913
                 latest,
                 legacy_untracked,
                 legacy_delivered,
-                can_queue=first_send and bulk_eligible,
-                can_send=first_send and not legacy_untracked,
+                can_queue=ready_without_record and bulk_eligible,
+                can_send=ready_without_record and not legacy_untracked,
                 can_resend=ready and (latest is not None or (legacy_untracked and has_capture)),
                 can_reconcile=bool(
                     own_latest and own_latest.status == Status.UNKNOWN and not own_latest.reconciliation
@@ -460,7 +460,7 @@ def _delivery_row(  # noqa: PLR0913
     )
     identity = [event.pk, event.is_active, subject, team_id, team_number, school_id, school_name, available]
     edit_token = _token([identity, [(r.id, r.address, r.enabled) for r in recipients]])
-    bulk_address_keys = frozenset(r.address_key for r in recipients if r.can_queue)
+    bulk_recipients = tuple(r for r in recipients if r.can_queue)
     token = _token(
         [
             edit_token,
@@ -472,7 +472,7 @@ def _delivery_row(  # noqa: PLR0913
             ranked,
             source.pk if isinstance(source, _SavedCard) else None,
             source_error,
-            sorted(bulk_address_keys),
+            sorted(r.address_key for r in bulk_recipients),
             [
                 (
                     r.address_conflict,
@@ -496,7 +496,7 @@ def _delivery_row(  # noqa: PLR0913
         available,
         working,
         (team_number, school_id) in processing_deliveries,
-        bulk_address_keys,
+        bulk_recipients,
         source,
     )
 
@@ -693,7 +693,7 @@ def _task_for(delivery: ScorecardDelivery) -> QueuedTask:
 def _enqueue(
     delivery: ScorecardDelivery,
     payload: ScorecardPayload,
-    recipients: list[RecipientRow],
+    recipients: Iterable[RecipientRow],
     actor: str,
 ) -> None:
     task = _task_for(delivery)
@@ -750,12 +750,11 @@ def queue_unsent(  # noqa: PLR0913
         return 0
     queued = 0
     for row in rows:
-        if not row.bulk_address_keys:
+        if not row.bulk_recipients:
             continue
         delivery = _current_delivery(dispatch, row)
-        recipients = [r for r in row.recipients if r.can_queue]
         payload = _shared_payload(event, delivery, scores, row, custom_message)
-        _enqueue(delivery, payload, recipients, actor)
+        _enqueue(delivery, payload, row.bulk_recipients, actor)
         queued += 1
     return queued
 
@@ -855,7 +854,7 @@ def delivery_action(  # noqa: PLR0913
         payload = _capture(event, delivery, cast(_EventScores, scores), row, custom_message)
     else:
         payload = _shared_payload(event, delivery, cast(_EventScores, scores), row, custom_message)
-    _enqueue(delivery, payload, [recipient], actor)
+    _enqueue(delivery, payload, (recipient,), actor)
 
 
 def _replace_recipient(

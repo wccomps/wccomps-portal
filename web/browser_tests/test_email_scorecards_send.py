@@ -535,9 +535,14 @@ def test_historical_bulk_confirmation_queues_only_the_selected_scope_and_skips_r
     assert [attempt.address for attempt in attempts] == sorted([info.contact_email, info.secondary_email])
     assert all("School queue advisory." in attempt.payload.text_body for attempt in attempts)
 
-    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
     page.unroute("**/utils.js*")
     page.reload()
+    consent.check()
+    polled_status = page.locator("#scorecard-delivery-status[hx-trigger]").element_handle()
+    polled_status.wait_for_element_state("hidden")
+    expect(consent).to_be_checked()
+
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
     contact = _recipient(_team_row(page, info), info.contact_email)
     expect(contact.get_by_text("Accepted by mail relay", exact=True)).to_be_visible()
     expect(team_queue).to_have_count(0)

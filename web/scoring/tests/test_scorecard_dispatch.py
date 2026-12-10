@@ -269,7 +269,7 @@ def test_correcting_untouched_default_after_edit_or_capture_changes_new_delivery
         CORRECTED,
         override if original is None else PRIMARY,
     }
-    assert row.bulk_address_keys == {CORRECTED}
+    assert {r.address_key for r in row.bulk_recipients} == {CORRECTED}
     if original is not None:
         coverage = dispatch_coverage(event)
         assert coverage is not None and not coverage.complete
@@ -400,7 +400,7 @@ def test_bulk_skips_transferred_address_without_blocking_other_recipients(setup_
     row = preview.rows[0]
     blocked = _recipient(row, UNICODE_ADDRESS)
     assert blocked.address_conflict and not blocked.can_send
-    assert row.bulk_address_keys == {CORRECTED, SECONDARY}
+    assert {r.address_key for r in row.bulk_recipients} == {CORRECTED, SECONDARY}
     with pytest.raises(DispatchConflictError, match="conflicts with another school's contact"):
         _act(event, row, blocked, "send")
     assert _bulk(event, preview.roster_token) == 2
@@ -695,7 +695,7 @@ def test_archived_status_preserves_earlier_delivery_across_address_changes(
     _act(event, row, removed, "add", address=ASCII_ADDRESS)
     row = _row()
     restored = _recipient(row, ASCII_ADDRESS)
-    assert restored.id != earlier.pk and wire not in row.bulk_address_keys
+    assert restored.id != earlier.pk and all(r.address_key != wire for r in row.bulk_recipients)
     assert _address_status(restored) == "Delivered (earlier mail)"
 
     with pytest.raises(DispatchConflictError, match="Confirm sending the current scorecard"):
@@ -751,7 +751,7 @@ def test_partial_official_cohort_never_sends_live_cards_for_omitted_schools(
     for action in ("send", "send_current"):
         with pytest.raises(DispatchConflictError, match="scoring or grading evidence from before Start"):
             _act(event, blocked, _recipient(blocked), action, confirm=True)
-    assert not blocked.bulk_address_keys
+    assert not blocked.bulk_recipients
     assert _bulk(event, overview.roster_token) == 1
     assert _settle(ScorecardAttempt.Status.ACCEPTED).address == SECONDARY
     token_before_result = dispatch_overview().roster_token
