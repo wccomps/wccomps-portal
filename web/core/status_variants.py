@@ -40,6 +40,24 @@ BADGE_STATUSES: dict[str, tuple[str, str, dict[str, str]]] = {
         "email_status",
         {"pending": "neutral", "sent": "success", "failed": "danger"},
     ),
+    "scorecard_attempt": (
+        "scoring.ScorecardAttempt",
+        "status",
+        {
+            "queued": "neutral",
+            "sending": "info",
+            "accepted": "success",
+            "failed": "danger",
+            "unknown": "warning",
+            "paused": "warning",
+            "canceled": "neutral",
+        },
+    ),
+    "scorecard_reconciliation": (
+        "scoring.ScorecardAttempt",
+        "reconciliation",
+        {"accepted": "success", "failed": "danger"},
+    ),
     "orange_assignment": (
         "orange_team.OrangeAssignment",
         "status",

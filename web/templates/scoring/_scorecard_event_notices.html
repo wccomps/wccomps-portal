@@ -1,11 +1,12 @@
+{% load cotton %}
 {% if overview.event and not overview.live or not overview.delivery_enabled %}
     <p>
         {% if overview.event and not overview.live %}
-            No new deliveries can be queued for this closed event.
-            {% if not overview.delivery_enabled %}Resuming paused mail is also disabled.{% endif %}
-        {% else %}
-            Queuing new scorecards and resuming paused mail are disabled.
+            <c-badge variant="neutral">Event closed</c-badge>
         {% endif %}
-        Already queued mail may still be sent.
+        {% if not overview.delivery_enabled %}
+            <c-badge variant="neutral">New sends and resumes off</c-badge>
+        {% endif %}
+        {% if overview.processing %}Already queued mail may still be sent.{% endif %}
     </p>
 {% endif %}

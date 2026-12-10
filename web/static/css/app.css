@@ -575,6 +575,14 @@ p.help {
     width: 100%;
 }
 
+#scorecard-event a {
+    color: inherit;
+    text-decoration: underline;
+}
+#scorecard-delivery-status .badge {
+    text-transform: none;
+    letter-spacing: normal;
+}
 #scorecard-delivery-status :is(td, button) {
     overflow-wrap: anywhere;
 }

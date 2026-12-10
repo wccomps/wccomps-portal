@@ -441,13 +441,14 @@ class ScorecardDispatchForm(forms.Form):
         label="Advisory message",
         required=False,
         widget=forms.Textarea(attrs={"rows": 4}),
-        help_text="Optional message for scorecards that have not yet been captured.",
+        help_text="Included when capturing a new scorecard, not when sending a saved copy.",
     )
 
 
 class ScorecardDeliveryActionForm(forms.Form):
     event_id = forms.IntegerField(min_value=1)
     school_id = forms.IntegerField(min_value=1)
+    return_to = forms.ChoiceField(required=False, choices=[("overview", "Event overview")])
     confirm = forms.BooleanField()
     custom_message = forms.CharField(required=False)
     token = forms.CharField(widget=forms.HiddenInput)

@@ -1,6 +1,15 @@
 {% load cotton %}
-{% if recipient.can_reconcile %}
-    <p class="m-0">Check the mail relay's records. Leave the outcome unresolved if it is still unknown. Recording an outcome does not send mail.</p>
+{% if recipient.can_reconcile and action_group != 'sending' %}
+    <p class="m-0">
+        Check the relay record for {{ recipient.latest.address }} ·
+        {% if recipient.latest.started_at %}
+            SMTP started {{ recipient.latest.started_at|date:"Y-m-d H:i:s T" }}.
+        {% else %}
+            Requested {{ recipient.latest.requested_at|date:"Y-m-d H:i:s T" }}.
+        {% endif %}
+        {% if recipient.latest.detail and inline_overview %}{{ recipient.latest.detail }}{% endif %}
+        Record only a confirmed outcome. Neither action sends mail.
+    </p>
     <c-form action="{{ address_action_url }}">
         {% csrf_token %}
         {% include "scoring/_scorecard_action_fields.html" with token=row.token reviewed_attempt=recipient.latest %}
@@ -18,7 +27,7 @@
         </c-button>
     </c-form>
 {% endif %}
-{% if recipient.can_cancel %}
+{% if recipient.can_cancel and action_group != 'sending' %}
     <c-form action="{{ address_action_url }}"
             data-confirm="Cancel the paused scorecard to {{ recipient.latest.address }}? Resuming delivery will not send this attempt.">
         {% csrf_token %}
@@ -32,7 +41,7 @@
         </c-button>
     </c-form>
 {% endif %}
-{% if recipient.can_send %}
+{% if recipient.can_send and action_group != 'corrective' %}
     <c-form action="{{ address_action_url }}"
             data-scorecard-advisory="{% if not row.has_capture %}true{% endif %}"
             data-confirm="Queue this scorecard for delivery to {{ recipient.address }}?">
@@ -46,7 +55,7 @@
         </c-button>
     </c-form>
 {% endif %}
-{% if recipient.can_resend %}
+{% if recipient.can_resend and action_group != 'corrective' %}
     <c-form action="{{ address_action_url }}"
             data-confirm="Resend the captured scorecard to {{ recipient.address }}? This may send a duplicate email.">
         {% csrf_token %}
@@ -56,7 +65,7 @@
         </c-button>
     </c-form>
 {% endif %}
-{% if recipient.can_send_current %}
+{% if recipient.can_send_current and action_group != 'corrective' %}
     <c-form action="{{ address_action_url }}"
             data-scorecard-advisory="true"
             data-confirm="Capture the current scorecard with the advisory entered here and send it to {{ recipient.address }}? This may send a new version or duplicate an earlier email.">

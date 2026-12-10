@@ -1,8 +1,11 @@
 {% extends "admin/base_site.html" %}
-{% load cotton page_titles %}
+{% load cotton page_titles static %}
 {% block title %}
     {% page_title 'scoring:email_scorecards' %}
 {% endblock title %}
+{% block messages %}
+    <div id="scorecard-notices">{{ block.super }}</div>
+{% endblock messages %}
 {% block content %}
     <div id="content-main">
         <c-page_header title="{% page_title 'scoring:email_scorecards' %}"
@@ -10,20 +13,22 @@
                        parent_label="Leaderboard" />
         <c-module>
             {% if overview.event %}
-                {% if overview.live %}
-                    <p>Manage scorecard delivery for {{ overview.event.name }}. Each address receives its own email.</p>
-                    {% if landing %}
-                        <p><a href="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">Permanent link for {{ overview.event.name }}</a></p>
+                <h2 id="scorecard-event">
+                    {% if landing and overview.live %}
+                        <a href="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}">{{ overview.event.name }}</a>
+                    {% else %}
+                        {{ overview.event.name }}
                     {% endif %}
-                    {% if overview.delivery_enabled %}
+                </h2>
+                {% if overview.live and overview.delivery_enabled %}
+                    <details>
+                        <summary>Add an advisory message</summary>
                         <c-form id="scorecard-dispatch-form" action="{% url 'scoring:queue_scorecard_delivery' %}">
                             {% csrf_token %}
                             <c-form_errors :form="dispatch_form" />
                             {{ dispatch_form.custom_message.as_field_group }}
                         </c-form>
-                    {% endif %}
-                {% else %}
-                    <p>Delivery history for {{ overview.event.name }}.</p>
+                    </details>
                 {% endif %}
                 {% include "scoring/_scorecard_dispatch_status.html" %}
             {% else %}
@@ -43,4 +48,5 @@
             {% endif %}
         </c-module>
     </div>
+    <script src="{% static 'js/scorecard-delivery.js' %}" defer></script>
 {% endblock content %}

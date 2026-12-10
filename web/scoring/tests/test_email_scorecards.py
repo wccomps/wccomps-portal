@@ -243,11 +243,11 @@ def test_rollout_switch_blocks_reviewed_posts_and_displays_settled_pause(client,
     team_url = _team_url(event, info)
     token = client.get(team_url).context["row"].token
     settings.SCORECARD_DELIVERY_ENABLED = False
-    disabled_notice = b"Queuing new scorecards and resuming paused mail are disabled."
+    disabled_notice = b"New sends and resumes off"
     queued_notice = b"Already queued mail may still be sent."
     page = client.get(team_url)
     assert disabled_notice in page.content
-    assert queued_notice in page.content
+    assert queued_notice not in page.content
     assert b"Send to coach@example.edu" not in page.content
     _address_post(client, event, info, {"action": "send", "source_address": info.contact_email, "token": token})
     _bulk_post(client, event)
@@ -255,12 +255,13 @@ def test_rollout_switch_blocks_reviewed_posts_and_displays_settled_pause(client,
 
     settings.SCORECARD_DELIVERY_ENABLED = True
     _bulk_post(client, event)
+    settings.SCORECARD_DELIVERY_ENABLED = False
+    assert queued_notice in client.get(team_url).content
     ScorecardDispatch.objects.filter(event=event).update(paused_at=timezone.now(), revision=1)
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
-    settings.SCORECARD_DELIVERY_ENABLED = False
     status = client.get(reverse("scoring:scorecard_delivery_status", args=[event.pk]))
     assert disabled_notice in status.content
-    assert queued_notice in status.content
+    assert queued_notice not in status.content
     assert b"Resume Delivery" not in status.content
     assert b"hx-trigger" not in status.content
     assert b"Cancel Paused Delivery to coach@example.edu" in client.get(team_url).content
@@ -270,8 +271,8 @@ def test_rollout_switch_blocks_reviewed_posts_and_displays_settled_pause(client,
     event.close()
     landing = client.get(reverse("scoring:email_scorecards"))
     assert disabled_notice in landing.content
-    assert queued_notice in landing.content
-    assert b"this closed event" not in landing.content
+    assert queued_notice not in landing.content
+    assert b"Event closed" not in landing.content
 
 
 def test_paused_dispatch_keeps_polling_only_the_team_with_a_submission_in_progress(client, roster):
@@ -284,7 +285,7 @@ def test_paused_dispatch_keeps_polling_only_the_team_with_a_submission_in_progre
     overview_url = reverse("scoring:scorecard_delivery_status", args=[event.pk])
     overview = client.get(overview_url)
     assert f'hx-get="{overview_url}"'.encode() in overview.content
-    assert b'hx-trigger="load delay:2s"' in overview.content
+    assert b'hx-trigger="every 2s"' in overview.content
     assert b"Wait for in-progress submissions to settle before resuming." in overview.content
     assert b"Scorecard delivery in progress." not in overview.content
 

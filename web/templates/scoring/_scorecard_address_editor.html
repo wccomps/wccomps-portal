@@ -1,0 +1,46 @@
+{% load cotton %}
+{% with prefix=address_prefix|default:"" %}
+    <p>Changes apply only to scorecard delivery for this school at this event. They do not send mail or change the school's registration contacts.</p>
+    {% if row.can_edit %}
+        {% for recipient in row.recipients %}
+            {% if recipient.enabled %}
+                {% with ordinal=forloop.counter|stringformat:"d" %}
+                    {% with field_id=prefix|add:"address-"|add:ordinal %}
+                        <div class="d-flex flex-wrap gap-10 items-center mb-10">
+                            <c-form action="{{ address_action_url }}">
+                                {% csrf_token %}
+                                {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
+                                <c-form_field label="Delivery address {{ ordinal }}" id="{{ field_id }}">
+                                    <input type="email" id="{{ field_id }}" name="address" value="{{ recipient.address }}" maxlength="254" required>
+                                </c-form_field>
+                                <c-button type="submit" name="action" value="edit">Save Address</c-button>
+                            </c-form>
+                            <c-form action="{{ address_action_url }}"
+                                    data-confirm="Remove {{ recipient.address }} from future scorecard mail? Its history will be kept.">
+                                {% csrf_token %}
+                                {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
+                                <c-button type="submit" name="action" value="remove">Remove {{ recipient.address }}</c-button>
+                            </c-form>
+                        </div>
+                    {% endwith %}
+                {% endwith %}
+            {% endif %}
+        {% endfor %}
+    {% else %}
+        <p>Wait for pending deliveries to finish, or cancel paused deliveries before saving address changes.</p>
+    {% endif %}
+    {% with field_id=prefix|add:"new-address" %}
+        <c-form action="{{ address_action_url }}">
+            {% csrf_token %}
+            {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
+            <c-form_field label="New delivery address" id="{{ field_id }}">
+                <input type="email" id="{{ field_id }}" name="address" maxlength="254" required hx-preserve>
+            </c-form_field>
+            {% if row.can_edit %}
+                <c-button type="submit" variant="primary" name="action" value="add">Add Address</c-button>
+            {% else %}
+                <c-button type="submit" variant="primary" disabled>Add Address</c-button>
+            {% endif %}
+        </c-form>
+    {% endwith %}
+{% endwith %}
