@@ -334,7 +334,7 @@ def _recipient_rows(  # noqa: PLR0913
     live: bool,
     legacy: bool,
     sendable: bool,
-    current_only: bool,
+    legacy_live: bool,
     paused: bool,
     owners: _AddressOwners,
 ) -> list[RecipientRow]:
@@ -392,12 +392,12 @@ def _recipient_rows(  # noqa: PLR0913
                 latest,
                 legacy_untracked,
                 legacy_delivered,
-                can_send=ready and not (current_only or legacy_untracked or legacy_delivered) and latest is None,
-                can_resend=ready and (latest is not None or (not current_only and legacy_untracked and has_capture)),
+                can_send=ready and not (legacy_live or legacy_untracked or legacy_delivered) and latest is None,
+                can_resend=ready and (latest is not None or (not legacy_live and legacy_untracked and has_capture)),
                 can_reconcile=bool(
                     own_latest and own_latest.status == Status.UNKNOWN and not own_latest.reconciliation
                 ),
-                can_send_current=ready and (current_only or has_capture or legacy_untracked or legacy_delivered),
+                can_send_current=ready and (legacy_live or has_capture or legacy_untracked or legacy_delivered),
                 can_cancel=can_cancel,
                 address_conflict=live and (enabled or bool(attempts)) and conflict,
                 resume_conflict=(
@@ -453,7 +453,7 @@ def _delivery_row(  # noqa: PLR0913
     paused = bool(dispatch and dispatch.paused_at)
     sendable = not new_delivery_blocker and not working and not paused
     # Legacy standings may only be captured by explicitly choosing the current card for one address.
-    current_only = event.roster_state == Event.RosterState.LEGACY and isinstance(source, Standing)
+    legacy_live = event.roster_state == Event.RosterState.LEGACY and isinstance(source, Standing)
     recipients = _recipient_rows(
         delivery,
         defaults,
@@ -461,7 +461,7 @@ def _delivery_row(  # noqa: PLR0913
         live=assignment is not None,
         legacy=legacy,
         sendable=sendable,
-        current_only=current_only,
+        legacy_live=legacy_live,
         paused=paused,
         owners=contacts.owners,
     )
@@ -471,7 +471,7 @@ def _delivery_row(  # noqa: PLR0913
         r.address_key
         for r in recipients
         if sendable
-        and not current_only
+        and not legacy_live
         and r.enabled
         and r.bulk_eligible
         and not r.address_conflict
@@ -686,9 +686,10 @@ def _capture(
         pdf_html=pdf_html,
         fingerprint=card_fingerprint(delivery.team_number, snapshot),
     )
-    # Only capturing a version changes the default for new addresses. Resending an old one doesn't.
-    delivery.payload = payload
-    delivery.save(update_fields=["payload"])
+    # A legacy live card is approved for one address, not as a default for other recipients.
+    if event.roster_state != Event.RosterState.LEGACY or row.current_saved:
+        delivery.payload = payload
+        delivery.save(update_fields=["payload"])
     return payload
 
 

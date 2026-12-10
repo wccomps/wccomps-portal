@@ -592,6 +592,8 @@ def test_legacy_current_card_captures_only_the_reviewed_address(
     _act(event, row, selected, "send_current", confirm=True)
     original = _settle(ScorecardAttempt.Status.ACCEPTED)
     assert original.recipient_id == earlier.pk and original.task_id is not None
+    legacy_delivery.refresh_from_db()
+    assert legacy_delivery.payload_id is None
     with pytest.raises(DispatchConflictError, match="changed"):
         _act(event, row, selected, "send_current", confirm=True)
 

@@ -193,7 +193,7 @@ def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(deli
     assert ScorecardAttempt.objects.get(address=info.secondary_email).status == ScorecardAttempt.Status.QUEUED
 
 
-def test_legacy_receipt_allows_direct_current_delivery_and_history_appears_only_with_an_attempt(delivery_page):
+def test_current_delivery_to_legacy_receipt_address_shows_history_after_attempt(delivery_page):
     page, origin, event, info = delivery_page
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
     card = ScorecardDispatch.objects.create(event=event, legacy=True).deliveries.create(
