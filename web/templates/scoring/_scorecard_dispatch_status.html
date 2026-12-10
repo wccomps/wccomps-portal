@@ -3,15 +3,19 @@
      data-scorecard-overview
      {% if overview.processing %}hx-get="{% url 'scoring:scorecard_delivery_status' overview.event.pk %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
     <div class="status-bar d-flex flex-wrap items-center justify-between gap-10">
-        {% include "scoring/_scorecard_event_notices.html" %}
-        {% if overview.live and overview.delivery_enabled %}
+        {% if overview.live %}
             <details id="scorecard-advisory" hx-preserve>
                 <summary>Add an advisory message</summary>
                 <c-form_errors :form="dispatch_form" />
                 {{ dispatch_form.custom_message.as_field_group }}
             </details>
+        {% else %}
+            <p>
+                <c-badge variant="neutral">Event closed</c-badge>
+                {% if overview.processing %}Already queued mail may still be sent.{% endif %}
+            </p>
         {% endif %}
-        {% if overview.live and overview.delivery_enabled and overview.current_card_notice %}
+        {% if overview.current_card_notice %}
             <details id="scorecard-current-card-notice" data-scorecard-passive>
                 <summary id="scorecard-current-card-notice-summary">Creating current scorecards</summary>
                 <p>{{ overview.current_card_notice }}</p>
@@ -31,13 +35,10 @@
                     <input type="hidden" name="confirm" value="1">
                     <c-button type="submit" variant="primary">Resume Delivery</c-button>
                 </c-form>
-            {% elif overview.delivery_enabled %}
-                <c-button type="button" disabled>Resume Delivery</c-button>
-                {% if overview.resume_conflict %}
-                    <p>Cancel paused attempts with a school contact conflict before resuming.</p>
-                {% else %}
-                    <p>Wait for in-progress submissions to settle before resuming.</p>
-                {% endif %}
+            {% elif overview.resume_conflict %}
+                <p>Cancel paused attempts with a school contact conflict before resuming.</p>
+            {% else %}
+                <p>Wait for in-progress submissions to settle before resuming.</p>
             {% endif %}
         {% elif overview.processing %}
             <p><c-badge variant="info">Scorecard delivery in progress</c-badge></p>

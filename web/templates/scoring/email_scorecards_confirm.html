@@ -20,10 +20,8 @@
     </c-page_header>
     {% if overview.event %}
         {% include "scoring/_scorecard_dispatch_status.html" %}
-    {% elif overview.delivery_enabled %}
-        <p>Open an event before queuing scorecard mail.</p>
     {% else %}
-        {% include "scoring/_scorecard_event_notices.html" %}
+        <p>Open an event before queuing scorecard mail.</p>
     {% endif %}
     {% if past_events %}
         <c-fieldset heading="Past Events">

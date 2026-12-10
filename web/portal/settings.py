@@ -396,7 +396,6 @@ DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "")
 # Packet emails carry this Reply-To when it is set
 DEFAULT_REPLY_TO_EMAIL = os.environ.get("DEFAULT_REPLY_TO_EMAIL", "")
 SERVER_EMAIL = os.environ.get("SERVER_EMAIL", DEFAULT_FROM_EMAIL or "root@localhost")
-SCORECARD_DELIVERY_ENABLED = env_bool("SCORECARD_DELIVERY_ENABLED", False)
 SCORECARD_SEND_CONCURRENCY = max(1, min(10, int(os.environ.get("SCORECARD_SEND_CONCURRENCY", "3"))))
 # Leave headroom inside the queue's 60-second heartbeat budget for each SMTP socket step.
 SCORECARD_SMTP_TIMEOUT = max(1, min(45, int(os.environ.get("SCORECARD_SMTP_TIMEOUT", "20"))))

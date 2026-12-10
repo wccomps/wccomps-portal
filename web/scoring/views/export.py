@@ -77,7 +77,7 @@ def _dispatch_context(overview: DispatchOverview) -> dict[str, object]:
     return {
         "overview": overview,
         "can_queue": any(row.bulk_address_keys for row in overview.rows),
-        "dispatch_form": ScorecardDispatchForm() if overview.live and overview.delivery_enabled else None,
+        "dispatch_form": ScorecardDispatchForm() if overview.live else None,
     }
 
 

@@ -444,20 +444,23 @@ address and network access required by the relay. The relay must support SMTP AU
 `EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` on the worker. If the relay restricts senders by IP, check the
 worker's egress.
 
-**Scorecard delivery cutover**
+**Scorecard delivery**
 
-1. **Gold:** Before the rollout starts, hold all scorecard sends (bulk, individual, and resend) and do not
-   resume paused mail. Close any open scorecard confirmation pages. Either bulk button on the new page can
-   reach the old web sender and start an untracked all-team send; the new delivery flag does not guard it.
-2. **Deploy operator:** Stop routing new requests to old web replicas. Drain requests they already accepted,
-   then wait for any detached scorecard sends to finish before retiring those replicas. Closing a browser tab
-   does not cancel a detached send. If the outcome is unclear, reconcile it against relay records before retrying.
-3. Apply migrations and run one upgraded worker replica with Recreate. Verify the worker is ready and only
-   upgraded web replicas are serving before setting `SCORECARD_DELIVERY_ENABLED=true` on the web processes.
-   Once the enabled web replicas are ready and old sends are accounted for, tell Gold to open Scorecard
-   Delivery **afresh** before submitting anything. Do not reuse a pre-cutover confirmation.
+Gold can queue eligible scorecards and resume paused deliveries from Scorecard Delivery. Upgrading does not queue
+new mail or resume paused deliveries; already queued mail can still go out. The old `SCORECARD_DELIVERY_ENABLED=false`
+setting no longer blocks submissions.
 
-Before rolling back the worker, disable new submissions and drain or resolve outstanding jobs.
+Before a worker rollback or a change to or from the detached bulk sender:
+
+1. Block POSTs to all scorecard mail routes at ingress, including the old bulk and team forms and the current
+   event queue, school queue, address action and resume routes. Drain requests the old web replicas already accepted,
+   then let any detached sends finish; closing a browser tab does not cancel a send. Drain or resolve outstanding
+   jobs before stopping the worker. Check uncertain outcomes against the relay instead of retrying the batch.
+2. Apply migrations and replace the worker without overlap (one replica, `Recreate`). Starting a second worker
+   while the first is submitting mail can mark its in-flight attempts unknown.
+3. Verify only the intended web replicas and worker are ready before reopening the routes. Gold should open a
+   fresh page before submitting.
+
 Scorecards require SMTP; non-loopback relays require certificate-verified TLS. The worker uses its configured
 `DEFAULT_FROM_EMAIL`. `SCORECARD_SEND_CONCURRENCY` limits parallel team jobs (default 3).
 
