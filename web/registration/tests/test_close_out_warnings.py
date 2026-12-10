@@ -72,8 +72,13 @@ def test_one_tracked_send_does_not_complete_the_event_and_changed_cards_still_wa
     from registration.stage import event_stage
 
     def queue(team_number):
+        overview = dispatch_overview()
+        school = event.team_assignments.get(team__team_number=team_number).school_id if team_number else None
         return queue_unsent(
-            event_id=event.pk, roster_token=dispatch_overview().roster_token, actor="gold", team_number=team_number
+            event_id=event.pk,
+            roster_token=overview.roster_token,
+            actor="gold",
+            team_school=(team_number, school) if team_number else None,
         )
 
     assert queue(1) == 1

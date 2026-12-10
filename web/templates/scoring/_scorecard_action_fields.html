@@ -1,7 +1,6 @@
 <input type="hidden" name="confirm" value="1">
 <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
 <input type="hidden" name="school_id" value="{{ row.school_id }}">
-{% if inline_overview %}<input type="hidden" name="return_to" value="overview">{% endif %}
 <input type="hidden" name="token" value="{{ token }}">
 {% if recipient.id %}
     <input type="hidden" name="recipient_id" value="{{ recipient.id }}">

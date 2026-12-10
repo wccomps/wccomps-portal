@@ -17,23 +17,9 @@
     <c-badge variant="neutral">No attempt recorded</c-badge>
 {% endif %}
 {% if not recipient.enabled %}<c-badge variant="neutral">Inactive address</c-badge>{% endif %}
-{% if show_recipient_details %}
-    {% if recipient.latest.finished_at or recipient.latest.detail %}
-        <div>
-            {% if recipient.latest.finished_at %}
-                Finished <time datetime="{{ recipient.latest.finished_at|date:'c' }}">{{ recipient.latest.finished_at }}</time>
-            {% endif %}
-            {% if recipient.latest.detail %}
-                {% if recipient.latest.finished_at %}·{% endif %}
-                {{ recipient.latest.detail }}
-            {% endif %}
-        </div>
-    {% endif %}
-    {% if recipient.resume_conflict %}
-        <div>Address conflicts with another school contact. Cancel this attempt before resuming.</div>
-    {% elif recipient.address_conflict %}
-        <div>Address conflicts with another school contact. Excluded from new delivery.</div>
-    {% endif %}
-{% elif recipient.resume_conflict or recipient.address_conflict %}
-    <c-badge variant="warning">Address conflict</c-badge>
+{% if recipient.can_reconcile and recipient.latest.detail %}<div>{{ recipient.latest.detail }}</div>{% endif %}
+{% if recipient.resume_conflict %}
+    <div>Address conflicts with another school contact. Cancel this attempt before resuming.</div>
+{% elif recipient.address_conflict %}
+    <div>Address conflicts with another school contact. Excluded from new delivery.</div>
 {% endif %}

@@ -3,7 +3,7 @@ import zipfile
 
 from django.contrib import messages
 from django.core.exceptions import BadRequest, ValidationError
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -17,7 +17,6 @@ from core.auth_utils import require_permission
 from .. import export
 from ..calculator import Standing, compute_standings, get_leaderboard
 from ..dispatch import (
-    DeliveryRow,
     DispatchConflictError,
     DispatchOverview,
     delivery_action,
@@ -27,7 +26,7 @@ from ..dispatch import (
     resume_dispatch,
 )
 from ..forms import ScorecardDeliveryActionForm, ScorecardDispatchForm, ScorecardResumeForm
-from ..models import ScorecardAttempt
+from ..models import ScorecardAttempt, ScorecardDelivery
 from ..scorecard import ScorecardPeerContext, build_peer_context, build_scorecard_context
 from ..scorecard_pdf import render_scorecard_pdf
 
@@ -88,12 +87,17 @@ def _overview_for_event(event_id: int | None) -> DispatchOverview:
     return overview
 
 
-def _team_row(overview: DispatchOverview, team_number: int, school_id: int | None) -> DeliveryRow | None:
-    for rows in (overview.rows, overview.historical_rows):
-        for row in rows:
-            if row.team_number == team_number and row.school_id == school_id:
-                return row
-    return None
+def _open_assignments(team_number: int) -> QuerySet[EventTeamAssignment]:
+    return EventTeamAssignment.objects.filter(event__is_active=True, team__team_number=team_number)
+
+
+def _has_delivery_row(event_id: int, team_number: int, school_id: int) -> bool:
+    return (
+        _open_assignments(team_number).filter(event_id=event_id, school_id=school_id).exists()
+        or ScorecardDelivery.objects.filter(
+            dispatch__event_id=event_id, team_number=team_number, school_id=school_id
+        ).exists()
+    )
 
 
 @require_permission("gold_team")
@@ -121,16 +125,13 @@ def email_scorecard(
     request: HttpRequest, team_number: int, event_id: int | None = None, school_id: int | None = None
 ) -> HttpResponse:
     if event_id is None:
-        assignment = EventTeamAssignment.objects.filter(event__is_active=True, team__team_number=team_number)
-        if target := assignment.values_list("event_id", "school_id").first():
+        if target := _open_assignments(team_number).values_list("event_id", "school_id").first():
             return _delivery_redirect(target[0], team_number, target[1])
         messages.error(request, f"Team {team_number} has no school assigned for scorecard delivery.")
         return redirect("leaderboard_scorecard", team_number=team_number)
-    overview = _overview_for_event(event_id)
-    row = _team_row(overview, team_number, school_id)
-    if row is None:
+    if school_id is None or not _has_delivery_row(event_id, team_number, school_id):
         raise Http404("No school delivery history for this team assignment.")
-    return render(request, "scoring/email_scorecard_confirm.html", {"overview": overview, "row": row})
+    return _delivery_redirect(event_id, team_number, school_id)
 
 
 @require_permission("gold_team")
@@ -141,40 +142,25 @@ def scorecard_delivery_status(request: HttpRequest, event_id: int) -> HttpRespon
     return render(request, "scoring/_scorecard_dispatch_status.html", _dispatch_context(overview))
 
 
-@require_permission("gold_team")
-@require_GET
-@never_cache
-def scorecard_team_delivery_status(
-    request: HttpRequest, event_id: int, team_number: int, school_id: int
-) -> HttpResponse:
-    overview = _overview_for_event(event_id)
-    row = _team_row(overview, team_number, school_id)
-    if row is None:
-        return render(request, "scoring/_scorecard_event_changed.html")
-    return render(request, "scoring/_scorecard_team_status.html", {"overview": overview, "row": row})
-
-
 def _delivery_redirect(
-    event_id: int | None = None, team_number: int | None = None, school_id: int | None = None, *, fragment: str = ""
+    event_id: int | None, team_number: int | None = None, school_id: int | None = None
 ) -> HttpResponse:
     if event_id is None:
         return redirect("scoring:email_scorecards")
-    if fragment:
-        return redirect(reverse("scoring:event_scorecard_delivery", args=[event_id], fragment=fragment))
     if team_number is not None and school_id is not None:
-        return redirect("scoring:event_team_scorecard_delivery", event_id, team_number, school_id)
+        fragment = f"team-{team_number}-school-{school_id}"
+        return redirect(reverse("scoring:event_scorecard_delivery", args=[event_id], fragment=fragment))
     return redirect("scoring:event_scorecard_delivery", event_id)
 
 
 def _refused_delivery(
-    request: HttpRequest, event_id: int | None, team_number: int | None, *, fragment: str = ""
+    event_id: int | None, team_number: int | None = None, school_id: int | None = None
 ) -> HttpResponse:
-    # The submitted team page may no longer be available after the event closes.
-    if event_id is None or not Event.objects.filter(pk=event_id).exists():
-        return _delivery_redirect()
-    if team_number is not None and not fragment:
-        messages.info(request, "Reopen the team from Scorecard Delivery to review its current status.")
-    return _delivery_redirect(event_id, fragment=fragment)
+    if event_id is not None and Event.objects.filter(pk=event_id).exists():
+        if team_number is not None and school_id is not None and _has_delivery_row(event_id, team_number, school_id):
+            return _delivery_redirect(event_id, team_number, school_id)
+        return _delivery_redirect(event_id)
+    return _delivery_redirect(None)
 
 
 @require_permission("gold_team")
@@ -183,27 +169,30 @@ def queue_scorecard_delivery(request: HttpRequest, team_number: int | None = Non
     form = ScorecardDispatchForm(request.POST)
     if not form.is_valid():
         raise BadRequest("Confirm the recipients before queuing scorecards.")
+    event_id = form.cleaned_data["event_id"]
+    school_id = form.cleaned_data["school_id"]
+    if (team_number is None) != (school_id is None):
+        raise BadRequest("Confirm whether to queue for one school or the whole event.")
     try:
         queued = queue_unsent(
-            event_id=form.cleaned_data["event_id"],
+            event_id=event_id,
             roster_token=form.cleaned_data["roster_token"],
             actor=request.user.get_username(),
             custom_message=form.cleaned_data["custom_message"],
-            team_number=team_number,
+            team_school=(team_number, school_id) if team_number is not None and school_id is not None else None,
             confirm_legacy=form.cleaned_data["confirm_legacy"],
         )
     except DispatchConflictError as exc:
         messages.error(request, str(exc))
-        return _refused_delivery(request, form.cleaned_data["event_id"], team_number)
+        return _refused_delivery(event_id, team_number, school_id)
     except ValidationError:
         messages.error(request, "The advisory message contains an unsupported character.")
-        return _refused_delivery(request, form.cleaned_data["event_id"], team_number)
+        return _refused_delivery(event_id, team_number, school_id)
+    if queued:
+        messages.success(request, f"Queued scorecard delivery for {queued} team(s).")
     else:
-        if queued:
-            messages.success(request, f"Queued scorecard delivery for {queued} team(s).")
-        else:
-            messages.info(request, "No scorecards eligible for safe bulk delivery.")
-    return _delivery_redirect(form.cleaned_data["event_id"], team_number, form.cleaned_data["school_id"])
+        messages.info(request, "No scorecards eligible for safe bulk delivery.")
+    return _delivery_redirect(event_id, team_number, school_id)
 
 
 @require_permission("gold_team")
@@ -213,22 +202,20 @@ def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpRes
     valid = form.is_valid()
     event_id = form.cleaned_data.get("event_id")
     school_id = form.cleaned_data.get("school_id")
-    inline = form.cleaned_data.pop("return_to", "") == "overview"
-    fragment = f"team-{team_number}-school-{school_id}" if inline and school_id is not None else ""
     if not valid:
         for errors in form.errors.values():
             for error in errors:
                 messages.error(request, str(error))
-        return _refused_delivery(request, event_id, None if inline else team_number, fragment=fragment)
+        return _refused_delivery(event_id, team_number, school_id)
     try:
         delivery_action(team_number=team_number, actor=request.user.get_username(), **form.cleaned_data)
     except DispatchConflictError as exc:
         messages.error(request, str(exc))
-        return _refused_delivery(request, event_id, team_number, fragment=fragment)
+        return _refused_delivery(event_id, team_number, school_id)
     except ValidationError as exc:
         for error in exc.messages:
             messages.error(request, error)
-        return _refused_delivery(request, event_id, team_number, fragment=fragment)
+        return _refused_delivery(event_id, team_number, school_id)
     else:
         action = form.cleaned_data["action"]
         if action in {"send", "resend"}:
@@ -241,7 +228,7 @@ def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpRes
             messages.success(request, "Submission outcome recorded. No email was sent by this action.")
         else:
             messages.success(request, "Scorecard delivery addresses updated.")
-    return _delivery_redirect(event_id, team_number, school_id, fragment=fragment)
+    return _delivery_redirect(event_id, team_number, school_id)
 
 
 @require_permission("gold_team")
@@ -254,6 +241,7 @@ def resume_scorecard_delivery(request: HttpRequest) -> HttpResponse:
         queued = resume_dispatch(event_id=form.cleaned_data["event_id"], revision=form.cleaned_data["revision"])
     except DispatchConflictError as exc:
         messages.error(request, str(exc))
+        return _refused_delivery(form.cleaned_data["event_id"])
     else:
         if queued:
             messages.success(request, f"Resumed scorecard delivery for {queued} team(s).")

@@ -90,9 +90,6 @@ def test_worker_death_after_relay_takes_one_card_is_not_a_second_send():
             event_id=event.pk,
             roster_token=dispatch_overview().roster_token,
             actor="gold",
-            custom_message="",
-            confirm_legacy=False,
-            team_number=None,
         )
 
     assert queue() == 2

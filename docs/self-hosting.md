@@ -473,8 +473,9 @@ saved cards, delivery uses those cards, not live scores. The delivery migration 
 untracked; it does not change score eligibility. Bulk sending to untracked addresses requires Gold's confirmation.
 Close Out does not reopen mail delivery.
 
-Gold can leave the scorecard delivery page and return to see each address's status. Correcting an address there
-does not change school registration or packet contacts. **Accepted** means the relay acknowledged the message,
+Gold manages scorecard mail on the event's **Scorecard Delivery** page. Expand a recipient's **Submission history**
+to review earlier attempts. Editing a delivery address changes neither school registration nor packet contacts.
+**Accepted** means the relay acknowledged the message,
 not that it arrived in an inbox. If a send is interrupted after submission may have started, check the relay's
 records for that address before reconciling it. Do not resend an entire event to recover one uncertain address.
 Earlier bulk totals are not per-address records. An explicit authentication refusal pauses new submissions for

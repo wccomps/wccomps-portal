@@ -51,5 +51,7 @@
     {% else %}
         <p>No per-address delivery history has been recorded for this event.</p>
     {% endif %}
-    {% include "scoring/_scorecard_queue_controls.html" %}
+    {% if can_queue %}
+        {% include "scoring/_scorecard_queue_controls.html" with queue_form_id="scorecard-dispatch-form" %}
+    {% endif %}
 </div>

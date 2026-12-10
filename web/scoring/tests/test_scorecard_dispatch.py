@@ -557,11 +557,8 @@ def _record_earlier_receipt(event_id: int, recipient_id: int) -> None:
     )
 
 
-def _address_status(recipient: RecipientRow, *, show_recipient_details: bool = False) -> str:
-    rendered = render_to_string(
-        "scoring/_scorecard_recipient_status.html",
-        {"recipient": recipient, "show_recipient_details": show_recipient_details},
-    )
+def _address_status(recipient: RecipientRow) -> str:
+    rendered = render_to_string("scoring/_scorecard_recipient_status.html", {"recipient": recipient})
     return " ".join(unescape(strip_tags(rendered)).split())
 
 
@@ -637,7 +634,6 @@ def test_archived_status_preserves_earlier_delivery_across_address_changes(
         if send_current:
             assert "Not accepted by mail relay" in status and "Delivered (earlier mail)" not in status
             assert attempt.detail not in status
-            assert attempt.detail in _address_status(recipient, show_recipient_details=True)
         else:
             assert "Delivered (earlier mail)" in status
         assert not (recipient.can_send or recipient.can_resend or recipient.can_send_current)
