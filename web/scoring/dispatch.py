@@ -177,11 +177,7 @@ class _EventScores:
             )
         }
         needs_live_scores = not (saved or event.is_finalized)
-        standings = (
-            compute_standings()
-            if needs_live_scores and event.roster_state in (Event.RosterState.FROZEN, Event.RosterState.LEGACY)
-            else []
-        )
+        standings = compute_standings() if needs_live_scores and event.roster_is_locked else []
         return cls(standings, {score.team.pk: score for score in standings}, saved)
 
     def source(self, event: Event, assignment: EventTeamAssignment) -> _CardSource:
@@ -393,7 +389,7 @@ def _recipient_rows(  # noqa: PLR0913
                 legacy_untracked,
                 legacy_delivered,
                 can_send=ready and not (legacy_live or legacy_untracked or legacy_delivered) and latest is None,
-                can_resend=ready and (latest is not None or (not legacy_live and legacy_untracked and has_capture)),
+                can_resend=ready and (latest is not None or (legacy_untracked and has_capture)),
                 can_reconcile=bool(
                     own_latest and own_latest.status == Status.UNKNOWN and not own_latest.reconciliation
                 ),
