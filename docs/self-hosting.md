@@ -471,7 +471,7 @@ reconcile scored slots with no assigned school on the previous release. Resume w
 with roster-aware processes.
 
 On an open event with a locked roster, **Send Scorecards** queues eligible addresses without a recorded attempt or
-earlier delivery receipt. An address without a delivery record is eligible even if it received mail before tracking began.
+earlier delivery receipt. An otherwise eligible address may receive another copy if earlier delivery was not recorded.
 New cards use saved school results if any exist; otherwise they use ranked live standings for eligible slots.
 Use **Send Current Scorecard** beside one address to send a revised card without changing another address's copy.
 Close Out does not reopen mail delivery.

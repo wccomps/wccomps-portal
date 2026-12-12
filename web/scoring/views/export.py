@@ -169,10 +169,10 @@ def queue_scorecard_delivery(
 ) -> HttpResponse:
     form = ScorecardDispatchForm(request.POST)
     if not form.is_valid():
-        raise BadRequest("Confirm the recipients before queuing scorecards.")
+        raise BadRequest("Reload Scorecard Delivery and use the Send button for the team or event.")
     event_id = form.cleaned_data["event_id"]
     if form.cleaned_data["school_id"] is not None and form.cleaned_data["school_id"] != school_id:
-        raise BadRequest("Confirm whether to queue for one school or the whole event.")
+        raise BadRequest("The selected school does not match the Send action. Reload Scorecard Delivery.")
     try:
         queued = queue_unsent(
             event_id=event_id,
