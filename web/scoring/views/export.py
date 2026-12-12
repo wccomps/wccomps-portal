@@ -169,10 +169,10 @@ def queue_scorecard_delivery(
 ) -> HttpResponse:
     form = ScorecardDispatchForm(request.POST)
     if not form.is_valid():
-        raise BadRequest("Confirm the recipients before queuing scorecards.")
+        raise BadRequest("Reload Scorecard Delivery and use the Send button for the team or event.")
     event_id = form.cleaned_data["event_id"]
     if form.cleaned_data["school_id"] is not None and form.cleaned_data["school_id"] != school_id:
-        raise BadRequest("Confirm whether to queue for one school or the whole event.")
+        raise BadRequest("The selected school does not match the Send action. Reload Scorecard Delivery.")
     try:
         queued = queue_unsent(
             event_id=event_id,
@@ -180,7 +180,6 @@ def queue_scorecard_delivery(
             actor=request.user.get_username(),
             custom_message=form.cleaned_data["custom_message"],
             team_school=(team_number, school_id) if team_number is not None and school_id is not None else None,
-            confirm_legacy=form.cleaned_data["confirm_legacy"],
         )
     except DispatchConflictError as exc:
         messages.error(request, str(exc))

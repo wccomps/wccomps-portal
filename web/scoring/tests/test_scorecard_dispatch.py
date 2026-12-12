@@ -114,8 +114,8 @@ def _act(
     )
 
 
-def _bulk(event: Event, roster_token: str, *, confirm_legacy: bool = False) -> int:
-    return queue_unsent(event_id=event.pk, roster_token=roster_token, actor="gold", confirm_legacy=confirm_legacy)
+def _bulk(event: Event, roster_token: str) -> int:
+    return queue_unsent(event_id=event.pk, roster_token=roster_token, actor="gold")
 
 
 def _settle(status: ScorecardAttempt.Status) -> ScorecardAttempt:
@@ -135,6 +135,7 @@ def test_unknown_must_be_reconciled_even_after_same_address_is_edited(
     row = _row()
     _act(event, row, _recipient(row), "send_current", confirm=True)
     ambiguous = _settle(ScorecardAttempt.Status.UNKNOWN)
+    assert _bulk(event, dispatch_overview().roster_token) == 0
 
     row = _row()
     with pytest.raises(DispatchConflictError, match="Reconcile"):
@@ -543,14 +544,11 @@ def test_bulk_and_individual_cannot_queue_overlapping_attempts(event: Event, bul
     assert ScorecardAttempt.objects.count() == 2
 
 
-def test_legacy_event_without_a_bulk_receipt_requires_first_contact_opt_in(event: Event) -> None:
+def test_bulk_queues_a_legacy_contact_without_a_delivery_record(event: Event) -> None:
     ScorecardDispatch.objects.create(event=event, legacy=True)
     overview = dispatch_overview()
-    assert overview.legacy
     assert _recipient(overview.rows[0]).legacy_untracked
-    assert _bulk(event, overview.roster_token) == 0
-    assert not ScorecardAttempt.objects.exists()  # A missing historical receipt is not permission to replay.
-    assert _bulk(event, overview.roster_token, confirm_legacy=True) == 1
+    assert _bulk(event, overview.roster_token) == 1
     assert ScorecardAttempt.objects.get().address == PRIMARY
 
 
@@ -594,7 +592,6 @@ def test_revising_an_earlier_delivery_captures_only_the_reviewed_address(
     row = overview.rows[0]
     selected = _recipient(row)
     assert selected.can_send_current and not (selected.can_send or selected.can_resend)
-    assert _bulk(event, overview.roster_token) == 0
     with pytest.raises(DispatchConflictError, match="not ready"):
         _act(event, row, _recipient(row, SECONDARY), "send", confirm=True)
     with pytest.raises(DispatchConflictError, match="Confirm sending the current"):
@@ -612,9 +609,7 @@ def test_revising_an_earlier_delivery_captures_only_the_reviewed_address(
         _act(event, row, selected, "send_current", confirm=True)
 
     ServiceScore.objects.update(service_points=Decimal(650))
-    overview = dispatch_overview()
-    assert _bulk(event, overview.roster_token) == 0
-    row = overview.rows[0]
+    row = _row()
     _act(event, row, _recipient(row), "send_current", confirm=True)
     current = _settle(ScorecardAttempt.Status.ACCEPTED)
     assert "Total Score: 650.00" in current.payload.text_body
@@ -623,7 +618,7 @@ def test_revising_an_earlier_delivery_captures_only_the_reviewed_address(
     assert list(ScorecardAttempt.objects.values_list("address", flat=True)) == [PRIMARY, PRIMARY]
 
     ServiceScore.objects.update(service_points=Decimal(725))
-    assert _bulk(event, dispatch_overview().roster_token, confirm_legacy=True) == 1
+    assert _bulk(event, dispatch_overview().roster_token) == 1
     default = _settle(ScorecardAttempt.Status.ACCEPTED)
     assert default.address == SECONDARY
     assert "Total Score: 725.00" in default.payload.text_body
@@ -655,22 +650,23 @@ def test_bulk_roster_token_refuses_to_replay_confirmed_earlier_delivery(
     _record_earlier_receipt(event.pk + 1, other.pk)
 
     with pytest.raises(DispatchConflictError, match="changed"):
-        _bulk(event, stale_token, confirm_legacy=True)
+        _bulk(event, stale_token)
     overview = dispatch_overview()
     row = overview.rows[0]
     assert _address_status(_recipient(row)) == "Delivered (earlier mail)"
     assert _address_status(_recipient(row, SECONDARY)) == "No delivery record"
     assert dispatch_coverage(event) is None
-    assert _bulk(event, overview.roster_token) == 0
     assert not ScorecardPayload.objects.exists()
     assert not QueuedTask.objects.filter(task_type=SendScorecardTeam.task_type).exists()
 
-    assert _bulk(event, overview.roster_token, confirm_legacy=True) == 1
+    assert _bulk(event, overview.roster_token) == 1
     attempt = _settle(ScorecardAttempt.Status.ACCEPTED)
     assert attempt.address == SECONDARY
     coverage = dispatch_coverage(event)
     assert coverage is not None and not coverage.complete
     assert coverage.outstanding == 1 and coverage.accepted == {row.school_id: {attempt.payload.fingerprint}}
+    assert _bulk(event, dispatch_overview().roster_token) == 0
+    assert ScorecardAttempt.objects.count() == 1
     row = _row()
     delivered = _recipient(row)
     with pytest.raises(DispatchConflictError, match="not ready to send"):

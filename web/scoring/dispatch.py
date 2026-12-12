@@ -154,7 +154,6 @@ class DispatchOverview:
     dispatch: ScorecardDispatch | None
     rows: list[DeliveryRow]
     roster_token: str
-    legacy: bool = False
     processing: bool = False
     live: bool = False
     can_resume: bool = False
@@ -570,7 +569,6 @@ def _overview(
         rows,
         roster_token,
         live=scores is not None,
-        legacy=legacy,
         processing=bool(processing_deliveries),
         can_resume=paused and not sending and not resume_conflict,
         resume_conflict=resume_conflict,
@@ -723,16 +721,15 @@ def _reject_conflicting_address(address_key: str, school_id: int, owners: _Addre
 
 
 @_capture_transaction()
-def queue_unsent(  # noqa: PLR0913
+def queue_unsent(
     *,
     event_id: int,
     roster_token: str,
     actor: str,
     custom_message: str = "",
     team_school: tuple[int, int] | None = None,
-    confirm_legacy: bool = False,
 ) -> int:
-    """Queue new default addresses, requiring explicit opt-in for untracked legacy deliveries."""
+    """Queue default addresses with no recorded delivery or attempt."""
     validate_jsonb_storable(custom_message)
     event, dispatch = _locked_dispatch(event_id)
     scores = _EventScores.read(event)
@@ -746,8 +743,6 @@ def queue_unsent(  # noqa: PLR0913
             raise DispatchConflictError(_REFRESH)
     if dispatch.paused_at:
         raise DispatchConflictError("Scorecard mail is paused. Fix the mail configuration and resume before sending.")
-    if overview.legacy and not confirm_legacy:
-        return 0
     queued = 0
     for row in rows:
         if not row.bulk_recipients:

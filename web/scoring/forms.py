@@ -433,12 +433,6 @@ class ApproveInjectFeedbackForm(forms.Form):
 
 class ScorecardDispatchForm(forms.Form):
     roster_token = forms.CharField(widget=forms.HiddenInput)
-    confirm_legacy = forms.BooleanField(
-        required=False,
-        label="I understand that sending to addresses without records may duplicate earlier mail.",
-        help_text="Bulk delivery skips edited addresses and addresses with a delivery receipt or a recorded attempt.",
-        widget=forms.CheckboxInput(attrs={"required": True, "autocomplete": "off"}),
-    )
     event_id = forms.IntegerField(min_value=1, widget=forms.HiddenInput)
     school_id = forms.IntegerField(required=False, min_value=1, widget=forms.HiddenInput)
     confirm = forms.BooleanField(required=True, widget=forms.HiddenInput)
