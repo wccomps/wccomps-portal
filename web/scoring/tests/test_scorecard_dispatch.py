@@ -710,8 +710,10 @@ def test_archived_status_preserves_earlier_delivery_across_address_changes(
     for recipient in (_recipient(archived, ASCII_ADDRESS), _recipient(archived, UNICODE_ADDRESS, enabled=False)):
         status = _address_status(recipient)
         if send_current:
-            assert "Not accepted by mail relay" in status and "Delivered (earlier mail)" not in status
-            assert attempt.detail not in status
+            assert "Not accepted by mail relay" in status
+            assert "Delivered (earlier mail)" in status
+            assert attempt.detail in status
+            assert ("Shared mailbox result" in status) == (recipient.id != attempt.recipient_id)
         else:
             assert "Delivered (earlier mail)" in status
         assert not (recipient.can_send or recipient.can_resend or recipient.can_send_current)

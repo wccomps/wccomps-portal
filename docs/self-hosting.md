@@ -476,8 +476,8 @@ New cards use saved school results if any exist; otherwise they use ranked live 
 Use **Send Current Scorecard** beside one address to send a revised card without changing another address's copy.
 Close Out does not reopen mail delivery.
 
-Gold manages scorecard mail on the event's **Scorecard Delivery** page. Expand a recipient's **Submission history**
-to review earlier attempts. Editing a delivery address changes neither school registration nor packet contacts.
+On **Scorecard Delivery**, each address shows its latest status and, when recorded, the request time and any earlier
+delivery receipt. **Submission history** lists individual attempts. Editing an address affects only scorecard delivery.
 **Accepted** means the relay acknowledged the message,
 not that it arrived in an inbox. If a send is interrupted after submission may have started, check the relay's
 records for that address before reconciling it. Do not resend an entire event to recover one uncertain address.

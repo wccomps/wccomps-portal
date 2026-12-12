@@ -9,15 +9,30 @@
             {{ recipient.latest.get_status_display }}
         </c-badge>
     {% endif %}
-{% elif recipient.legacy_delivered %}
+{% endif %}
+{% if recipient.legacy_delivered %}
     <c-badge variant="success">Delivered (earlier mail)</c-badge>
-{% elif recipient.legacy_untracked %}
-    <c-badge variant="neutral">No delivery record</c-badge>
-{% else %}
-    <c-badge variant="neutral">No attempt recorded</c-badge>
+{% elif not recipient.latest %}
+    {% if recipient.legacy_untracked %}
+        <c-badge variant="neutral">No delivery record</c-badge>
+    {% else %}
+        <c-badge variant="neutral">No attempt recorded</c-badge>
+    {% endif %}
 {% endif %}
 {% if not recipient.enabled %}<c-badge variant="neutral">Inactive address</c-badge>{% endif %}
-{% if recipient.can_reconcile and recipient.latest.detail %}<div>{{ recipient.latest.detail }}</div>{% endif %}
+{% if recipient.latest %}
+    <div class="text-sm text-muted">
+        Latest request: <time datetime="{{ recipient.latest.requested_at|date:'c' }}">{{ recipient.latest.requested_at|date:"Y-m-d H:i T" }}</time>
+        {% if recipient.latest.recipient_id != recipient.id or recipient.latest.address != recipient.address %}
+            · Shared mailbox result from {{ recipient.latest.address }}
+        {% endif %}
+    </div>
+    {% if recipient.latest.detail and not recipient.latest.reconciliation %}
+        {% if recipient.latest.status == 'failed' or recipient.latest.status == 'paused' or recipient.latest.status == 'unknown' %}
+            <div>{{ recipient.latest.detail }}</div>
+        {% endif %}
+    {% endif %}
+{% endif %}
 {% if recipient.resume_conflict %}
     <div>Address conflicts with another school contact. Cancel this attempt before resuming.</div>
 {% elif recipient.address_conflict %}

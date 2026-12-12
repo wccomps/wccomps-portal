@@ -3,16 +3,11 @@
         {% with history_id=row_id|add:"-history-"|add:recipient_key %}
             <details id="{{ history_id }}" data-scorecard-passive>
                 <summary id="{{ history_id }}-summary" aria-label="Submission history for {{ recipient.address }}">Submission history</summary>
-                {% if recipient.latest %}
-                    <p>
-                        Latest request: <time datetime="{{ recipient.latest.requested_at|date:'c' }}">{{ recipient.latest.requested_at|date:"Y-m-d H:i T" }}</time>
-                    </p>
-                {% endif %}
                 <ul>
                     {% if recipient.latest and recipient.latest.recipient_id != recipient.id %}
                         {% with latest=recipient.latest %}
                             <li>
-                                Shared mailbox result: {{ latest.requested_at }}: {{ latest.get_status_display }} for {{ latest.address }}.
+                                {{ latest.requested_at }}: {{ latest.get_status_display }} for {{ latest.address }} (requested by {{ latest.requested_by }}).
                                 {% if latest.reconciliation %}{{ latest.get_reconciliation_display }}.{% endif %}
                                 {% if latest.detail %}{{ latest.detail }}{% endif %}
                             </li>
@@ -36,7 +31,6 @@
                             {% endif %}
                         </li>
                     {% endfor %}
-                    {% if recipient.legacy_delivered %}<li>Delivered (earlier mail)</li>{% endif %}
                 </ul>
             </details>
         {% endwith %}
