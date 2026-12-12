@@ -155,10 +155,19 @@ function keepScorecardControls(event) {
             fragment = document.createElement('template');
             fragment.innerHTML = event.detail.serverResponse;
         }
-        // Preserve the draft only while the reviewed team and its token are unchanged.
-        const replacement = fragment.content.getElementById(input.closest('tr').id);
-        const token = replacement?.querySelector('[data-scorecard-team] [name="token"]');
-        if (token?.value !== input.form.elements.namedItem('token').value) continue;
+        const row = input.closest('tr');
+        const replacement = fragment.content.getElementById(row.id);
+        if (!replacement) continue;
+        const token = replacement.querySelector('[data-scorecard-team] [name="token"]');
+        if (token?.value !== input.form.elements.namedItem('token').value) {
+            if (addressEdited(input)) {
+                const note = document.createElement('div');
+                note.setAttribute('role', 'status');
+                note.textContent = `Row changed. Unsaved ${input.getAttribute('aria-label')}: ${input.value || '(cleared)'}`;
+                document.getElementById(row.id + '-feedback').append(note);
+            }
+            continue;
+        }
         // The preserved row already contains its feedback node; don't move it separately.
         replacement.querySelectorAll('[hx-preserve]').forEach(child => child.removeAttribute('hx-preserve'));
         replacement.setAttribute('hx-preserve', '');

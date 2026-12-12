@@ -173,10 +173,18 @@ def test_first_team_delivery_while_stopped_captures_the_advisory_for_both_addres
     assert all("Please review the score breakdown." in attempt.payload.text_body for attempt in attempts)
 
 
-def test_auth_pause_poll_keeps_gold_advisory_draft(delivery_page):
-    page, origin, event, _info = delivery_page
+def test_auth_pause_poll_keeps_advisory_and_shows_stale_address_draft_separately(delivery_page):
+    page, origin, event, info = delivery_page
+    team = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
+    school = School.for_name("Other Example School")
+    other = SchoolInfo.objects.create(team=team, school=school, contact_email="other@example.edu")
+    event.team_assignments.create(team=team, school=school)
     page.goto(origin + reverse("scoring:event_scorecard_delivery", args=[event.pk]))
-    page.get_by_role("button", name="Send Scorecards", exact=True).click()
+    _team_send(_team_row(page, info)).click()
+    expect(page.get_by_text("Scorecard delivery in progress", exact=True)).to_be_visible()
+    other_row = _team_row(page, other)
+    email = _email_field(other_row, 1, team_number=2)
+    email.fill("draft@example.edu")
     summary = page.get_by_text("Add an advisory message", exact=True)
     summary.click()
     advisory = page.get_by_label("Advisory message")
@@ -187,6 +195,9 @@ def test_auth_pause_poll_keeps_gold_advisory_draft(delivery_page):
         ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
     expect(page.get_by_role("button", name="Resume Delivery")).to_be_visible()
     expect(advisory).to_have_value("Include the corrected scoring window.")
+    expect(other_row.get_by_text("Unsaved Email 1 for Team 02: draft@example.edu", exact=False)).to_be_visible()
+    expect(email).to_have_value(other.contact_email)
+    expect(_team_send(other_row)).to_be_hidden()
 
 
 def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(delivery_page):

@@ -444,7 +444,7 @@ class ScorecardDispatchForm(forms.Form):
 
 
 class ScorecardDeliveryActionForm(forms.Form):
-    # A single worker submits all the addresses for a team in sequence.
+    # Limit the number of sequential SMTP submissions in a team job.
     address_limit = 10
 
     event_id = forms.IntegerField(min_value=1)
