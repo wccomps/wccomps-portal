@@ -1,18 +1,9 @@
-{% if recipient.attempts or recipient.latest %}
+{% if recipient.attempts %}
     {% with recipient_key=recipient.id|default:recipient.address_key|urlencode:"" %}
         {% with history_id=row_id|add:"-history-"|add:recipient_key %}
             <details id="{{ history_id }}" data-scorecard-passive>
                 <summary id="{{ history_id }}-summary" aria-label="Submission history for {{ recipient.address }}">Submission history</summary>
                 <ul>
-                    {% if recipient.latest and recipient.latest.recipient_id != recipient.id %}
-                        {% with latest=recipient.latest %}
-                            <li>
-                                {{ latest.requested_at }}: {{ latest.get_status_display }} for {{ latest.address }} (requested by {{ latest.requested_by }}).
-                                {% if latest.reconciliation %}{{ latest.get_reconciliation_display }}.{% endif %}
-                                {% if latest.detail %}{{ latest.detail }}{% endif %}
-                            </li>
-                        {% endwith %}
-                    {% endif %}
                     {% for attempt in recipient.attempts %}
                         <li>
                             {{ attempt.requested_at }}: {{ attempt.get_status_display }} for {{ attempt.address }} (requested by {{ attempt.requested_by }}).

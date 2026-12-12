@@ -8,6 +8,7 @@
         fixed_layout="false" />
 <div {{ attrs }} class="results">
     <table id="{{ id }}"
+           role="table"
            aria-label="{{ aria_label }}"
            class="{{ class }}{% if fixed_layout == 'true' %} table-fixed{% endif %}">
         {% if widths %}
@@ -17,10 +18,10 @@
                 {# djlint:on #}
             </colgroup>
         {% endif %}
-        <thead>
+        <thead role="rowgroup">
             {{ headers }}
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
             {{ slot }}
         </tbody>
     </table>

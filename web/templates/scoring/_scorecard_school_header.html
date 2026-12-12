@@ -1,5 +1,5 @@
 {% load cotton %}
-<th scope="row" class="text-left">
+<th scope="row" role="rowheader" class="text-left">
     <a href="#{{ row_id }}">Team {{ row.team_number|stringformat:"02d" }}</a>
     <div>{{ row.school_name }}</div>
     <div id="{{ row_id }}-feedback" hx-preserve></div>
@@ -12,7 +12,7 @@
                 <c-badge variant="warning">{{ row.new_delivery_blocker }}</c-badge>
             {% else %}
                 {% if row.current_saved %}
-                    <c-badge variant="info">Uses saved event result</c-badge>
+                    <c-badge variant="info">Current card: saved result</c-badge>
                 {% else %}
                     <a href="{% url 'leaderboard_scorecard' row.team_number %}"
                        aria-label="View scorecard for Team {{ row.team_number|stringformat:'02d' }}">View scorecard</a>

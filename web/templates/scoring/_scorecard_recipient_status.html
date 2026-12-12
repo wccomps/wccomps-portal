@@ -23,8 +23,10 @@
 {% if recipient.latest %}
     <div class="text-sm text-muted">
         Latest request: <time datetime="{{ recipient.latest.requested_at|date:'c' }}">{{ recipient.latest.requested_at|date:"Y-m-d H:i T" }}</time>
-        {% if recipient.latest.recipient_id != recipient.id or recipient.latest.address != recipient.address %}
-            · Shared mailbox result from {{ recipient.latest.address }}
+        {% if recipient.latest.address != recipient.address %}
+            · Attempt addressed to {{ recipient.latest.address }}
+        {% elif recipient.latest.recipient_id != recipient.id %}
+            · Attempt recorded under an earlier address entry
         {% endif %}
     </div>
     {% if recipient.latest.detail and not recipient.latest.reconciliation %}

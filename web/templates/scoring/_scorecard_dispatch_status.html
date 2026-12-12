@@ -54,9 +54,9 @@
         {% if overview.rows or overview.historical_rows %}
             <c-table id="email_preview" aria_label="Scorecard delivery by team" fixed_layout="true" widths="28% 72%">
                 <c-slot name="headers">
-                    <tr>
-                        <c-table_header sortable="false">Team and school</c-table_header>
-                        <c-table_header sortable="false">Delivery addresses</c-table_header>
+                    <tr role="row">
+                        <c-table_header role="columnheader" sortable="false">Team and school</c-table_header>
+                        <c-table_header role="columnheader" sortable="false">Delivery addresses</c-table_header>
                     </tr>
                 </c-slot>
                 {% for row in overview.rows %}

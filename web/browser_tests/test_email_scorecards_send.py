@@ -331,12 +331,13 @@ def test_earlier_receipt_and_latest_failure_are_visible_even_for_a_shared_mailbo
     expect(contact.get_by_text("Not accepted by mail relay", exact=True)).to_be_visible()
     expect(contact.get_by_text(reason, exact=True)).to_be_visible()
     expect(earlier_badge).to_be_visible()
-    expect(contact.get_by_text(f"Shared mailbox result from {alias}", exact=False)).to_be_visible()
+    expect(contact.get_by_text(f"Attempt addressed to {alias}", exact=False)).to_be_visible()
     expect(audit_detail).to_be_hidden()
     history.press("Enter")
     expect(audit_detail).to_be_visible()
     expect(audit_detail).to_contain_text(alias)
     expect(audit_detail).to_contain_text(reason)
+    expect(audit_detail).to_contain_text("Finished")
 
 
 @pytest.mark.parametrize("viewport_width", [390, 1280], ids=["mobile", "desktop"])

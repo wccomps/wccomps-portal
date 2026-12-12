@@ -382,7 +382,7 @@ def _recipient_rows(  # noqa: PLR0913
                 address,
                 key,
                 enabled,
-                attempts,
+                [latest, *attempts] if latest and latest.recipient_id != pk else attempts,
                 latest,
                 legacy_untracked,
                 legacy_delivered,

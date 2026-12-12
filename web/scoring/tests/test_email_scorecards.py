@@ -232,7 +232,7 @@ def test_school_rows_show_live_links_then_saved_result_and_omitted_school_refusa
     page = client.get(url).content
     saved = _team_row(page, first)
     omitted = _team_row(page, second)
-    assert b"Uses saved event result" in _visible_school_header(saved)
+    assert b"Current card: saved result" in _visible_school_header(saved)
     assert b"This school has no recorded final scorecard." in _visible_school_header(omitted)
     assert first_link not in saved and second_link not in omitted
     assert b"Send to coach@example.org" not in omitted
