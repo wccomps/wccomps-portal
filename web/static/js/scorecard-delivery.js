@@ -92,10 +92,12 @@ window.addEventListener('click', (event) => {
             '';
     } else if (event.target.closest(`${scorecardBulk} button[type="submit"]`)) {
         const overview = event.target.closest(scorecardOverview);
-        if (!hasAddressEdits(overview)) return;
-        updateBulkQueue(overview);
-        event.preventDefault();
-        event.stopImmediatePropagation();
+        if (hasAddressEdits(overview)) {
+            updateBulkQueue(overview);
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+        }
     }
     const submit = event.target.closest('button[type="submit"]');
     const overview = submit?.closest(scorecardOverview);
@@ -105,7 +107,7 @@ window.addEventListener('click', (event) => {
         guard.dataset.question ??= guard.dataset.confirm || '';
         guard.dataset.confirm = guard.dataset.question;
     }
-    const drafts = new Set();
+    const drafts = new Set(Array.from(overview.querySelectorAll('[data-stale-draft]'), note => note.dataset.staleDraft));
     for (const input of overview.querySelectorAll(scorecardAddress)) {
         if (input.form !== submit.form && addressEdited(input)) drafts.add(input.form.dataset.teamLabel);
     }
@@ -162,6 +164,7 @@ function keepScorecardControls(event) {
         if (token?.value !== input.form.elements.namedItem('token').value) {
             if (addressEdited(input)) {
                 const note = document.createElement('div');
+                note.dataset.staleDraft = input.form.dataset.teamLabel;
                 note.setAttribute('role', 'status');
                 note.textContent = `Row changed. Unsaved ${input.getAttribute('aria-label')}: ${input.value || '(cleared)'}`;
                 document.getElementById(row.id + '-feedback').append(note);

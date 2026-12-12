@@ -173,16 +173,32 @@ def test_first_team_delivery_while_stopped_captures_the_advisory_for_both_addres
     assert all("Please review the score breakdown." in attempt.payload.text_body for attempt in attempts)
 
 
+def _decline_discard(page, button):
+    questions = []
+
+    def decline(dialog: Dialog) -> None:
+        questions.append(dialog.message)
+        dialog.dismiss()
+
+    page.remove_listener("dialog", _accept_dialog)
+    page.once("dialog", decline)
+    button.click()
+    page.on("dialog", _accept_dialog)
+    assert "Discard unsaved address edits for Team 02?" in questions[0]
+
+
 def test_auth_pause_poll_keeps_advisory_and_shows_stale_address_draft_separately(delivery_page):
     page, origin, event, info = delivery_page
     team = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
     school = School.for_name("Other Example School")
     other = SchoolInfo.objects.create(team=team, school=school, contact_email="other@example.edu")
     event.team_assignments.create(team=team, school=school)
+    ServiceScore.objects.create(team=team, service_points=Decimal("510"))
     page.goto(origin + reverse("scoring:event_scorecard_delivery", args=[event.pk]))
     _team_send(_team_row(page, info)).click()
     expect(page.get_by_text("Scorecard delivery in progress", exact=True)).to_be_visible()
     other_row = _team_row(page, other)
+    expect(_team_send(other_row)).to_be_visible()
     email = _email_field(other_row, 1, team_number=2)
     email.fill("draft@example.edu")
     summary = page.get_by_text("Add an advisory message", exact=True)
@@ -198,6 +214,8 @@ def test_auth_pause_poll_keeps_advisory_and_shows_stale_address_draft_separately
     expect(other_row.get_by_text("Unsaved Email 1 for Team 02: draft@example.edu", exact=False)).to_be_visible()
     expect(email).to_have_value(other.contact_email)
     expect(_team_send(other_row)).to_be_hidden()
+    _decline_discard(page, page.get_by_role("button", name="Resume Delivery"))
+    assert ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.PAUSED).count() == 2
 
 
 def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(delivery_page):
@@ -563,19 +581,9 @@ def test_poll_preserves_inline_draft_and_another_teams_progress_does_not_stale_i
     expect(draft).to_have_value("draft@example.edu")
     expect(contact).to_contain_text("SMTP started")
     expect(contact).to_contain_text("Relay acknowledgement unavailable")
-    questions = []
-
-    def decline(dialog: Dialog) -> None:
-        questions.append(dialog.message)
-        dialog.dismiss()
-
-    page.remove_listener("dialog", _accept_dialog)
-    page.once("dialog", decline)
-    contact.get_by_role("button", name="Record Accepted", exact=True).click()
-    assert "Discard unsaved address edits for Team 02?" in questions[0]
+    _decline_discard(page, contact.get_by_role("button", name="Record Accepted", exact=True))
     expect(draft).to_have_value("draft@example.edu")
     draft.fill(other_address)
-    page.on("dialog", _accept_dialog)
     contact.get_by_role("button", name="Record Accepted", exact=True).click()
     expect(page).to_have_url(f"{event_url}#team-1-school-{info.school_id}")
     expect(contact.get_by_text("Confirmed accepted", exact=True)).to_be_visible()
