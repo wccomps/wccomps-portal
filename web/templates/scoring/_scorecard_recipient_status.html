@@ -12,8 +12,10 @@
 {% endif %}
 {% if recipient.legacy_delivered %}
     <c-badge variant="success">Delivered (earlier mail)</c-badge>
-{% elif recipient.legacy_untracked %}
-    <c-badge variant="neutral">No delivery record</c-badge>
+{% elif not recipient.latest %}
+    <c-badge variant="neutral">
+        {% if recipient.legacy_untracked %}No delivery record{% else %}No attempt recorded{% endif %}
+    </c-badge>
 {% endif %}
 {% if not recipient.enabled %}<c-badge variant="neutral">Inactive address</c-badge>{% endif %}
 {% if recipient.latest %}
@@ -33,6 +35,8 @@
 {% endif %}
 {% if recipient.resume_conflict %}
     <div>Address conflicts with another school contact. Cancel this attempt before resuming.</div>
-{% elif recipient.address_conflict %}
+{% elif recipient.enabled and recipient.address_conflict %}
     <div>Address conflicts with another school contact. Replace or clear it before sending.</div>
+{% elif recipient.address_conflict %}
+    <div>Address conflicts with another school contact.</div>
 {% endif %}

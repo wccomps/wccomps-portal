@@ -110,7 +110,7 @@ def _team_fields(row, action="send_team", *, label=None):
     addresses = [
         unescape(attrs.get(b"value", b"").decode())
         for attrs in _input_attrs(row)
-        if attrs.get(b"form") == form_id and attrs.get(b"name") == b"addresses" and attrs.get(b"type") == b"email"
+        if attrs.get(b"form") == form_id and attrs.get(b"name") == b"addresses"
     ]
     fields = _hidden_fields(form)
     assert {"event_id", "school_id", "token", "confirm", "address_count"} <= fields.keys()
@@ -538,6 +538,7 @@ def test_resend_validates_all_addresses_then_captures_one_current_card_and_advis
 
     row = _team_row(client.get(url).content, first)
     assert b"Address conflict" in row
+    assert b"Replace or clear it" not in row
     reviewed = _team_fields(row, label=b"Resend")
     assert set(reviewed["addresses"]) == {"coach-change@example.edu", first.secondary_email}
     _assert_refused(
@@ -690,7 +691,6 @@ def test_other_team_delivery_progress_does_not_stale_reviewed_team_send(client, 
         status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now()
     )
 
-    # The event-wide review is now stale, but the reviewed school's delivery did not change.
     _assert_refused(_bulk_post(client, event, reviewed=bulk), url, reason="changed. Reload the page and try again.")
     assert client.post(url, reviewed).status_code == 405
     _assert_refused(_team_post(client, event, other, reviewed), url, reason="changed. Reload the page and try again.")
@@ -729,6 +729,7 @@ def test_team_send_refuses_review_of_earlier_own_delivery_state(client, roster):
     [
         {"addresses": ["not an email", ""]},
         {"addresses": ["trimmed@example.edu"]},
+        {"address_count": "11", "addresses": [f"contact{n}@example.edu" for n in range(11)]},
         {"address_count": ""},
         {"address_count": "not a number"},
         {"confirm": ""},

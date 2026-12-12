@@ -39,7 +39,7 @@
                                 {% include "scoring/_scorecard_address_editor.html" with ordinal=forloop.counter|add:2 spaced=True %}
                             {% endfor %}
                         </div>
-                        {% if overview.live and row.can_edit %}
+                        {% if overview.live and row.can_edit and email_slots|length < address_limit %}
                             <c-button form="{{ team_form_id }}" variant="secondary" data-scorecard-add>Add Email</c-button>
                         {% endif %}
                         {% if row.other_recipients %}
@@ -56,6 +56,7 @@
                                     action="{{ address_action_url }}"
                                     class="m-0 d-flex justify-end flex-wrap items-center gap-10"
                                     data-scorecard-team
+                                    data-address-limit="{{ address_limit }}"
                                     data-team-label="Team {{ row.team_number|stringformat:'02d' }}"
                                     data-school-name="{{ row.school_name }}">
                                 {% csrf_token %}
@@ -68,7 +69,8 @@
                                               value="send_team"
                                               variant="primary"
                                               data-scorecard-send="{% if row.resend %}resend{% else %}send{% endif %}"
-                                              data-confirm="Send the current scorecard and advisory to the listed addresses for Team {{ row.team_number|stringformat:'02d' }} ({{ row.school_name }})?{% if row.resend %} This may duplicate earlier mail.{% endif %}">
+                                              data-possible-duplicate="{{ row.possible_duplicate|yesno:'yes,no' }}"
+                                              data-confirm="Send the current scorecard to every filled email field for Team {{ row.team_number|stringformat:'02d' }} ({{ row.school_name }})?{% if row.possible_duplicate %} This may duplicate earlier mail.{% endif %}">
                                         {% if row.resend %}Resend{% else %}Send{% endif %}
                                     </c-button>
                                 {% endif %}

@@ -481,7 +481,6 @@ def test_conflicting_inline_address_can_be_repaired_without_sending(delivery_pag
     row = _team_row(page, info)
     contact = _recipient(row, registered_address)
     expect(contact.get_by_text("Address conflicts with another school contact.", exact=False)).to_be_visible()
-    # A conflicting contact must stop the whole send, not just skip the conflicting address.
     _team_send(row).click()
     expect(row.get_by_text("This address conflicts with another school's contact.", exact=False)).to_be_visible()
     assert not ScorecardAttempt.objects.exists()
@@ -553,12 +552,24 @@ def test_poll_preserves_inline_draft_and_another_teams_progress_does_not_stale_i
     expect(draft).to_have_value("draft@example.edu")
     expect(contact).to_contain_text("SMTP started")
     expect(contact).to_contain_text("Relay acknowledgement unavailable")
+    questions = []
+
+    def decline(dialog: Dialog) -> None:
+        questions.append(dialog.message)
+        dialog.dismiss()
+
+    page.remove_listener("dialog", _accept_dialog)
+    page.once("dialog", decline)
+    contact.get_by_role("button", name="Record Accepted", exact=True).click()
+    assert "Discard unsaved address edits for Team 02?" in questions[0]
+    expect(draft).to_have_value("draft@example.edu")
+    draft.fill(other_address)
+    page.on("dialog", _accept_dialog)
     contact.get_by_role("button", name="Record Accepted", exact=True).click()
     expect(page).to_have_url(f"{event_url}#team-1-school-{info.school_id}")
     expect(contact.get_by_text("Confirmed accepted", exact=True)).to_be_visible()
     assert ScorecardAttempt.objects.count() == 2
 
-    # This tab still has Team 02's token from before Team 01's worker or reconciliation changes.
     _team_send(_team_row(untouched_tab, other_info)).click()
     expect(untouched_tab.get_by_text("Scorecard delivery in progress", exact=True)).to_be_visible()
     queued = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)

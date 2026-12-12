@@ -80,13 +80,14 @@ def _dispatch_context(overview: DispatchOverview) -> dict[str, object]:
             if not recipient.enabled:
                 continue
             addresses += 1
-            sent += recipient.outcome == ScorecardAttempt.Status.ACCEPTED
+            sent += recipient.effective_status == ScorecardAttempt.Status.ACCEPTED
             attention += recipient.needs_attention
     return {
         "overview": overview,
         "address_count": addresses,
         "sent_count": sent,
         "attention_count": attention,
+        "address_limit": ScorecardDeliveryActionForm.address_limit,
         "can_queue": any(row.bulk_recipients for row in overview.rows),
         "dispatch_form": ScorecardDispatchForm() if overview.live else None,
     }

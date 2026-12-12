@@ -2,7 +2,8 @@
     <div {% if recipient %}role="group" aria-label="{{ recipient.address }}"{% endif %}
          {% if spaced %}class="mt-10"{% endif %}>
         {% if ordinal and overview.live and row.can_edit %}
-            <input type="email"
+            <input type="text"
+                   inputmode="email"
                    id="{{ team_form_id }}-email-{{ ordinal }}"
                    name="addresses"
                    form="{{ team_form_id }}"

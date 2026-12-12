@@ -450,10 +450,11 @@ Gold can queue eligible scorecards and resume paused deliveries from Scorecard D
 new mail or resume paused deliveries; already queued mail can still go out. The old `SCORECARD_DELIVERY_ENABLED=false`
 setting no longer blocks submissions.
 
-Before a worker rollback or a change to or from the detached bulk sender:
+Before mixing sender versions or rolling back a worker:
 
-1. Block POSTs to all scorecard mail routes at ingress, including the old bulk and team forms and the current
-   event queue, team action and resume routes. Drain requests the old web replicas already accepted,
+1. Block POSTs to all scorecard mail routes at ingress, including the old bulk and team forms, the retired
+   `team/<team_number>/school/<school_id>/scorecard/email/send/` route and the current event queue, team action
+   and resume routes. Drain requests the old web replicas already accepted,
    then let any detached sends finish; closing a browser tab does not cancel a send. Drain or resolve outstanding
    jobs before stopping the worker. Check uncertain outcomes against the relay instead of retrying the batch.
 2. Apply migrations and replace the worker without overlap (one replica, `Recreate`). Starting a second worker
@@ -474,7 +475,7 @@ On an open event with a locked roster, **Send Scorecards** queues eligible schoo
 earlier delivery receipt. It skips edited addresses. An address may receive another copy if earlier mail went unrecorded.
 New cards use saved school results if any exist; otherwise they use ranked live standings for eligible slots.
 Edit the email fields in a team's row and save without sending, or use **Send** or **Resend** to save the addresses
-and send the current card to every listed address, including those that received an earlier copy.
+and send the current card to every filled email field (up to ten), including earlier recipients.
 Close Out does not reopen mail delivery.
 
 On **Scorecard Delivery**, each address shows its latest status and, when recorded, the request time and any earlier

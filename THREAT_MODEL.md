@@ -40,8 +40,9 @@ during an event.
    Mail records (`web/scoring/models.py` `ScorecardPayload`, `ScorecardRecipient`, `ScorecardAttempt`) remain in
    PostgreSQL after Close Out; protect database backups as school records. The event delivery page and its status
    fragment require Gold and disable caching. Old team links check the event/team/school before redirecting
-   (`web/scoring/views/export.py`). A school queue requires a Gold, CSRF-protected POST; `queue_unsent` checks
-   the roster token and exact team/school pair in the active event under the roster lock (`web/scoring/dispatch.py`).
+   (`web/scoring/views/export.py`). Both queue actions require Gold and a CSRF-protected POST. Under the roster
+   lock, `queue_unsent` checks the event roster token; `delivery_action` checks the selected event, team, school
+   and row token for address edits and team sends (`web/scoring/dispatch.py`).
    Dispatch tokens detect stale state; they do not encrypt stored mail.
 7. **`SECRET_KEY` and sessions**: sign sessions, CSRF tokens and OAuth state.
 8. **Registrant contact details**: school contact names and email addresses.
@@ -281,7 +282,8 @@ queue Zulip fills with the messages in the streams the bot is subscribed to, so 
    the image runs as uid 1001, not root (`Dockerfile`). Each web container migrates under a Postgres advisory lock, so
    replicas take turns (`web/core/management/commands/prepare_database.py` `Command.handle`).
    Before mixing sender versions, block POSTs to all scorecard mail routes at ingress, including the old bulk and
-   team forms and the current event queue, school queue, address action and resume routes (`web/scoring/urls.py`).
+   team forms, the retired school queue and the current event queue, team action and resume routes
+   (`web/scoring/urls.py`).
    Drain requests already accepted by the old web replicas, then wait for detached sends before migrating or
    retiring those replicas. A route hold does not stop queued or in-flight work; drain or reconcile it before
    rolling back the worker. Reopen only after migration and replacement.

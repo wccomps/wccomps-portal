@@ -586,11 +586,7 @@ p.help {
     outline: 2px solid var(--link-fg);
     outline-offset: -2px;
 }
-#email_preview details[open] {
-    flex-basis: 100%;
-    min-inline-size: 0;
-}
-#email_preview input[type="email"] {
+#email_preview input[name="addresses"] {
     box-sizing: border-box;
     width: 100%;
 }
@@ -936,7 +932,6 @@ fieldset:has([required]) > legend.required::after,
     background: var(--darkened-bg, #f8f8f8);
     border-bottom: 1px solid var(--hairline-color, #ddd);
 }
-/* c-page_header's h1, styled as breadcrumb text */
 #content .breadcrumbs h1 {
     display: inline;
     margin: 0;

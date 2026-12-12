@@ -5,7 +5,7 @@ if (notices?.childElementCount && feedbackSlot) {
     notices.scrollIntoView({block: 'nearest'});
 }
 
-const scorecardAddress = 'input[type="email"][name="addresses"]';
+const scorecardAddress = 'input[name="addresses"]';
 const scorecardOverview = '[data-scorecard-overview]';
 const scorecardBulk = '[data-scorecard-bulk]';
 
@@ -65,12 +65,10 @@ document.addEventListener('click', (event) => {
     count.value = String(Number(count.value) + 1);
     const wrapper = document.createElement('div');
     wrapper.className = 'mt-10';
-    const input = document.createElement('input');
-    input.type = 'email';
-    input.name = 'addresses';
-    input.maxLength = 254;
-    input.autocomplete = 'off';
-    input.setAttribute('form', form.id);
+    const input = document.getElementById(form.id + '-email-1').cloneNode();
+    input.id = `${form.id}-email-${count.value}`;
+    input.defaultValue = input.value = '';
+    if (count.value === form.dataset.addressLimit) add.hidden = true;
     input.setAttribute('aria-label', `Email ${count.value} for ${form.dataset.teamLabel}`);
     input.dataset.scorecardExtra = '';
     wrapper.append(input);
@@ -85,12 +83,12 @@ window.addEventListener('click', (event) => {
         const form = button.form;
         const addresses = [];
         for (const control of form.elements) {
-            if (control.name === 'addresses' && control.value) addresses.push(control.value);
+            if (control.name === 'addresses' && control.value.trim()) addresses.push(control.value.trim());
         }
         const {teamLabel, schoolName} = form.dataset;
         const resend = button.dataset.scorecardSend === 'resend';
         button.dataset.confirm = addresses.length ?
-            `${resend ? 'Resend' : 'Send'} the current scorecard and advisory for ${teamLabel} (${schoolName}) to ${addresses.join(', ')}?${resend ? ' This may duplicate earlier mail.' : ''}` :
+            `${resend ? 'Resend' : 'Send'} the current scorecard and advisory for ${teamLabel} (${schoolName}) to ${addresses.join(', ')}?${button.dataset.possibleDuplicate === 'yes' ? ' This may duplicate earlier mail.' : ''}` :
             '';
     } else if (event.target.closest(`${scorecardBulk} button[type="submit"]`)) {
         const overview = event.target.closest(scorecardOverview);
@@ -99,6 +97,21 @@ window.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopImmediatePropagation();
     }
+    const submit = event.target.closest('button[type="submit"]');
+    const overview = submit?.closest(scorecardOverview);
+    if (!overview) return;
+    const guard = submit.form.dataset.confirm ? submit.form : submit;
+    if (!button) {
+        guard.dataset.question ??= guard.dataset.confirm || '';
+        guard.dataset.confirm = guard.dataset.question;
+    }
+    const drafts = new Set();
+    for (const input of overview.querySelectorAll(scorecardAddress)) {
+        if (input.form !== submit.form && addressEdited(input)) drafts.add(input.form.dataset.teamLabel);
+    }
+    if (drafts.size) {
+        guard.dataset.confirm = `${guard.dataset.confirm} Discard unsaved address edits for ${[...drafts].join(', ')}?`.trim();
+    }
 }, true);
 
 document.addEventListener('submit', (event) => {
@@ -106,7 +119,7 @@ document.addEventListener('submit', (event) => {
     if (form.matches(scorecardBulk) && hasAddressEdits(form.closest(scorecardOverview))) {
         event.preventDefault();
     } else if (form.matches('[data-scorecard-team]') && event.submitter?.value === 'send_team' &&
-        !Array.prototype.some.call(form.elements, control => control.name === 'addresses' && control.value)) {
+        !Array.prototype.some.call(form.elements, control => control.name === 'addresses' && control.value.trim())) {
         event.preventDefault();
         const input = document.getElementById(form.id + '-email-1');
         input.setCustomValidity('Enter at least one email address before sending.');
@@ -116,8 +129,7 @@ document.addEventListener('submit', (event) => {
 });
 
 document.addEventListener('formdata', (event) => {
-    if (event.target.matches(scorecardBulk) ||
-        (event.target.matches('[data-scorecard-team]') && event.formData.get('action') === 'send_team')) {
+    if (event.target.matches('[data-scorecard-team]') && event.formData.get('action') === 'send_team') {
         const advisory = document.getElementById('id_custom_message');
         if (advisory) event.formData.set('custom_message', advisory.value);
     }
@@ -138,18 +150,15 @@ function keepScorecardControls(event) {
     const open = Array.from(target.querySelectorAll('details[data-scorecard-passive][open]'), detail => detail.id);
     let fragment;
     for (const input of target.querySelectorAll(scorecardAddress)) {
-        if (input !== focused && !addressEdited(input) && !('scorecardExtra' in input.dataset)) continue;
+        if (!addressEdited(input) && !('scorecardExtra' in input.dataset)) continue;
         if (!fragment) {
             fragment = document.createElement('template');
             fragment.innerHTML = event.detail.serverResponse;
         }
-        // Keep the row's reviewed token and original address statuses along with the draft.
-        // Other teams' rows and the summary can still refresh.
+        // Preserve the draft only while the reviewed team and its token are unchanged.
         const replacement = fragment.content.getElementById(input.closest('tr').id);
-        if (!replacement) {
-            event.preventDefault();
-            return;
-        }
+        const token = replacement?.querySelector('[data-scorecard-team] [name="token"]');
+        if (token?.value !== input.form.elements.namedItem('token').value) continue;
         // The preserved row already contains its feedback node; don't move it separately.
         replacement.querySelectorAll('[hx-preserve]').forEach(child => child.removeAttribute('hx-preserve'));
         replacement.setAttribute('hx-preserve', '');
@@ -170,7 +179,9 @@ document.addEventListener('htmx:afterSwap', (event) => {
         const detail = document.getElementById(id);
         if (detail) detail.open = true;
     }
-    if (state.focused && document.activeElement === document.body) state.focused.focus({preventScroll: true});
+    if (state.focused && document.activeElement === document.body) {
+        document.getElementById(state.focused.id)?.focus({preventScroll: true});
+    }
 });
 
 refreshAddressControls();
