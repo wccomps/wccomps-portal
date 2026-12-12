@@ -314,7 +314,7 @@ def test_old_default_requires_explicit_opt_in_and_keeps_unresolved_history(event
     row = _row()
     restored = _recipient(row)
     assert restored.latest == original and not restored.can_resend
-    assert "Attempt recorded under an earlier address entry" in _address_status(restored)
+    assert "Attempt recorded under another entry for this address" in _address_status(restored)
     _act(event, row, _recipient(row, enabled=False), "reconcile_failed", confirm=True)
     row = _row()
     _act(event, row, _recipient(row), "resend", confirm=True)

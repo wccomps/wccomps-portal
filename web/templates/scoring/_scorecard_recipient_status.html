@@ -26,7 +26,7 @@
         {% if recipient.latest.address != recipient.address %}
             · Attempt addressed to {{ recipient.latest.address }}
         {% elif recipient.latest.recipient_id != recipient.id %}
-            · Attempt recorded under an earlier address entry
+            · Attempt recorded under another entry for this address
         {% endif %}
     </div>
     {% if recipient.latest.detail and not recipient.latest.reconciliation %}
