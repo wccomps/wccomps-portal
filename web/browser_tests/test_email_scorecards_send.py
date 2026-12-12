@@ -399,8 +399,6 @@ def test_compact_delivery_rows_keep_history_and_actions_with_their_addresses(del
         assert left["x"] + left["width"] <= right["x"]
         assert left["y"] == pytest.approx(right["y"], abs=1)
     else:
-        header = heading.bounding_box()
-        assert header is not None and header["y"] + header["height"] <= first["y"]
         upper, lower = sorted((first, second), key=lambda box: box["y"])
         assert upper["y"] + upper["height"] <= lower["y"]
         assert upper["x"] == pytest.approx(lower["x"], abs=1)

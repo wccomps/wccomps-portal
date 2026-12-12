@@ -609,20 +609,6 @@ p.help {
 #scorecard-delivery-status button {
     white-space: normal;
 }
-@media (max-width: 767px) {
-    #email_preview, #email_preview tbody, #email_preview tbody tr, #email_preview tbody :is(th, td) {
-        display: block;
-    }
-    #email_preview colgroup { display: none; }
-    /* Keep the column headings available to screen readers in the stacked layout. */
-    #email_preview thead {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip-path: inset(50%);
-    }
-}
 
 .action-box-warning {
     background: var(--warning-alert-bg);

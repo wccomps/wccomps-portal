@@ -1,5 +1,5 @@
 {% load cotton %}
-<th scope="row" role="rowheader" class="text-left">
+<th scope="row" class="text-left">
     <a href="#{{ row_id }}">Team {{ row.team_number|stringformat:"02d" }}</a>
     <div>{{ row.school_name }}</div>
     <div id="{{ row_id }}-feedback" hx-preserve></div>
