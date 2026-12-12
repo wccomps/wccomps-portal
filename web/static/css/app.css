@@ -603,6 +603,30 @@ p.help {
     text-transform: none;
     letter-spacing: normal;
 }
+#email_preview [data-scorecard-add] {
+    padding: 2px 0;
+    background: none;
+    border: 0;
+    color: var(--link-fg);
+    text-decoration: underline;
+    font-size: 12px;
+}
+@media (max-width: 767px) {
+    #email_preview thead {
+        position: absolute;
+        clip-path: inset(50%);
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+    }
+    #email_preview tbody tr {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+    #email_preview tbody td:not(:first-of-type) {
+        grid-column: 1 / -1;
+    }
+}
 #scorecard-delivery-status {
     overflow-wrap: anywhere;
 }
@@ -913,7 +937,7 @@ fieldset:has([required]) > legend.required::after,
     border-bottom: 1px solid var(--hairline-color, #ddd);
 }
 /* c-page_header's h1, styled as breadcrumb text */
-.breadcrumbs h1 {
+#content .breadcrumbs h1 {
     display: inline;
     margin: 0;
     padding: 0;

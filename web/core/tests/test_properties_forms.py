@@ -733,6 +733,17 @@ CASES = [
     ),
     FormCase(
         ScorecardDeliveryActionForm,
+        valid_examples=(
+            {
+                "event_id": "1",
+                "school_id": "1",
+                "token": "reviewed-row",
+                "confirm": "1",
+                "action": "send_team",
+                "address_count": "3",
+                "addresses": ["coach@example.edu", "", "alternate@example.edu"],
+            },
+        ),
         use=posts_to(lambda w: reverse("scoring:scorecard_delivery_action", args=[w.teams[0].team_number])),
         example_scope=isolated_scorecard_ledger,
     ),

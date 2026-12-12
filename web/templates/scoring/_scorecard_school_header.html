@@ -3,30 +3,13 @@
     <a href="#{{ row_id }}">Team {{ row.team_number|stringformat:"02d" }}</a>
     <div>{{ row.school_name }}</div>
     <div id="{{ row_id }}-feedback" hx-preserve></div>
-    {% if row.processing %}
-        <c-badge variant="info">Delivery in progress</c-badge>
-    {% endif %}
     {% if overview.live %}
         <div class="d-flex flex-wrap items-center gap-10">
-            {% if row.new_delivery_blocker %}
-                <c-badge variant="warning">{{ row.new_delivery_blocker }}</c-badge>
-            {% else %}
-                {% if row.current_saved %}
-                    <c-badge variant="info">Current card: saved result</c-badge>
-                {% else %}
-                    <a href="{% url 'leaderboard_scorecard' row.team_number %}"
-                       aria-label="View scorecard for Team {{ row.team_number|stringformat:'02d' }}">View scorecard</a>
-                {% endif %}
-                {% if row.has_capture %}
-                    <c-badge variant="neutral">Captured scorecard on file</c-badge>
-                {% endif %}
-            {% endif %}
-            {% if row.can_edit %}
-                {% include "scoring/_scorecard_address_editor.html" with recipient=None field_id=edit_prefix|add:"new-address" address_label="New delivery address" %}
-            {% endif %}
-            {% if row.bulk_recipients %}
-                {% url 'scoring:queue_team_scorecard_delivery' row.team_number row.school_id as queue_url %}
-                {% include "scoring/_scorecard_queue_controls.html" %}
+            {% if row.current_saved %}
+                <span class="text-muted">Current card: saved result</span>
+            {% elif not row.new_delivery_blocker %}
+                <a href="{% url 'leaderboard_scorecard' row.team_number %}"
+                   aria-label="View scorecard for Team {{ row.team_number|stringformat:'02d' }}">View scorecard</a>
             {% endif %}
         </div>
     {% endif %}

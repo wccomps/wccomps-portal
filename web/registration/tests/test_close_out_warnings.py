@@ -66,26 +66,26 @@ def test_finished_work_emailed_and_unchanged_has_no_warnings(event):
 
 @pytest.mark.django_db(transaction=True)
 def test_one_tracked_send_does_not_complete_the_event_and_changed_cards_still_warn(event):
-    from scoring.dispatch import dispatch_overview, queue_unsent
+    from scoring.dispatch import delivery_action, dispatch_overview, queue_unsent
     from scoring.models import ScorecardAttempt
 
     from registration.stage import event_stage
 
-    def queue(team_number):
-        overview = dispatch_overview()
-        school = event.team_assignments.get(team__team_number=team_number).school_id if team_number else None
-        return queue_unsent(
-            event_id=event.pk,
-            roster_token=overview.roster_token,
-            actor="gold",
-            team_school=(team_number, school) if team_number else None,
-        )
-
-    assert queue(1) == 1
+    row = dispatch_overview().rows[0]
+    delivery_action(
+        event_id=event.pk,
+        team_number=row.team_number,
+        school_id=row.school_id,
+        token=row.token,
+        action="send_team",
+        actor="gold",
+        confirm=True,
+        addresses=tuple(r.address if r else "" for r in row.email_slots),
+    )
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED)
     assert not event_stage().scorecards_emailed
     assert close_out_warnings(event)
-    assert queue(None) == 1
+    assert queue_unsent(event_id=event.pk, roster_token=dispatch_overview().roster_token, actor="gold") == 1
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED)
     assert event_stage().scorecards_emailed
     assert close_out_warnings(event) == []

@@ -434,7 +434,6 @@ class ApproveInjectFeedbackForm(forms.Form):
 class ScorecardDispatchForm(forms.Form):
     roster_token = forms.CharField(widget=forms.HiddenInput)
     event_id = forms.IntegerField(min_value=1, widget=forms.HiddenInput)
-    school_id = forms.IntegerField(required=False, min_value=1, widget=forms.HiddenInput)
     confirm = forms.BooleanField(required=True, widget=forms.HiddenInput)
     custom_message = forms.CharField(
         label="Advisory message",
@@ -452,12 +451,8 @@ class ScorecardDeliveryActionForm(forms.Form):
     token = forms.CharField(widget=forms.HiddenInput)
     action = forms.ChoiceField(
         choices=[
-            ("add", "Add"),
-            ("edit", "Edit"),
-            ("remove", "Remove"),
-            ("send", "Send scorecard"),
-            ("resend", "Resend captured scorecard"),
-            ("send_current", "Send current scorecard"),
+            ("send_team", "Send team scorecard"),
+            ("save_team", "Save addresses"),
             ("cancel_paused", "Cancel paused delivery"),
             ("reconcile_accepted", "Confirm accepted"),
             ("reconcile_failed", "Confirm not accepted"),
@@ -465,8 +460,17 @@ class ScorecardDeliveryActionForm(forms.Form):
     )
     recipient_id = forms.IntegerField(required=False, min_value=1, widget=forms.HiddenInput)
     attempt_id = forms.IntegerField(required=False, min_value=1, widget=forms.HiddenInput)
-    source_address = forms.EmailField(required=False, max_length=254, widget=forms.HiddenInput)
-    address = forms.EmailField(required=False, max_length=254)
+    address_count = forms.IntegerField(required=False, min_value=2, widget=forms.HiddenInput)
+    addresses = forms.Field(required=False, widget=forms.MultipleHiddenInput)
+
+    def clean_addresses(self) -> tuple[str, ...]:
+        addresses = self.cleaned_data["addresses"] or []
+        if self.cleaned_data.get("action") not in {"send_team", "save_team"}:
+            return ()
+        if self.cleaned_data.get("address_count") != len(addresses):
+            raise forms.ValidationError("Some address fields are missing. Reload the team and try again.")
+        email = forms.EmailField(required=False, max_length=254)
+        return tuple(email.clean(value) for value in addresses)
 
 
 class ScorecardResumeForm(forms.Form):

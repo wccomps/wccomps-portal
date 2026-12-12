@@ -453,7 +453,7 @@ setting no longer blocks submissions.
 Before a worker rollback or a change to or from the detached bulk sender:
 
 1. Block POSTs to all scorecard mail routes at ingress, including the old bulk and team forms and the current
-   event queue, school queue, address action and resume routes. Drain requests the old web replicas already accepted,
+   event queue, team action and resume routes. Drain requests the old web replicas already accepted,
    then let any detached sends finish; closing a browser tab does not cancel a send. Drain or resolve outstanding
    jobs before stopping the worker. Check uncertain outcomes against the relay instead of retrying the batch.
 2. Apply migrations and replace the worker without overlap (one replica, `Recreate`). Starting a second worker
@@ -470,10 +470,11 @@ processes before migrating. The migration locks any already-open event, even in 
 reconcile scored slots with no assigned school on the previous release. Resume writes and scheduled Starts only
 with roster-aware processes.
 
-On an open event with a locked roster, **Send Scorecards** queues eligible addresses without a recorded attempt or
-earlier delivery receipt. An otherwise eligible address may receive another copy if earlier delivery was not recorded.
+On an open event with a locked roster, **Send Scorecards** queues eligible school contacts without an attempt or
+earlier delivery receipt. It skips edited addresses. An address may receive another copy if earlier mail went unrecorded.
 New cards use saved school results if any exist; otherwise they use ranked live standings for eligible slots.
-Use **Send Current Scorecard** beside one address to send a revised card without changing another address's copy.
+Edit the email fields in a team's row and save without sending, or use **Send** or **Resend** to save the addresses
+and send the current card to every listed address, including those that received an earlier copy.
 Close Out does not reopen mail delivery.
 
 On **Scorecard Delivery**, each address shows its latest status and, when recorded, the request time and any earlier
@@ -484,7 +485,6 @@ records for that address before reconciling it. Do not resend an entire event to
 Earlier bulk totals are not per-address records. An explicit authentication refusal pauses new submissions for
 that event; work already submitted may still finish. Fix the worker or relay configuration before resuming.
 If a paused destination is no longer correct, cancel that paused attempt before resuming eligible deliveries.
-Sending corrected scores is a separate, deliberate action from resending a captured scorecard.
 
 ### Error alerts
 
