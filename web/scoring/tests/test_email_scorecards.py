@@ -17,8 +17,11 @@ from registration.tests.shown import legacy_bulk_receipt
 from core.models import AuditLog, QueuedTask
 from core.queued_tasks import SendScorecardTeam
 from core.tests.roles import role_user
+from scoring.calculator import compute_standings, get_standing
 from scoring.models import ScorecardAttempt, ScorecardDispatch, ScoringExclusion, ScoringTemplate, ServiceScore
+from scoring.scorecard import build_scorecard_context
 from scoring.scorecard_pdf import render_pdf
+from scoring.snapshot import serialize_scorecard
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -62,6 +65,11 @@ def _team_row(content, info):
     fragment = _team_fragment(info)
     (row,) = re.findall(rb'<tr\b[^>]*\bid="' + fragment.encode() + rb'"[^>]*>.*?</tr>', content, re.DOTALL)
     return row
+
+
+def _visible_school_header(row):
+    header = row.split(b"</th>", 1)[0]
+    return re.sub(rb"<details\b[^>]*>.*?</details>", b"", header, flags=re.DOTALL)
 
 
 def _hidden_fields(markup):
@@ -199,6 +207,42 @@ def test_legacy_bulk_receipt_is_not_address_evidence(client, roster):
     assert ScorecardAttempt.objects.filter(address=info.contact_email).count() == 1
 
 
+def test_school_rows_show_live_links_then_saved_result_and_omitted_school_refusal(client, roster):
+    event, (first, second, _) = roster
+    url = _event_url(event)
+    first_link, second_link = (
+        f'href="{reverse("leaderboard_scorecard", args=[info.team.team_number])}"'.encode() for info in (first, second)
+    )
+    page = client.get(url).content
+    first_header = _visible_school_header(_team_row(page, first))
+    second_header = _visible_school_header(_team_row(page, second))
+    assert first_link in first_header and first_link not in second_header
+    assert second_link in second_header and second_link not in first_header
+
+    standings = compute_standings()
+    standing = get_standing(first.team.team_number, standings)
+    event.results.create(
+        school_id=first.school_id,
+        team_number=first.team.team_number,
+        rank=standing.rank,
+        total_score=standing.total_score,
+        scorecard=serialize_scorecard(build_scorecard_context(standing, standings)),
+    )
+    ServiceScore.objects.filter(team=first.team).update(service_points=Decimal("925"))
+    page = client.get(url).content
+    saved = _team_row(page, first)
+    omitted = _team_row(page, second)
+    assert b"Current card: saved result" in _visible_school_header(saved)
+    assert b"This school has no recorded final scorecard." in _visible_school_header(omitted)
+    assert first_link not in saved and second_link not in omitted
+    assert b"Send to coach@example.org" not in omitted
+
+    _bulk_post(client, event, reviewed=_bulk_fields(page))
+    attempts = ScorecardAttempt.objects.select_related("payload")
+    assert {attempt.address for attempt in attempts} == {first.contact_email, first.secondary_email}
+    assert all(f"Total Score: {standing.total_score:.2f}" in attempt.payload.text_body for attempt in attempts)
+
+
 def test_setup_live_scores_cannot_be_sent_but_addresses_remain_editable(client, roster):
     event, (info, _, _) = roster
     url = _event_url(event)
@@ -208,7 +252,7 @@ def test_setup_live_scores_cannot_be_sent_but_addresses_remain_editable(client, 
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.SETUP)
     page = client.get(url).content
     row = _team_row(page, info)
-    assert b"Live scorecard mail is not available before Start." in row
+    assert b"Live scorecard mail is not available before Start." in _visible_school_header(row)
     assert b"Send Current Scorecard" not in row
     assert b"Send to coach@example.edu" not in row
     assert b"Add Address" in row
@@ -239,7 +283,7 @@ def test_legacy_event_shows_existing_delivery_outcomes_alongside_the_current_act
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
 
     page = client.get(_event_url(event)).content
-    assert b"Scorecard source" in page
+    assert b"Captured scorecard on file" in _visible_school_header(_team_row(page, second))
     assert b"Send Current Scorecard to coach@example.org" in _team_row(page, second)
     assert b"Confirmed accepted" in _team_row(page, first)
     assert b"Not accepted by mail relay" in _team_row(page, first)
@@ -510,6 +554,8 @@ def test_archived_team_link_never_exposes_the_next_events_school(client, roster)
     assert b"Add Address" not in row
     assert b"Event closed" in history
     assert b"Send Current Scorecard to coach@example.edu" not in row
+    assert reverse("leaderboard_scorecard", args=[info.team.team_number]).encode() not in row
+    assert b"Captured scorecard on file" not in row
     assert client.get(_team_url(event, replacement)).status_code == 404
     assert client.get(_team_url(next_event, info)).status_code == 404
     current = client.get(reverse("scoring:email_scorecard", args=[info.team.team_number]))

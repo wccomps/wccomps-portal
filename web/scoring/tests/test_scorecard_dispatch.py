@@ -314,6 +314,7 @@ def test_old_default_requires_explicit_opt_in_and_keeps_unresolved_history(event
     row = _row()
     restored = _recipient(row)
     assert restored.latest == original and not restored.can_resend
+    assert "Attempt recorded under another entry for this address" in _address_status(restored)
     _act(event, row, _recipient(row, enabled=False), "reconcile_failed", confirm=True)
     row = _row()
     _act(event, row, _recipient(row), "resend", confirm=True)
@@ -710,8 +711,10 @@ def test_archived_status_preserves_earlier_delivery_across_address_changes(
     for recipient in (_recipient(archived, ASCII_ADDRESS), _recipient(archived, UNICODE_ADDRESS, enabled=False)):
         status = _address_status(recipient)
         if send_current:
-            assert "Not accepted by mail relay" in status and "Delivered (earlier mail)" not in status
-            assert attempt.detail not in status
+            assert "Not accepted by mail relay" in status
+            assert "Delivered (earlier mail)" in status
+            assert attempt.detail in status
+            assert (f"Attempt addressed to {attempt.address}" in status) == (recipient.address != attempt.address)
         else:
             assert "Delivered (earlier mail)" in status
         assert not (recipient.can_send or recipient.can_resend or recipient.can_send_current)

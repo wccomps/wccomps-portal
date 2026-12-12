@@ -382,7 +382,7 @@ def _recipient_rows(  # noqa: PLR0913
                 address,
                 key,
                 enabled,
-                attempts,
+                [latest, *attempts] if latest and latest.recipient_id != pk else attempts,
                 latest,
                 legacy_untracked,
                 legacy_delivered,
@@ -443,7 +443,7 @@ def _delivery_row(  # noqa: PLR0913
     elif source_error:
         new_delivery_blocker = source_error
     elif not ranked:
-        new_delivery_blocker = "New deliveries can be queued only for ranked teams. This team is not ranked."
+        new_delivery_blocker = "This team is not ranked."
     working = team_number in busy_teams
     paused = bool(dispatch and dispatch.paused_at)
     sendable = not new_delivery_blocker and not working and not paused

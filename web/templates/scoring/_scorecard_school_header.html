@@ -1,30 +1,25 @@
+{% load cotton %}
 <th scope="row" class="text-left">
     <a href="#{{ row_id }}">Team {{ row.team_number|stringformat:"02d" }}</a>
     <div>{{ row.school_name }}</div>
     <div id="{{ row_id }}-feedback" hx-preserve></div>
     {% if row.processing %}
-        <p>Delivery in progress</p>
+        <c-badge variant="info">Delivery in progress</c-badge>
     {% endif %}
     {% if overview.live %}
         <div class="d-flex flex-wrap items-center gap-10">
-            {% if not row.new_delivery_blocker %}
-                <details id="{{ row_id }}-card" data-scorecard-passive>
-                    <summary id="{{ row_id }}-card-summary">Scorecard source</summary>
-                    {% if row.current_saved %}
-                        <p>Current scorecards use this school's saved event result, not the live leaderboard.</p>
-                    {% else %}
-                        <p><a href="{% url 'leaderboard_scorecard' row.team_number %}">View Current Team {{ row.team_number|stringformat:"02d" }} Scorecard</a></p>
-                    {% endif %}
-                    {% if row.has_capture %}
-                        <p>Resending uses a captured scorecard.</p>
-                    {% endif %}
-                    <p>Sending the current scorecard captures a new card with the event advisory for the selected address only.</p>
-                </details>
+            {% if row.new_delivery_blocker %}
+                <c-badge variant="warning">{{ row.new_delivery_blocker }}</c-badge>
             {% else %}
-                <details id="{{ row_id }}-blocker" data-scorecard-passive>
-                    <summary id="{{ row_id }}-blocker-summary">New delivery unavailable</summary>
-                    <p>{{ row.new_delivery_blocker }}</p>
-                </details>
+                {% if row.current_saved %}
+                    <c-badge variant="info">Current card: saved result</c-badge>
+                {% else %}
+                    <a href="{% url 'leaderboard_scorecard' row.team_number %}"
+                       aria-label="View scorecard for Team {{ row.team_number|stringformat:'02d' }}">View scorecard</a>
+                {% endif %}
+                {% if row.has_capture %}
+                    <c-badge variant="neutral">Captured scorecard on file</c-badge>
+                {% endif %}
             {% endif %}
             {% if row.can_edit %}
                 {% include "scoring/_scorecard_address_editor.html" with recipient=None field_id=edit_prefix|add:"new-address" address_label="New delivery address" %}
