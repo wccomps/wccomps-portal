@@ -13,11 +13,9 @@
 {% if recipient.legacy_delivered %}
     <c-badge variant="success">Delivered (earlier mail)</c-badge>
 {% elif not recipient.latest %}
-    {% if recipient.legacy_untracked %}
-        <c-badge variant="neutral">No delivery record</c-badge>
-    {% else %}
-        <c-badge variant="neutral">No attempt recorded</c-badge>
-    {% endif %}
+    <c-badge variant="neutral">
+        {% if recipient.legacy_untracked %}No delivery record{% else %}No attempt recorded{% endif %}
+    </c-badge>
 {% endif %}
 {% if not recipient.enabled %}<c-badge variant="neutral">Inactive address</c-badge>{% endif %}
 {% if recipient.latest %}
