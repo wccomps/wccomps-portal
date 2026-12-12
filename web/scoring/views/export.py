@@ -180,7 +180,6 @@ def queue_scorecard_delivery(
             actor=request.user.get_username(),
             custom_message=form.cleaned_data["custom_message"],
             team_school=(team_number, school_id) if team_number is not None and school_id is not None else None,
-            confirm_legacy=form.cleaned_data["confirm_legacy"],
         )
     except DispatchConflictError as exc:
         messages.error(request, str(exc))

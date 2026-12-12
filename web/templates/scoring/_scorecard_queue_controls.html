@@ -1,8 +1,9 @@
 {% load cotton %}
 <c-button type="submit"
+          name="confirm"
+          value="1"
           form="scorecard-dispatch-form"
           formaction="{{ queue_url }}"
-          variant="primary"
-          data-confirm="{% if not overview.legacy %}Queue delivery to eligible school contact addresses for this {% if row %}team{% else %}event{% endif %}? This skips manually added or changed addresses and addresses with a recorded delivery or attempt.{% endif %}">
-    {% if row %}Queue Team Scorecard{% else %}Queue Scorecards{% endif %}
+          variant="primary">
+    {% if row %}Send Team Scorecard{% else %}Send Scorecards{% endif %}
 </c-button>

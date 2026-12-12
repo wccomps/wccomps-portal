@@ -73,7 +73,7 @@ def test_delivery_progress_after_reload_and_resend_only_the_selected_address(del
     page.goto(origin + reverse("scoring:email_scorecards"))
     page.get_by_text("Add an advisory message", exact=True).click()
     page.get_by_label("Advisory message").fill("Review the scoring notes.")
-    page.get_by_role("button", name="Queue Scorecards").click()
+    page.get_by_role("button", name="Send Scorecards", exact=True).click()
     expect(page).to_have_url(origin + reverse("scoring:event_scorecard_delivery", args=[event.pk]))
     page.reload()
     expect(page.get_by_text("Scorecard delivery in progress", exact=False)).to_be_visible()
@@ -147,7 +147,7 @@ def test_first_individual_delivery_while_stopped_captures_the_advisory_for_the_s
 def test_auth_pause_poll_keeps_gold_advisory_draft(delivery_page):
     page, origin, event, _info = delivery_page
     page.goto(origin + reverse("scoring:event_scorecard_delivery", args=[event.pk]))
-    page.get_by_role("button", name="Queue Scorecards").click()
+    page.get_by_role("button", name="Send Scorecards", exact=True).click()
     summary = page.get_by_text("Add an advisory message", exact=True)
     summary.click()
     advisory = page.get_by_label("Advisory message")
@@ -164,7 +164,7 @@ def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(deli
     page, origin, event, info = delivery_page
     event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
     page.goto(event_url)
-    page.get_by_role("button", name="Queue Scorecards").click()
+    page.get_by_role("button", name="Send Scorecards", exact=True).click()
     expect(page.get_by_text("Scorecard delivery in progress", exact=False)).to_be_visible()
     expect(page.get_by_role("button", name="Resume Delivery")).to_have_count(0)
 
@@ -223,7 +223,7 @@ def test_current_delivery_to_legacy_receipt_address_shows_history_after_attempt(
     history = contact.get_by_label(f"Submission history for {info.contact_email}", exact=True)
     expect(contact.get_by_text("Delivered (earlier mail)", exact=True)).to_be_visible()
     expect(history).to_have_count(0)
-    expect(page.get_by_role("button", name="Queue Scorecards", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Send Scorecards", exact=True)).to_be_visible()
     expect(_recipient(row, info.secondary_email).get_by_text("No delivery record", exact=True)).to_be_visible()
     expect(contact.get_by_role("button", name=f"Resend Captured Scorecard to {info.contact_email}")).to_have_count(0)
     send = contact.get_by_role("button", name=f"Send Current Scorecard to {info.contact_email}", exact=True)
@@ -260,7 +260,7 @@ def test_current_delivery_to_legacy_receipt_address_shows_history_after_attempt(
 def test_earlier_receipt_stays_in_team_history_after_newer_attempt(delivery_page):
     page, origin, event, info = delivery_page
     page.goto(origin + reverse("scoring:event_scorecard_delivery", args=[event.pk]))
-    page.get_by_role("button", name="Queue Scorecards").click()
+    page.get_by_role("button", name="Send Scorecards", exact=True).click()
     expect(page.get_by_text("Scorecard delivery in progress", exact=False)).to_be_visible()
 
     ScorecardDispatch.objects.filter(event=event).update(legacy=True)
@@ -499,57 +499,15 @@ def test_closing_the_keyboard_editor_refreshes_the_reviewed_submission(delivery_
     assert ScorecardAttempt.objects.count() == 1
 
 
-def test_historical_bulk_confirmation_queues_only_the_selected_scope_and_skips_repeats(delivery_page):
+@pytest.mark.parametrize("legacy", [False, True], ids=["frozen", "legacy"])
+@pytest.mark.parametrize("load_utils", [False, True], ids=["without-utils", "with-utils"])
+def test_one_click_queues_only_the_selected_scope_and_respects_roster_changes(delivery_page, legacy, load_utils):
     page, origin, event, info = delivery_page
-    other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
-    school = School.for_name("Other Example School")
-    SchoolInfo.objects.create(team=other, school=school, contact_email="other@example.edu")
-    event.team_assignments.create(team=other, school=school)
-    ServiceScore.objects.create(team=other, service_points=Decimal("510"))
-    Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
-    legacy_bulk_receipt(event, 2, 0, "old-receipt")
-
-    event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
-    page.route("**/scorecard-delivery.js*", lambda route: route.abort())
-    page.route("**/utils.js*", lambda route: route.abort())
-    page.goto(event_url)
-    page.get_by_text("Add an advisory message", exact=True).click()
-    page.get_by_label("Advisory message").fill("School queue advisory.")
-    team_queue = _team_row(page, info).get_by_role("button", name="Queue Team Scorecard", exact=True)
-    event_queue = page.get_by_role("button", name="Queue Scorecards", exact=True)
-    consent = page.get_by_role(
-        "checkbox", name="I understand that sending to addresses without records may duplicate earlier mail."
-    )
-    expect(consent).not_to_be_checked()
-    for queue in (team_queue, event_queue):
-        queue.click()
-        expect(consent).to_be_focused()
-    expect(page).to_have_url(event_url)
-    assert not ScorecardAttempt.objects.exists()
-    expect(page.get_by_label("Advisory message")).to_have_value("School queue advisory.")
-
-    consent.check()
-    team_queue.click()
-    expect(page).to_have_url(f"{event_url}#team-1-school-{info.school_id}")
-    attempts = list(ScorecardAttempt.objects.select_related("payload").order_by("address"))
-    assert [attempt.address for attempt in attempts] == sorted([info.contact_email, info.secondary_email])
-    assert all("School queue advisory." in attempt.payload.text_body for attempt in attempts)
-
-    page.unroute("**/utils.js*")
-    page.reload()
-    consent.check()
-    polled_status = page.locator("#scorecard-delivery-status[hx-trigger]").element_handle()
-    polled_status.wait_for_element_state("hidden")
-    expect(consent).to_be_checked()
-
-    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
-    contact = _recipient(_team_row(page, info), info.contact_email)
-    expect(contact.get_by_text("Accepted by mail relay", exact=True)).to_be_visible()
-    expect(team_queue).to_have_count(0)
-    expect(consent).not_to_be_checked()
-    event_queue.click()
-    expect(consent).to_be_focused()
-    assert ScorecardAttempt.objects.count() == 2
+    if legacy:
+        Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
+        legacy_bulk_receipt(event, 2, 0, "old-receipt")
+    if not load_utils:
+        page.route("**/utils.js*", lambda route: route.abort())
 
     questions: list[str] = []
 
@@ -559,12 +517,46 @@ def test_historical_bulk_confirmation_queues_only_the_selected_scope_and_skips_r
 
     page.remove_listener("dialog", _accept_dialog)
     page.on("dialog", record_dialog)
-    consent.check()
+    event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    page.goto(event_url)
+    team_queue = _team_row(page, info).get_by_role("button", name="Send Team Scorecard", exact=True)
+    event_queue = page.get_by_role("button", name="Send Scorecards", exact=True)
+
+    other = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
+    school = School.for_name("Other Example School")
+    other_info = SchoolInfo.objects.create(team=other, school=school, contact_email="other@example.edu")
+    event.team_assignments.create(team=other, school=school)
+    ServiceScore.objects.create(team=other, service_points=Decimal("510"))
+    event_queue.click()
+    expect(page.get_by_text("This event or its deliveries changed. Reload the page and try again.")).to_be_visible()
+    assert not ScorecardAttempt.objects.exists()
+    expect(_team_row(page, other_info).get_by_role("button", name="Send Team Scorecard", exact=True)).to_be_visible()
+
+    page.get_by_text("Add an advisory message", exact=True).click()
+    advisory = page.get_by_label("Advisory message")
+    advisory.fill("School queue advisory.")
+    advisory.press("End")
+    advisory.press("Enter")
+    expect(advisory).to_have_value("School queue advisory.\n")
+    assert not ScorecardAttempt.objects.exists()
+    message = "School queue advisory.\nPlease review the scores."
+    advisory.fill(message)
+
+    team_queue.click()
+    expect(page).to_have_url(f"{event_url}#team-1-school-{info.school_id}")
+    expect(page.get_by_text("Queued scorecard delivery for 1 team(s).", exact=True)).to_be_visible()
+    attempts = list(ScorecardAttempt.objects.select_related("payload").order_by("address"))
+    assert [attempt.address for attempt in attempts] == sorted([info.contact_email, info.secondary_email])
+    assert all(message in attempt.payload.text_body.replace("\r\n", "\n") for attempt in attempts)
+
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
+    page.reload()
+    expect(team_queue).to_have_count(0)
     event_queue.click()
     expect(page).to_have_url(event_url)
     expect(page.get_by_text("Queued scorecard delivery for 1 team(s).", exact=True)).to_be_visible()
-    assert not questions
     assert sorted(ScorecardAttempt.objects.values_list("address", flat=True)) == sorted(
-        [info.contact_email, info.secondary_email, "other@example.edu"]
+        [info.contact_email, info.secondary_email, other_info.contact_email]
     )
     expect(event_queue).to_have_count(0)
+    assert not questions
