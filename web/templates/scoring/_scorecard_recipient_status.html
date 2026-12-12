@@ -12,7 +12,7 @@
 {% elif recipient.legacy_delivered %}
     <c-badge variant="success">Delivered (earlier mail)</c-badge>
 {% elif recipient.legacy_untracked %}
-    <c-badge variant="neutral">Unknown (no per-address record)</c-badge>
+    <c-badge variant="neutral">No delivery record</c-badge>
 {% else %}
     <c-badge variant="neutral">No attempt recorded</c-badge>
 {% endif %}

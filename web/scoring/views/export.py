@@ -76,7 +76,7 @@ def _generate_team_pdf(
 def _dispatch_context(overview: DispatchOverview) -> dict[str, object]:
     return {
         "overview": overview,
-        "can_queue": any(row.bulk_address_keys for row in overview.rows),
+        "can_queue": any(row.bulk_recipients for row in overview.rows),
         "dispatch_form": ScorecardDispatchForm() if overview.live else None,
     }
 

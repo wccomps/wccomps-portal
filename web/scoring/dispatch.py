@@ -90,11 +90,11 @@ class RecipientRow:
     address: str
     address_key: str
     enabled: bool
-    bulk_eligible: bool
     attempts: list[ScorecardAttempt]
     latest: ScorecardAttempt | None
     legacy_untracked: bool
     legacy_delivered: bool
+    can_queue: bool
     can_send: bool
     can_resend: bool
     can_reconcile: bool
@@ -128,7 +128,7 @@ class DeliveryRow:
     available: bool
     working: bool
     processing: bool
-    bulk_address_keys: frozenset[str]
+    bulk_recipients: tuple[RecipientRow, ...]
     source: _CardSource
 
     @property
@@ -188,7 +188,7 @@ class _EventScores:
             return saved
         if self.saved or event.is_finalized:
             return "This school has no recorded final scorecard."
-        if event.roster_state == Event.RosterState.SETUP:
+        if not event.roster_is_locked:
             return "Live scorecard mail is not available before Start."
         if assignment.prestart_score_evidence:
             return "This team has scoring or grading evidence from before Start. Only its saved scorecard can be sent."
@@ -330,7 +330,6 @@ def _recipient_rows(  # noqa: PLR0913
     live: bool,
     legacy: bool,
     sendable: bool,
-    legacy_live: bool,
     paused: bool,
     owners: _AddressOwners,
 ) -> list[RecipientRow]:
@@ -376,6 +375,7 @@ def _recipient_rows(  # noqa: PLR0913
         legacy_untracked = legacy and not legacy_delivered and latest is None
         conflict = _address_conflicts(key, school_id, owners)
         ready = enabled and sendable and not conflict and wire_key not in unresolved_addresses
+        ready_without_record = ready and latest is None and not legacy_delivered
         can_cancel = bool(paused and own_latest and own_latest.status == Status.PAUSED)
         rows.append(
             RecipientRow(
@@ -383,17 +383,17 @@ def _recipient_rows(  # noqa: PLR0913
                 address,
                 key,
                 enabled,
-                bulk_eligible,
                 attempts,
                 latest,
                 legacy_untracked,
                 legacy_delivered,
-                can_send=ready and not (legacy_live or legacy_untracked or legacy_delivered) and latest is None,
+                can_queue=ready_without_record and bulk_eligible,
+                can_send=ready_without_record and not legacy_untracked,
                 can_resend=ready and (latest is not None or (legacy_untracked and has_capture)),
                 can_reconcile=bool(
                     own_latest and own_latest.status == Status.UNKNOWN and not own_latest.reconciliation
                 ),
-                can_send_current=ready and (legacy_live or has_capture or legacy_untracked or legacy_delivered),
+                can_send_current=ready and (latest is not None or has_capture or legacy_untracked or legacy_delivered),
                 can_cancel=can_cancel,
                 address_conflict=live and (enabled or bool(attempts)) and conflict,
                 resume_conflict=(
@@ -448,8 +448,6 @@ def _delivery_row(  # noqa: PLR0913
     working = team_number in busy_teams
     paused = bool(dispatch and dispatch.paused_at)
     sendable = not new_delivery_blocker and not working and not paused
-    # Legacy standings may only be captured by explicitly choosing the current card for one address.
-    legacy_live = event.roster_state == Event.RosterState.LEGACY and isinstance(source, Standing)
     recipients = _recipient_rows(
         delivery,
         defaults,
@@ -457,23 +455,12 @@ def _delivery_row(  # noqa: PLR0913
         live=assignment is not None,
         legacy=legacy,
         sendable=sendable,
-        legacy_live=legacy_live,
         paused=paused,
         owners=contacts.owners,
     )
     identity = [event.pk, event.is_active, subject, team_id, team_number, school_id, school_name, available]
     edit_token = _token([identity, [(r.id, r.address, r.enabled) for r in recipients]])
-    bulk_address_keys = frozenset(
-        r.address_key
-        for r in recipients
-        if sendable
-        and not legacy_live
-        and r.enabled
-        and r.bulk_eligible
-        and not r.address_conflict
-        and not r.legacy_delivered
-        and r.latest is None
-    )
+    bulk_recipients = tuple(r for r in recipients if r.can_queue)
     token = _token(
         [
             edit_token,
@@ -485,7 +472,7 @@ def _delivery_row(  # noqa: PLR0913
             ranked,
             source.pk if isinstance(source, _SavedCard) else None,
             source_error,
-            sorted(bulk_address_keys),
+            sorted(r.address_key for r in bulk_recipients),
             [
                 (
                     r.address_conflict,
@@ -509,7 +496,7 @@ def _delivery_row(  # noqa: PLR0913
         available,
         working,
         (team_number, school_id) in processing_deliveries,
-        bulk_address_keys,
+        bulk_recipients,
         source,
     )
 
@@ -674,7 +661,7 @@ def _capture(
     text_body = render_to_string("emails/scorecard.txt", context)
     html_body = render_to_string("emails/scorecard.html", context)
     pdf_html = render_scorecard_html({**pdf_context, "delivery_school": row.school_name})
-    payload = ScorecardPayload.objects.create(
+    return ScorecardPayload.objects.create(
         delivery=delivery,
         subject=subject,
         text_body=text_body,
@@ -682,8 +669,17 @@ def _capture(
         pdf_html=pdf_html,
         fingerprint=card_fingerprint(delivery.team_number, snapshot),
     )
-    # A legacy live card is approved for one address, not as a default for other recipients.
-    if event.roster_state != Event.RosterState.LEGACY or row.current_saved:
+
+
+def _shared_payload(
+    event: Event,
+    delivery: ScorecardDelivery,
+    scores: _EventScores,
+    row: DeliveryRow,
+    custom_message: str,
+) -> ScorecardPayload:
+    if (payload := delivery.payload) is None:
+        payload = _capture(event, delivery, scores, row, custom_message)
         delivery.payload = payload
         delivery.save(update_fields=["payload"])
     return payload
@@ -697,7 +693,7 @@ def _task_for(delivery: ScorecardDelivery) -> QueuedTask:
 def _enqueue(
     delivery: ScorecardDelivery,
     payload: ScorecardPayload,
-    recipients: list[RecipientRow],
+    recipients: Iterable[RecipientRow],
     actor: str,
 ) -> None:
     task = _task_for(delivery)
@@ -754,12 +750,11 @@ def queue_unsent(  # noqa: PLR0913
         return 0
     queued = 0
     for row in rows:
-        if not row.bulk_address_keys:
+        if not row.bulk_recipients:
             continue
         delivery = _current_delivery(dispatch, row)
-        recipients = [r for r in row.recipients if r.enabled and r.address_key in row.bulk_address_keys]
-        payload = delivery.payload or _capture(event, delivery, scores, row, custom_message)
-        _enqueue(delivery, payload, recipients, actor)
+        payload = _shared_payload(event, delivery, scores, row, custom_message)
+        _enqueue(delivery, payload, row.bulk_recipients, actor)
         queued += 1
     return queued
 
@@ -851,14 +846,15 @@ def delivery_action(  # noqa: PLR0913
     elif not recipient.can_send:
         raise DispatchConflictError("This address is not ready to send. Review its delivery status first.")
     delivery = _current_delivery(dispatch, row)
+    if action == "send_current" or (action == "send" and delivery.payload_id is None):
+        validate_jsonb_storable(custom_message)
     if action == "resend":
         payload = latest.payload if latest is not None else cast(ScorecardPayload, delivery.payload)
-    elif action == "send_current" or delivery.payload is None:
-        validate_jsonb_storable(custom_message)
+    elif action == "send_current":
         payload = _capture(event, delivery, cast(_EventScores, scores), row, custom_message)
     else:
-        payload = delivery.payload
-    _enqueue(delivery, payload, [recipient], actor)
+        payload = _shared_payload(event, delivery, cast(_EventScores, scores), row, custom_message)
+    _enqueue(delivery, payload, (recipient,), actor)
 
 
 def _replace_recipient(

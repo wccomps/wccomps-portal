@@ -99,8 +99,12 @@ def _bulk_post(client, event, *, reviewed=None, **data):
     return client.post(reverse("scoring:queue_scorecard_delivery"), {**fields, **data})
 
 
-def test_bulk_queues_only_school_contacts_and_captures_school_content(client, roster, mailoutbox, settings):
+@pytest.mark.parametrize("roster_state", [Event.RosterState.FROZEN, Event.RosterState.LEGACY])
+def test_bulk_queues_only_school_contacts_and_captures_school_content(
+    client, roster, mailoutbox, settings, roster_state
+):
     event, (first, _, _) = roster
+    Event.objects.filter(pk=event.pk).update(roster_state=roster_state)
     settings.ORG_SHORT_NAME = "Example"
     ServiceScore.objects.filter(team=first.team).update(sla_violations=Decimal("-10.00"))
     reviewed = _bulk_fields(client.get(_event_url(event)).content)
@@ -167,7 +171,7 @@ def test_legacy_receipt_is_not_address_evidence_or_permission_to_bulk_resend(cli
     event, (info, _, _) = roster
     legacy_bulk_receipt(event, 2, 0, "old-receipt")
     row = _team_row(client.get(_event_url(event)).content, info)
-    assert b"Unknown (no per-address record)" in row
+    assert b"No delivery record" in row
     assert b"Send Current Scorecard to coach@example.edu" in row
     assert b"Resend Captured Scorecard" not in row
     assert b"Accepted by mail relay" not in row
@@ -239,6 +243,7 @@ def test_unknown_attempt_needs_exact_audited_reconciliation(client, roster):
     attempt.save(update_fields=["status", "detail"])
     url = _event_url(event)
     row = _team_row(client.get(url).content, info)
+    assert b"Needs reconciliation" in row
     assert b"Record Not Accepted" in row
     assert b"Resend Captured Scorecard to coach@example.edu" not in row
     assert b"Send Current Scorecard to coach@example.edu" not in row
@@ -261,7 +266,7 @@ def test_unknown_attempt_needs_exact_audited_reconciliation(client, roster):
 def test_unranked_team_cannot_send_after_preview(client, roster, action):
     event, (info, _, _) = roster
     if action == "send_current":
-        Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
+        legacy_bulk_receipt(event, 1, 0, "old-receipt")
     url = _event_url(event)
     before = _team_row(client.get(url).content, info)
     label = b"Send Current Scorecard" if action == "send_current" else b"Send"
@@ -512,6 +517,7 @@ def test_status_and_mutations_require_gold(client, roster):
 def test_legacy_current_delivery_requires_gold_and_csrf(client, roster):
     event, (info, _, _) = roster
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
+    legacy_bulk_receipt(event, 1, 0, "old-receipt")
     row = _team_row(client.get(_event_url(event)).content, info)
     reviewed = _action_fields(row, "send_current", label=b"Send Current Scorecard to coach@example.edu")
 
@@ -547,6 +553,7 @@ def test_live_team_entries_go_straight_to_the_exact_overview_row(client, roster)
 
 def test_team_bulk_does_not_queue_another_school_or_become_event_bulk(client, roster):
     event, (info, other, _) = roster
+    legacy_bulk_receipt(event, 2, 0, "old-receipt")
     fields = _bulk_fields(client.get(_event_url(event)).content)
     url = reverse("scoring:queue_team_scorecard_delivery", args=[info.team.team_number, info.school_id])
     wrong_school = reverse("scoring:queue_team_scorecard_delivery", args=[info.team.team_number, other.school_id])
@@ -556,7 +563,10 @@ def test_team_bulk_does_not_queue_another_school_or_become_event_bulk(client, ro
     assert client.post(event_queue, {**fields, "school_id": info.school_id}).status_code == 400
     assert not ScorecardAttempt.objects.exists()
 
-    queued = client.post(url, fields)
+    client.post(url, fields)
+    assert not ScorecardAttempt.objects.exists()
+
+    queued = client.post(url, {**fields, "confirm_legacy": "1"})
     assert queued.url == f"{_event_url(event)}#{_team_fragment(info)}"
     assert set(ScorecardAttempt.objects.values_list("address", flat=True)) == {info.contact_email, info.secondary_email}
 
