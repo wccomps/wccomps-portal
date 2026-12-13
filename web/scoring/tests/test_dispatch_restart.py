@@ -134,5 +134,5 @@ def test_worker_death_after_relay_takes_one_card_is_not_a_second_send():
     assert all(next(m.iter_attachments()).get_payload(decode=True).startswith(b"%PDF-") for m in messages)
     results = dict(ScorecardAttempt.objects.values_list("address", "status"))
     assert results == {str(messages[0]["To"]): "unknown", str(messages[1]["To"]): "accepted"}
-    assert not event_stage().scorecards_emailed
+    assert not event_stage().scorecard_mail_recorded
     assert any("1 address still needs delivery review" in w.text for w in close_out_warnings(event))

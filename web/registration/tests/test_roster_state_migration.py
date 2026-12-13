@@ -64,6 +64,15 @@ def test_roster_lock_rolls_back_until_scored_slots_have_event_assignments():
         assert set(finding.affected_teams.values_list("team_number", flat=True)) == {22, 24}
         charge.refresh_from_db()
         assert charge.is_approved and charge.points_charged == -5
+
+        migrated.get_model("registration", "EventTeamAssignment").objects.create(
+            event_id=event.pk, team_id=slots[25].pk, school_id=schools[25].pk
+        )
+        reviewed = MigrationExecutor(connection).migrate([("registration", "0020_review_score_owners")]).apps
+        assignments = reviewed.get_model("registration", "EventTeamAssignment").objects
+        assert set(assignments.filter(needs_score_review=True).values_list("event_id", "team_id")) == {
+            (event.pk, slot.pk) for slot in slots.values()
+        }
     finally:
         if event is not None:
             Event.objects.filter(pk=event.pk).update(is_active=False)

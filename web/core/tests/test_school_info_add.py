@@ -167,7 +167,7 @@ def test_a_team_given_a_school_between_preview_and_confirm_refuses_the_add(clien
 
     response = _confirm(client, page)
 
-    assert f"Team {taken.team_number} was given a school since the preview" in response.content.decode()
+    assert f"Team {taken.team_number} is no longer free" in response.content.decode()
     assert _holders() == {taken.team_number: "School One"}
 
 

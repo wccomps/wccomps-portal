@@ -12,7 +12,7 @@ from registration.models import (
     Season,
     TeamRegistration,
 )
-from registration.services import SchoolTakenError, remove_team_school, set_team_school
+from registration.services import SchoolChange, SchoolTakenError, remove_team_school, set_team_school
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
@@ -37,7 +37,7 @@ def _team(number):
 def test_with_no_open_event_only_the_school_list_changes(season):
     team = _team(4)
 
-    info = set_team_school(team, "Example University", contact_email="c@example.edu", updated_by="gold")
+    info = set_team_school(team, "Example University", contact_email="c@example.edu", updated_by="gold").info
 
     assert SchoolInfo.objects.get(team=team) == info
     assert info.school.name == "Example University"
@@ -49,7 +49,7 @@ def test_with_no_open_event_only_the_school_list_changes(season):
 def test_with_an_open_event_its_assignment_follows_the_school_list(event):
     team = _team(4)
 
-    info = set_team_school(team, "Example University", contact_email="c@example.edu")
+    info = set_team_school(team, "Example University", contact_email="c@example.edu").info
 
     assignment = EventTeamAssignment.objects.get(event=event)
     assert assignment.team == team
@@ -59,9 +59,11 @@ def test_with_an_open_event_its_assignment_follows_the_school_list(event):
 def test_changing_the_school_moves_the_assignment_and_leaves_the_old_registration(event):
     team = _team(4)
     registration = TeamRegistration.objects.create(school_name="Example University", status="approved")
-    old = set_team_school(team, "Example University", contact_email="c@example.edu", registration=registration).school
+    old = set_team_school(
+        team, "Example University", contact_email="c@example.edu", registration=registration
+    ).info.school
 
-    info = set_team_school(team, "Other College", contact_email="c@example.edu", secondary_email="b@example.edu")
+    info = set_team_school(team, "Other College", contact_email="c@example.edu", secondary_email="b@example.edu").info
 
     assignment = EventTeamAssignment.objects.get(event=event)
     assert assignment.school == info.school
@@ -90,7 +92,7 @@ def test_renaming_to_a_new_spelling_renames_the_record_and_leaves_registrations_
     RegistrationEventEnrollment.objects.create(registration=registration, event=event)
     set_team_school(team, "Example University", contact_email="c@example.edu", registration=registration)
 
-    info = set_team_school(team, "EXAMPLE   university", contact_email="c@example.edu", rename=True)
+    info = set_team_school(team, "EXAMPLE   university", contact_email="c@example.edu", change=SchoolChange.RENAME).info
 
     assert School.objects.get() == info.school
     assert info.school.name == "EXAMPLE university"
@@ -106,7 +108,7 @@ def test_an_assignment_with_no_registration_takes_the_one_given_later(event, sch
     set_team_school(team, "Example University", contact_email="c@example.edu")
     registration = TeamRegistration.objects.create(school_name=school_name, status="approved")
 
-    info = set_team_school(team, school_name, contact_email="c@example.edu", registration=registration)
+    info = set_team_school(team, school_name, contact_email="c@example.edu", registration=registration).info
 
     assert EventTeamAssignment.objects.get(event=event).registration == registration
     registration.refresh_from_db()
@@ -116,7 +118,9 @@ def test_an_assignment_with_no_registration_takes_the_one_given_later(event, sch
 def test_a_given_registration_is_linked_to_the_assignment_and_the_school(event):
     registration = TeamRegistration.objects.create(school_name="Example University", status="approved")
 
-    info = set_team_school(_team(4), "Example University", contact_email="c@example.edu", registration=registration)
+    info = set_team_school(
+        _team(4), "Example University", contact_email="c@example.edu", registration=registration
+    ).info
 
     assert EventTeamAssignment.objects.get(event=event).registration == registration
     registration.refresh_from_db()
@@ -160,13 +164,13 @@ def test_removing_a_teams_school_drops_the_open_events_assignment_and_keeps_hist
 
 
 def test_expecting_a_free_team_refuses_one_that_has_a_school(event):
-    from registration.services import TeamTakenError
+    from registration.services import SchoolChangedError
 
     team = _team(4)
     set_team_school(team, "Other College", contact_email="o@example.edu")
 
-    with pytest.raises(TeamTakenError, match="Team 4 already has a school: Other College"):
-        set_team_school(team, "Example University", contact_email="c@example.edu", expect_free=True)
+    with pytest.raises(SchoolChangedError, match="school changed"):
+        set_team_school(team, "Example University", contact_email="c@example.edu", shown_school=None)
 
     assert SchoolInfo.objects.get(team=team).school_name == "Other College"
     assert EventTeamAssignment.objects.get(event=event).school.name == "Other College"
@@ -176,7 +180,7 @@ def test_removing_with_the_school_expected_refuses_after_a_change(event):
     from registration.services import SchoolChangedError
 
     team = _team(4)
-    shown = set_team_school(team, "Example University", contact_email="c@example.edu").school
+    shown = set_team_school(team, "Example University", contact_email="c@example.edu").info.school
     set_team_school(team, "Other College", contact_email="o@example.edu")
 
     with pytest.raises(SchoolChangedError, match="Team 4's school changed since you opened this page; reload."):
@@ -200,9 +204,24 @@ def test_removing_with_the_school_expected_finds_a_school_held_only_at_the_open_
 def test_removing_with_the_school_expected_goes_by_the_school_list_when_the_event_has_no_assignment(season):
     """The school was listed before the event opened, so the event holds no assignment for it yet."""
     team = _team(4)
-    school = set_team_school(team, "Example University", contact_email="c@example.edu").school
+    school = set_team_school(team, "Example University", contact_email="c@example.edu").info.school
     Event.objects.create(season=season, name="Invitational", event_type="invitational", date=date(2026, 10, 3)).open()
 
     remove_team_school(team, expected_school_id=school.pk)
 
     assert not SchoolInfo.objects.exists()
+
+
+def test_restoring_contacts_for_an_already_assigned_school_preserves_its_records(event):
+    from ticketing.models import Ticket
+
+    team = _team(4)
+    school = School.for_name("Example University")
+    assignment = EventTeamAssignment.objects.create(event=event, team=team, school=school)
+    ticket = Ticket.objects.create(team=team, ticket_number="T004-001", title="Private ticket")
+
+    info = set_team_school(team, "Example University", contact_email="new-coach@example.edu").info
+
+    assert info.school == school
+    assert event.team_assignments.get(team=team) == assignment
+    assert Ticket.objects.filter(pk=ticket.pk, team=team).exists()

@@ -125,7 +125,7 @@ def scorecard(request: HttpRequest, team_number: int) -> HttpResponse:
 )
 def scorecard_pdf(request: HttpRequest, team_number: int) -> HttpResponse:
     context = _scorecard_context(team_number)
-    pdf_bytes = render_scorecard_pdf(context, request=request)
+    pdf_bytes = render_scorecard_pdf(context)
     response = HttpResponse(pdf_bytes, content_type="application/pdf")
     response["Content-Disposition"] = f'attachment; filename="team-{team_number:02d}-scorecard.pdf"'
     return response

@@ -2,20 +2,25 @@
 {% if recipient.can_reconcile %}
     {% if recipient.latest.started_at %}
         <div class="text-sm text-muted">
-            SMTP started {{ recipient.latest.started_at|date:"Y-m-d H:i:s T" }}
+            Message submission may have started at {{ recipient.latest.started_at|date:"Y-m-d H:i:s T" }}
         </div>
+    {% endif %}
+    {% if recipient.latest.message_id %}
+        <div class="text-sm text-muted">Message-ID: {{ recipient.latest.message_id }}</div>
     {% endif %}
     <div class="text-sm">Check the relay record before recording an outcome. Neither action sends mail.</div>
     <c-form action="{{ address_action_url }}" class="m-0 d-flex flex-wrap gap-10">
         {% csrf_token %}
         {% include "scoring/_scorecard_action_fields.html" with reviewed_attempt=recipient.latest %}
         <c-button type="submit"
+                  id="scorecard-attempt-{{ recipient.latest.pk }}-accepted"
                   name="action"
                   value="reconcile_accepted"
                   data-confirm="Do the provider records confirm that this submission to {{ recipient.latest.address }} was accepted?">
             Record Accepted
         </c-button>
         <c-button type="submit"
+                  id="scorecard-attempt-{{ recipient.latest.pk }}-not-accepted"
                   name="action"
                   value="reconcile_failed"
                   data-confirm="Do the provider records confirm that the relay did not accept this message to {{ recipient.latest.address }}?">
@@ -30,6 +35,7 @@
         {% csrf_token %}
         {% include "scoring/_scorecard_action_fields.html" with reviewed_attempt=recipient.latest %}
         <c-button type="submit"
+                  id="scorecard-attempt-{{ recipient.latest.pk }}-cancel"
                   name="action"
                   value="cancel_paused"
                   variant="danger"

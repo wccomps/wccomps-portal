@@ -42,7 +42,7 @@ def roster(client):
         (3, "School Three", ("", "")),
     ):
         team = Team.objects.create(team_number=number, team_name=f"Team {number:02d}", is_active=True)
-        infos.append(set_team_school(team, name, contact_email=emails[0], secondary_email=emails[1]))
+        infos.append(set_team_school(team, name, contact_email=emails[0], secondary_email=emails[1]).info)
         ServiceScore.objects.create(team=team, service_points=Decimal(500 - number * 10))
     event.roster_state = Event.RosterState.FROZEN
     event.save(update_fields=["roster_state"])
@@ -236,6 +236,7 @@ def test_reload_after_contact_correction_offers_new_default_not_the_unedited_old
 def test_legacy_bulk_receipt_is_not_address_evidence(client, roster):
     event, (info, other, _) = roster
     legacy_bulk_receipt(event, 2, 0, "old-receipt")
+    ScorecardDispatch.objects.create(event=event, legacy=True)
     row = _team_row(client.get(_event_url(event)).content, info)
     assert b"No delivery record" in row
     post_data = _team_fields(row)
@@ -330,7 +331,7 @@ def test_legacy_event_shows_existing_delivery_outcomes_alongside_the_current_act
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
 
     page = client.get(_event_url(event)).content
-    assert b"2 sent" in page and b"1 needs attention" in page
+    assert b"2 marked sent" in page and b"1 needs attention" in page
     assert _team_fields(_team_row(page, second), label=b"Resend")["addresses"] == [second.contact_email, ""]
     assert b"Confirmed accepted" in _team_row(page, first)
     assert b"Not accepted by mail relay" in _team_row(page, first)
@@ -370,6 +371,7 @@ def test_unranked_team_cannot_send_after_preview(client, roster, has_receipt):
     event, (info, _, _) = roster
     if has_receipt:
         legacy_bulk_receipt(event, 1, 0, "old-receipt")
+        ScorecardDispatch.objects.create(event=event, legacy=True)
     url = _event_url(event)
     reviewed = _team_fields(_team_row(client.get(url).content, info))
     ScoringExclusion.objects.create(team=info.team)
@@ -613,7 +615,7 @@ def test_archived_team_link_never_exposes_the_next_events_school(client, roster)
     next_event = Event.objects.create(
         season=event.season, name="Next event", event_type=event.event_type, date=date(2026, 2, 5), is_active=True
     )
-    replacement = set_team_school(info.team, "Replacement School", contact_email="replacement@example.edu")
+    replacement = set_team_school(info.team, "Replacement School", contact_email="replacement@example.edu").info
     response = client.get(_team_url(event, info))
     assert response.url == f"{url}#{_team_fragment(info)}"
     history = client.get(response.url).content

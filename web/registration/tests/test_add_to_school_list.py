@@ -113,7 +113,7 @@ def test_adding_needs_the_open_event(season, event, teams):
 def test_a_team_given_a_school_since_the_preview_refuses_the_whole_add(event, teams):
     _school_on(teams[1], "School One")
 
-    with pytest.raises(ImportBlockedError, match="Team 2 was given a school since the preview"):
+    with pytest.raises(ImportBlockedError, match="Team 2 is no longer free"):
         add_to_school_list(event, [_row(3, "School Two"), _row(2, "School Three")], "gold")
 
     assert _holders() == {2: "School One"}
@@ -123,7 +123,7 @@ def test_a_team_given_a_school_since_the_preview_refuses_the_whole_add(event, te
 def test_a_team_held_at_the_open_event_alone_is_not_free(event, teams):
     EventTeamAssignment.objects.create(event=event, team=teams[1], school=School.for_name("School One"))
 
-    with pytest.raises(ImportBlockedError, match="Team 2 was given a school since the preview"):
+    with pytest.raises(ImportBlockedError, match="Team 2 is no longer free"):
         add_to_school_list(event, [_row(2, "School Two")], "gold")
 
     assert EventTeamAssignment.objects.get(event=event, team=teams[1]).school.name == "School One"
@@ -150,9 +150,11 @@ def test_free_teams_are_those_no_school_holds(event, teams):
     assert list(free_teams(event).order_by("team_number").values_list("team_number", flat=True)) == [2, 3, 4]
 
 
-@pytest.mark.parametrize("leftover", ["discord_link", "ticket", "ticket_counter"])
+@pytest.mark.parametrize("leftover", ["discord_link", "ticket", "incident", "ticket_counter"])
 def test_a_team_still_carrying_per_team_data_is_not_free(event, teams, leftover):
     from django.contrib.auth.models import User
+    from django.utils import timezone
+    from scoring.models import IncidentReport
 
     from team.models import DiscordLink
     from ticketing.models import Ticket
@@ -162,11 +164,13 @@ def test_a_team_still_carrying_per_team_data_is_not_free(event, teams, leftover)
         DiscordLink.objects.create(discord_id=1, discord_username="member", user=user, team=teams[1], is_active=True)
     elif leftover == "ticket":
         Ticket.objects.create(ticket_number="T002-001", team=teams[1], title="Help")
+    elif leftover == "incident":
+        IncidentReport.objects.create(team=teams[1], source_ip="192.0.2.1", attack_detected_at=timezone.now())
     else:
         Team.objects.filter(pk=teams[1].pk).update(ticket_counter=1)
 
     assert 2 not in set(free_teams(event).values_list("team_number", flat=True))
-    with pytest.raises(ImportBlockedError, match="Team 2 was given a school since the preview"):
+    with pytest.raises(ImportBlockedError, match="Team 2 is no longer free"):
         add_to_school_list(event, [_row(2, "School Two")], "gold")
 
 
@@ -261,16 +265,22 @@ def test_a_hand_over_without_discord_leftovers_resets_the_nextcloud_account(even
     assert not Team.objects.get(pk=teams[1].pk).channels_need_clearing
 
 
-def test_a_hand_over_with_linked_members_still_resets_the_nextcloud_account(event, teams):
+def test_an_implicit_handover_refuses_to_carry_linked_members(event, teams):
     from django.contrib.auth.models import User
 
+    from registration.services import TeamLinkedError
     from team.models import DiscordLink
 
+    _school_on(teams[1], "School Two")
     Team.objects.filter(pk=teams[1].pk).update(discord_role_id=5, discord_category_id=6)
     user = User.objects.create(username="member02")
     DiscordLink.objects.create(discord_id=22, discord_username="m", user=user, team=teams[1], is_active=True)
 
-    assert _handed_over_again(teams[1]) == [("reset_nextcloud_team", "worker", 2)]
+    with pytest.raises(TeamLinkedError):
+        _school_on(teams[1], "School Three")
+
+    assert _holders() == {2: "School Two"}
+    assert DiscordLink.objects.filter(user=user, team=teams[1], is_active=True).exists()
 
 
 def test_a_hand_over_without_discord_resets_the_nextcloud_account(event, teams, settings):
@@ -385,3 +395,72 @@ def test_add_does_not_wait_for_a_new_accounts_lock_after_locking_teams(event, te
         finally:
             resume.set()
     assert _holders() == {1: "New School"}
+
+
+@pytest.mark.parametrize("remove", [True, False], ids=["remove-one", "clear-list"])
+def test_vacating_a_slot_does_not_let_a_successor_inherit_its_tickets(event, teams, remove):
+    from registration.services import (
+        SchoolHasPrivateRecordsError,
+        clear_school_list,
+        import_school_list,
+        remove_team_school,
+    )
+    from ticketing.models import Ticket
+
+    team = teams[0]
+    _school_on(team, "First School")
+    ticket = Ticket.objects.create(team=team, ticket_number="T001-001", title="Private ticket")
+    if remove:
+        remove_team_school(team)
+    else:
+        clear_school_list()
+
+    with pytest.raises(SchoolHasPrivateRecordsError, match="Team 1 has tickets or incident reports"):
+        _school_on(team, "Next School")
+    with pytest.raises(ImportBlockedError, match="Team 1 is no longer free"):
+        add_to_school_list(event, [_row(1, "Next School")], "gold")
+    with pytest.raises(ImportBlockedError, match="Teams have already started using their team numbers"):
+        import_school_list(event, [_row(1, "Next School")], "gold")
+
+    assert not _holders()
+    assert not event.team_assignments.exists()
+    assert Ticket.objects.filter(pk=ticket.pk, team=team).exists()
+    ticket.delete()
+    add_to_school_list(event, [_row(1, "Next School")], "gold")
+    assert _holders() == {1: "Next School"}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_add_refuses_a_slot_linked_after_selection(event, teams, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from django.db import connection
+
+    from core.services.linking import execute_link
+    from core.tests.roles import make_user
+    from registration import services
+    from team.models import DiscordLink
+
+    team = teams[0]
+    Team.objects.filter(pk=team.pk).update(is_active=True)
+    user = make_user("team01", [team.authentik_group])
+    row = _row(1, "Next School")
+    assert free_teams(event).filter(pk=team.pk).exists()
+    lock_accounts = services.lock_team_accounts
+
+    def confirm_link():
+        try:
+            return execute_link(1, "member", user, team)
+        finally:
+            connection.close()
+
+    def lock_after_link(batch):
+        with ThreadPoolExecutor(1) as pool:
+            assert pool.submit(confirm_link).result(timeout=5) is None
+        return lock_accounts(batch)
+
+    monkeypatch.setattr(services, "lock_team_accounts", lock_after_link)
+    with pytest.raises(ImportBlockedError, match="Team 1 is no longer free"):
+        add_to_school_list(event, [row], "gold")
+    assert DiscordLink.objects.filter(team=team, user=user, is_active=True).exists()
+    assert not event.team_assignments.exists()

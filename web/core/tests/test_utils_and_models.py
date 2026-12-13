@@ -157,6 +157,13 @@ class TestQueuedTaskModel:
         with pytest.raises(InvalidPayloadError, match="should be"):
             QueuedTask(task_type=task_type, payload=payload).typed_payload()
 
+    def test_typed_payload_does_not_disclose_an_invalid_field_value(self):
+        private = "Private payload data"
+        task = QueuedTask(task_type="setup_team_infrastructure", payload={"team_number": private})
+        with pytest.raises(InvalidPayloadError, match="team_number should be") as error:
+            task.typed_payload()
+        assert private not in str(error.value)
+
     def test_every_payload_type_survives_a_round_trip_through_its_row(self):
         """A field type typed_payload can't check would fail every row of that type as invalid."""
         from dataclasses import MISSING, asdict, fields

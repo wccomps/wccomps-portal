@@ -31,7 +31,7 @@ class SchoolInfoEditForm(forms.Form):
         widget=forms.RadioSelect,
         help_text="A rename keeps the team's members, Discord channels and password. A different school "
         "unlinks the team's Discord members, removes its Discord role and channels, and resets its Authentik password "
-        "and sessions, so it starts clean.",
+        "and sessions. Teams with tickets or incident reports cannot be given to a different school.",
     )
     # The columns' lengths: a form EmailField alone accepts 320 characters
     contact_email = forms.EmailField(

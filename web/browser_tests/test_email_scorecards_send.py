@@ -61,7 +61,7 @@ def delivery_page(live_server, pw_browser):
     team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
     info = set_team_school(
         team, "Example School", contact_email="coach@example.edu", secondary_email="alternate@example.edu"
-    )
+    ).info
     ScoringTemplate.objects.create(service_max=Decimal("1000"))
     ServiceScore.objects.create(team=team, service_points=Decimal("490"))
     event.roster_state = Event.RosterState.FROZEN
@@ -102,7 +102,7 @@ def test_delivery_progress_after_reload_and_resend_captures_current_scores_for_a
     expect(contact.get_by_text("Accepted by mail relay", exact=True)).to_be_visible()
     accepted = history.locator("..").get_by_text(f"Accepted by mail relay for {info.contact_email}", exact=False)
     expect(accepted).to_be_visible()
-    expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
+    expect(page.locator("[data-scorecard-poll]")).to_have_count(0)
     expect(advisory).to_have_value("Draft for a future capture.")
     row.get_by_role("button", name="Add Email", exact=True).click()
     extra = _email_field(row, 3)
@@ -205,14 +205,19 @@ def test_auth_pause_poll_keeps_advisory_and_shows_stale_address_draft_separately
     summary.click()
     advisory = page.get_by_label("Advisory message")
     advisory.fill("Include the corrected scoring window.")
-    page.get_by_role("heading", name="Distribution Status").click()
+    replacement = "new-contact@example.edu"
+    SchoolInfo.objects.filter(pk=other.pk).update(contact_email=replacement)
+    stale_draft = page.get_by_text("Unsaved Email 1 for Team 02: draft@example.edu", exact=False)
+    expect(stale_draft).to_be_visible()
+    expect(email).to_have_value(replacement)
+    expect(advisory).to_be_focused()
     with transaction.atomic():
         ScorecardDispatch.objects.filter(event=event).update(paused_at=timezone.now(), revision=1)
         ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
     expect(page.get_by_role("button", name="Resume Delivery")).to_be_visible()
     expect(advisory).to_have_value("Include the corrected scoring window.")
-    expect(other_row.get_by_text("Unsaved Email 1 for Team 02: draft@example.edu", exact=False)).to_be_visible()
-    expect(email).to_have_value(other.contact_email)
+    expect(stale_draft).to_be_visible()
+    expect(email).to_have_value(replacement)
     expect(_team_send(other_row)).to_be_hidden()
     _decline_discard(page, page.get_by_role("button", name="Resume Delivery"))
     assert ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.PAUSED).count() == 2
@@ -238,7 +243,7 @@ def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(deli
         "Fix the mail configuration"
     )
     expect(page.get_by_role("button", name="Resume Delivery")).to_be_visible()
-    expect(page.locator("#scorecard-delivery-status[hx-trigger]")).to_have_count(0)
+    expect(page.locator("[data-scorecard-poll]")).to_have_count(0)
     row = _team_row(page, info)
     contact = _recipient(row, info.contact_email)
     expect(contact.get_by_text("Mail paused", exact=True)).to_be_visible()
@@ -445,7 +450,7 @@ def test_compact_delivery_rows_keep_history_and_inline_inputs_with_their_address
     assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
     last_attempt = contact.locator("time")
     expect(last_attempt).to_be_visible()
-    expect(contact.get_by_text("Latest request:", exact=False)).to_be_visible()
+    expect(contact.get_by_text("Request shown:", exact=False)).to_be_visible()
     timestamp = last_attempt.get_attribute("datetime")
     assert timestamp is not None
     assert datetime.fromisoformat(timestamp) == requested_at
@@ -571,8 +576,10 @@ def test_poll_preserves_inline_draft_and_another_teams_progress_does_not_stale_i
     edited.focus()
     edited.press("Home")
     edited.press("Shift+ArrowRight")
+    mounted_editor = edited.element_handle()
 
     attempt = ScorecardAttempt.objects.get(address=info.contact_email)
+    message_id = "<scorecard-test@example.invalid>"
     with transaction.atomic():
         ScorecardAttempt.objects.filter(address=info.secondary_email).update(
             status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now()
@@ -580,6 +587,7 @@ def test_poll_preserves_inline_draft_and_another_teams_progress_does_not_stale_i
         ScorecardAttempt.objects.filter(pk=attempt.pk).update(
             status=ScorecardAttempt.Status.UNKNOWN,
             started_at=timezone.now(),
+            message_id=message_id,
             detail="Relay acknowledgement unavailable",
         )
     contact = _recipient(_team_row(page, info), info.contact_email)
@@ -588,10 +596,14 @@ def test_poll_preserves_inline_draft_and_another_teams_progress_does_not_stale_i
     expect(draft).to_have_value("draft@example.edu")
     expect(extra).to_have_value("extra@example.edu")
     expect(edited).to_be_focused()
+    assert mounted_editor is not None and mounted_editor.evaluate("(input) => input.isConnected")
     edited.press("m")
     changed = "mxtra@example.edu" if editing_extra else "mraft@example.edu"
     expect(edited).to_have_value(changed)
-    expect(contact).to_contain_text("SMTP started")
+    expect(
+        contact.get_by_text("Message submission may have started at", exact=False).filter(visible=True)
+    ).to_be_visible()
+    expect(contact.get_by_text(f"Message-ID: {message_id}", exact=True)).to_be_visible()
     expect(contact).to_contain_text("Relay acknowledgement unavailable")
     _decline_discard(page, contact.get_by_role("button", name="Record Accepted", exact=True))
     expect(edited).to_have_value(changed)

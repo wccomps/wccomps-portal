@@ -23,6 +23,7 @@ class DispatchCoverage:
 
 
 def dispatch_coverage(event: Event, *, ranked: Set[tuple[int | None, int]] | None = None) -> DispatchCoverage | None:
+    """Review delivery coverage for the open event's ranked schools and current contacts."""
     attempts = ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event=event)
     if not attempts.exists():
         return None  # A legacy bulk receipt has no per-address history.
@@ -55,15 +56,8 @@ def dispatch_coverage(event: Event, *, ranked: Set[tuple[int | None, int]] | Non
             accepted.setdefault(key, fingerprint)
     coverage = DispatchCoverage(untracked=len(ranked) - len(deliveries))
     addressed = set()
-    if event.is_active:
-        prefetch_related_objects(cards, Prefetch("recipients", queryset=ScorecardRecipient.objects.order_by("pk")))
-        keys = current_delivery_address_keys(cards)
-    else:
-        keys = iter(
-            ScorecardRecipient.objects.filter(delivery_id__in=deliveries, enabled=True).values_list(
-                "delivery_id", "address_key"
-            )
-        )
+    prefetch_related_objects(cards, Prefetch("recipients", queryset=ScorecardRecipient.objects.order_by("pk")))
+    keys = current_delivery_address_keys(cards)
     for key in keys:
         delivery, _ = key
         addressed.add(delivery)

@@ -197,7 +197,7 @@ class QueuedTask(models.Model):
             elif _matches(values[f.name], f.type):
                 kwargs[f.name] = values[f.name]
             else:
-                raise InvalidPayloadError(f"{self.task_type} field {f.name} should be {f.type}, not {values[f.name]!r}")
+                raise InvalidPayloadError(f"{self.task_type} field {f.name} should be {f.type}")
         return cls(**kwargs)
 
     @classmethod

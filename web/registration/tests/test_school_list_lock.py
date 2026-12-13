@@ -81,7 +81,7 @@ def test_removing_a_school_locks_the_team_before_checking_for_linked_members(tea
         remove_team_school(team)
 
     sql = [query["sql"] for query in queries.captured_queries]
-    lock = next(i for i, q in enumerate(sql) if 'FROM "team_team"' in q and "FOR UPDATE" in q and f"= {team.pk}" in q)
+    lock = next(i for i, q in enumerate(sql) if 'FROM "team_team"' in q and "FOR NO KEY UPDATE" in q)
     check = next(i for i, q in enumerate(sql) if 'FROM "team_discordlink"' in q)
     assert lock < check
 

@@ -107,8 +107,8 @@
                         <td>
                             {% if item.assignment %}
                                 <strong>Team {{ item.assignment.team.team_number|stringformat:"02d" }}</strong>
-                                {% if item.assignment.prestart_score_evidence %}
-                                    <p>This team number had activity before Start. Verify which school earned the scores before sharing them.</p>
+                                {% if score_review and item.assignment.needs_score_review %}
+                                    <c-badge variant="warning">Verify school</c-badge>
                                 {% endif %}
                             {% elif item.can_assign %}
                                 <span class="text-muted">Ready to assign</span>
@@ -138,6 +138,14 @@
                     </tr>
                 {% endfor %}
             </c-table>
+            {% if score_review %}
+                <c-form>
+                    {% csrf_token %}
+                    <input type="hidden" name="score_review" value="{{ score_review }}">
+                    <p>Check each flagged team against the original roster before using its scores for email or Close Out.</p>
+                    <c-button type="submit" variant="primary">I verified all flagged schools</c-button>
+                </c-form>
+            {% endif %}
         </c-module>
     </div>
 {% endblock registration_content %}

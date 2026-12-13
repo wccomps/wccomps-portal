@@ -14,23 +14,25 @@ from django.db.models import Q
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from registration.forms import ShownSchoolForm
-from registration.locks import school_list_lock
-from registration.models import Event, EventRosterLockedError, Season, normalize_school_name
+from registration.models import Event, EventRosterLockedError, Season
 from registration.services import (
     ADD_NEEDS_OPEN_EVENT,
     ImportBlockedError,
     NewEvent,
     PacketsSentError,
+    SchoolChange,
     SchoolChangedError,
+    SchoolChangeRequiredError,
+    SchoolHasPrivateRecordsError,
     SchoolListRow,
     SchoolTakenError,
     TeamLinkedError,
     add_to_school_list,
     clear_school_list,
-    edit_team_school,
     free_teams,
     remove_team_school,
     roster_edit_problem,
+    set_team_school,
 )
 
 from core.authentik_utils import Changed, Refused, reset_team_credentials
@@ -66,8 +68,6 @@ from .forms import LinkConfirmForm, SchoolInfoEditForm
 from .utils import list_filters, optional_int, requested_sort, stable_order
 
 logger = logging.getLogger(__name__)
-
-SAY_RENAME_OR_NEW = "The school name changed: say whether it is a rename of the same school or a different school."
 
 
 def home(request: HttpRequest) -> HttpResponse:
@@ -394,39 +394,28 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
         notes = form.cleaned_data.get("notes", "")
         change = form.cleaned_data["change"]
         shown_id, shown_key = form.cleaned_data["shown_school"], form.cleaned_data["shown_key"]
-        new_school = False
         try:
-            with transaction.atomic():
-                # The school list lock before the team row's, in the order an import or Close Out takes them
-                school_list_lock()
-                current = SchoolInfo.objects.filter(team=team).select_related("school").first()
-                renamed = current is not None and normalize_school_name(school_name) != current.school.name_key
-                if (renamed or current is None) and (problem := roster_edit_problem(Event.objects.open())):
-                    raise EventRosterLockedError(problem)
-                if renamed and not change:
-                    form.add_error("change", SAY_RENAME_OR_NEW)
-                    return page(form)
-                new_school = renamed and change == SchoolInfoEditForm.NEW_SCHOOL
-                # A team given its first school here may still have members linked from an earlier one.
-                unlinked, signed_out = edit_team_school(
-                    team,
-                    school_name,
-                    contact_email=contact_email,
-                    secondary_email=secondary_email,
-                    notes=notes,
-                    updated_by=authentik_username,
-                    rename=renamed and change == SchoolInfoEditForm.RENAME,
-                    shown_school=(shown_id, shown_key) if shown_id else None,
-                    unlink_members=new_school or current is None,
-                )
+            result = set_team_school(
+                team,
+                school_name,
+                contact_email=contact_email,
+                secondary_email=secondary_email,
+                notes=notes,
+                updated_by=authentik_username,
+                change=SchoolChange(change),
+                shown_school=(shown_id, shown_key) if shown_id else None,
+            )
+        except SchoolChangeRequiredError as required:
+            form.add_error("change", str(required))
+            return page(form)
         except SchoolTakenError as taken:
             form.add_error("school_name", str(taken))
             return page(form)
-        except (EventRosterLockedError, SchoolChangedError) as changed:
+        except (EventRosterLockedError, SchoolChangedError, SchoolHasPrivateRecordsError) as changed:
             form.add_error(None, str(changed))
             return page(form)
-        if new_school or unlinked:
-            _report_new_school(request, team, school_name, unlinked, signed_out, authentik_username)
+        if result.reset_credentials:
+            _report_new_school(request, team, school_name, result.unlinked, result.signed_out, authentik_username)
 
         logger.info(f"School info updated for Team {team_number} by {authentik_username}")
 

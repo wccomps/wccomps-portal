@@ -13,6 +13,7 @@ from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 
 from core.auth_utils import has_permission, require_permission
 from core.csv_export import csv_writer
@@ -47,6 +48,7 @@ from orange_team.models import (
 )
 from orange_team.services import (
     approve_assignment,
+    assignment_grading_problem,
     auto_assign_check,
     rebalance_unstarted,
     update_check_criteria,
@@ -512,6 +514,8 @@ def _criterion_result(body: bytes) -> tuple[int, bool | None, int | None] | None
 def assignment_save(request: HttpRequest, assignment_id: int) -> HttpResponse:
     user = cast(User, request.user)
     with transaction.atomic():
+        if not try_school_list_read_lock():
+            raise BadRequest(SCHOOL_LIST_BUSY)
         assignment, moved = _locked_for(OrangeAssignment.objects.filter(user=user), "save", assignment_id)
         posted = _criterion_result(request.body)
         if posted is None:
@@ -519,6 +523,8 @@ def assignment_save(request: HttpRequest, assignment_id: int) -> HttpResponse:
         criterion_id, met, points = posted
         if not moved:
             raise BadRequest("Assignment already submitted")
+        if problem := assignment_grading_problem(assignment):
+            raise BadRequest(problem)
         result = get_object_or_404(
             OrangeAssignmentResult.objects.select_related("criterion"),
             assignment=assignment,
@@ -539,9 +545,15 @@ def assignment_save(request: HttpRequest, assignment_id: int) -> HttpResponse:
 @transaction.atomic
 def assignment_submit(request: HttpRequest, assignment_id: int) -> HttpResponse:
     user = cast(User, request.user)
+    if not try_school_list_read_lock():
+        messages.error(request, SCHOOL_LIST_BUSY)
+        return redirect("orange_team:dashboard")
     assignment, moved = _locked_for(OrangeAssignment.objects.filter(user=user), "submit", assignment_id)
     if not moved:
         messages.error(request, "Assignment already submitted.")
+        return redirect("orange_team:dashboard")
+    if problem := assignment_grading_problem(assignment):
+        messages.error(request, problem)
         return redirect("orange_team:dashboard")
 
     score_form = SubmitScoreForm(request.POST)
@@ -650,6 +662,9 @@ def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse
     user = cast(User, request.user)
     # Locked so a double submit or a racing reject can't act on the same submission twice.
     with transaction.atomic():
+        if not try_school_list_read_lock():
+            messages.error(request, SCHOOL_LIST_BUSY)
+            return redirect("orange_team:review_queue")
         assignment, moved = _locked_for(
             OrangeAssignment.objects.select_related("orange_check", "team", "user"), "approve", assignment_id
         )
@@ -657,7 +672,9 @@ def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse
             messages.error(request, "Only submitted assignments can be approved.")
             return redirect("orange_team:review_queue")
 
-        approve_assignment(assignment, user)
+        if problem := approve_assignment(assignment, user):
+            messages.error(request, problem)
+            return redirect("orange_team:review_queue")
 
     messages.success(
         request,
@@ -668,8 +685,12 @@ def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse
 
 @require_permission("orange_team_lead", error_message="Only leads can approve assignments")
 @require_POST
+@transaction.atomic
 def assignment_bulk_approve(request: HttpRequest) -> HttpResponse:
     user = cast(User, request.user)
+    if not try_school_list_read_lock():
+        messages.error(request, SCHOOL_LIST_BUSY)
+        return redirect("orange_team:review_queue")
     return bulk_approve(
         request,
         field_name="assignment_ids",

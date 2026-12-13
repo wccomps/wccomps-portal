@@ -17,21 +17,22 @@ from core.admin_views.places import PLACES, STEPS, Section, action_url
 from team.models import Team
 
 
-def _stage(stage, *, running=False, packets_sent=False, scorecards_emailed=False):
+def _stage(stage, *, running=False, packets_sent=False, scorecard_mail_recorded=False):
     event = (
         Event(name="Invitational", season=Season(name="2026", year=2026))
         if stage in (Stage.READY, Stage.PLAYED)
         else None
     )
-    return EventStage(
+    reading = EventStage(
         stage=stage,
         event=event,
         running=running,
         live_data=stage != Stage.IDLE,
         closed_out_before=False,
         packets_sent=packets_sent,
-        scorecards_emailed=scorecards_emailed,
     )
+    reading.__dict__["scorecard_mail_recorded"] = scorecard_mail_recorded
+    return reading
 
 
 def _panel(stage, **facts):
@@ -50,8 +51,8 @@ def _panel(stage, **facts):
 
 
 EVERY_READING = [
-    (stage, {"running": running, "packets_sent": sent, "scorecards_emailed": emailed})
-    for stage, running, sent, emailed in itertools.product(Stage, (False, True), (False, True), (False, True))
+    (stage, {"running": running, "packets_sent": sent, "scorecard_mail_recorded": recorded})
+    for stage, running, sent, recorded in itertools.product(Stage, (False, True), (False, True), (False, True))
 ]
 
 
@@ -115,7 +116,7 @@ def test_a_link_into_the_competition_page_points_only_at_an_always_shown_part(ac
         (Stage.PLAYED, {}, [Action.IMPORT, Action.START, Action.STOP]),
         (
             Stage.PLAYED,
-            {"packets_sent": True, "scorecards_emailed": True},
+            {"packets_sent": True, "scorecard_mail_recorded": True},
             [Action.IMPORT, Action.SEND_PACKETS, Action.START, Action.STOP, Action.FINISH],
         ),
         (Stage.UNRECORDED, {}, [Action.START, Action.STOP]),
@@ -139,7 +140,7 @@ def test_the_event_section_links_the_seasons_page():
         (Stage.READY, {"packets_sent": True}, []),
         (Stage.PLAYED, {}, [Action.CLOSE_OUT]),
         (Stage.PLAYED, {"running": True}, []),
-        (Stage.PLAYED, {"scorecards_emailed": True}, []),
+        (Stage.PLAYED, {"scorecard_mail_recorded": True}, []),
         (Stage.UNRECORDED, {}, []),
         (Stage.IDLE, {}, []),
     ],
@@ -160,7 +161,7 @@ def test_the_stages_steps_after_the_current_one_are_next_and_the_rest_later(stag
         (Stage.PLAYED, {"running": True}, Section.LIVE),
         (Stage.IDLE, {"running": True}, Section.LIVE),
         (Stage.PLAYED, {}, Section.CLOSE_OUT),
-        (Stage.PLAYED, {"scorecards_emailed": True}, Section.CLOSE_OUT),
+        (Stage.PLAYED, {"scorecard_mail_recorded": True}, Section.CLOSE_OUT),
         (Stage.UNRECORDED, {}, Section.CLOSE_OUT),
         (Stage.LEFTOVERS, {}, Section.LEFTOVERS),
     ],

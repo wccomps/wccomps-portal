@@ -26,13 +26,13 @@ from django.db.models import Q, QuerySet
 from django.utils import timezone
 from registration.locks import school_list_lock
 
-from core.models import QueuedTask
+from core.task_queue import TaskProgress
 from scoring.dispatch import address_conflicts_with_other_schools, scorecard_wire_address
 from scoring.models import ScorecardAttempt, ScorecardDelivery, ScorecardDispatch, ScorecardPayload
 from scoring.scorecard_pdf import render_pdf
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Callable
+    from collections.abc import Buffer, Callable, Mapping
     from socket import socket
 
     from _typeshed import WriteableBuffer
@@ -61,7 +61,7 @@ class _Job:
     card_id: int
     dispatch_id: int
     revision: int
-    task_id: int
+    progress: TaskProgress[Mapping[str, object]]
     team_number: int
     school_id: int
     payload: ScorecardPayload
@@ -74,8 +74,8 @@ class _LoginGate:
     revision: int = -1
 
 
-def _lock_dispatch(dispatch_id: int, task_id: int) -> ScorecardDispatch | None:
-    if not QueuedTask.objects.select_for_update(no_key=True).filter(pk=task_id, status="processing").exists():
+def _lock_dispatch(dispatch_id: int, progress: TaskProgress[Mapping[str, object]]) -> ScorecardDispatch | None:
+    if not progress.lock_running():
         return None
     return ScorecardDispatch.objects.select_for_update().filter(pk=dispatch_id).first()
 
@@ -90,15 +90,15 @@ def _mark_interrupted(attempts: QuerySet[ScorecardAttempt], now: datetime) -> No
 
 @sync_to_async
 @transaction.atomic
-def _load_job(card_id: int, task_id: int) -> _Job | None:
+def _load_job(card_id: int, progress: TaskProgress[Mapping[str, object]]) -> _Job | None:
     card = ScorecardDelivery.objects.filter(pk=card_id).values_list("dispatch_id", "team_number", "school_id").first()
     if card is None:
         return None
     dispatch_id, team_number, school_id = card
-    dispatch = _lock_dispatch(dispatch_id, task_id)
+    dispatch = _lock_dispatch(dispatch_id, progress)
     if dispatch is None:
         return None
-    attempts = _attempts(card_id, task_id)
+    attempts = _attempts(card_id, progress.task_id)
     # A retry after losing the DB write of the final result must never replay a submission.
     _mark_interrupted(attempts, timezone.now())
     if dispatch.paused_at is not None:
@@ -110,7 +110,7 @@ def _load_job(card_id: int, task_id: int) -> _Job | None:
         card_id,
         dispatch_id,
         dispatch.revision,
-        task_id,
+        progress,
         team_number,
         school_id,
         pending[0].payload,
@@ -125,11 +125,11 @@ def _still_current(dispatch: ScorecardDispatch, job: _Job) -> bool:
 @sync_to_async
 @transaction.atomic
 def _ready(job: _Job, attempt: ScorecardAttempt) -> bool:
-    dispatch = _lock_dispatch(job.dispatch_id, job.task_id)
+    dispatch = _lock_dispatch(job.dispatch_id, job.progress)
     return (
         dispatch is not None
         and _still_current(dispatch, job)
-        and _attempts(job.card_id, job.task_id).filter(pk=attempt.pk, status=Status.QUEUED).exists()
+        and _attempts(job.card_id, job.progress.task_id).filter(pk=attempt.pk, status=Status.QUEUED).exists()
     )
 
 
@@ -138,10 +138,10 @@ def _ready(job: _Job, attempt: ScorecardAttempt) -> bool:
 def _begin_body(job: _Job, attempt: ScorecardAttempt) -> ScorecardAttempt.Status | None:
     # SMTP has answered 354 but has no body yet. Commit the contact check and submission marker before sending bytes.
     school_list_lock()
-    dispatch = _lock_dispatch(job.dispatch_id, job.task_id)
+    dispatch = _lock_dispatch(job.dispatch_id, job.progress)
     if dispatch is None or not _still_current(dispatch, job):
         return None
-    current = _attempts(job.card_id, job.task_id).filter(pk=attempt.pk, status=Status.QUEUED)
+    current = _attempts(job.card_id, job.progress.task_id).filter(pk=attempt.pk, status=Status.QUEUED)
     if address_conflicts_with_other_schools(attempt.address, job.school_id):
         failed = current.update(
             status=Status.FAILED,
@@ -149,16 +149,17 @@ def _begin_body(job: _Job, attempt: ScorecardAttempt) -> ScorecardAttempt.Status
             finished_at=timezone.now(),
         )
         return Status.FAILED if failed else None
-    return Status.SENDING if current.update(status=Status.SENDING, started_at=timezone.now(), detail="") else None
+    started = current.update(status=Status.SENDING, started_at=timezone.now(), message_id=attempt.message_id, detail="")
+    return Status.SENDING if started else None
 
 
 @sync_to_async
 @transaction.atomic
 def _finish(job: _Job, attempt: ScorecardAttempt, previous: ScorecardAttempt.Status, outcome: _Outcome) -> None:
-    dispatch = _lock_dispatch(job.dispatch_id, job.task_id)
+    dispatch = _lock_dispatch(job.dispatch_id, job.progress)
     if dispatch is None or (previous == Status.QUEUED and not _still_current(dispatch, job)):
         return
-    current = _attempts(job.card_id, job.task_id).filter(pk=attempt.pk, status=previous)
+    current = _attempts(job.card_id, job.progress.task_id).filter(pk=attempt.pk, status=previous)
     now = timezone.now()
     if outcome.status != Status.PAUSED:
         current.update(status=outcome.status, detail=outcome.detail, finished_at=now)
@@ -175,9 +176,9 @@ def _finish(job: _Job, attempt: ScorecardAttempt, previous: ScorecardAttempt.Sta
 @sync_to_async
 @transaction.atomic
 def _render_failed(job: _Job) -> None:
-    dispatch = _lock_dispatch(job.dispatch_id, job.task_id)
+    dispatch = _lock_dispatch(job.dispatch_id, job.progress)
     if dispatch is not None and _still_current(dispatch, job):
-        _attempts(job.card_id, job.task_id).filter(status=Status.QUEUED).update(
+        _attempts(job.card_id, job.progress.task_id).filter(status=Status.QUEUED).update(
             status=Status.FAILED, detail="Scorecard PDF rendering failed before submission.", finished_at=timezone.now()
         )
 
@@ -319,17 +320,19 @@ def _refusal(code: int) -> _Outcome:
     return _AUTH if code in (530, 534, 535) else _NOT_ACCEPTED
 
 
-def _prepare_submission(relay: _Relay, job: _Job, address: str, pdf: bytes) -> bytes | _Outcome:
+def _prepare_submission(relay: _Relay, job: _Job, attempt: ScorecardAttempt, pdf: bytes) -> bytes | _Outcome:
     smtp = relay.smtp
     try:
         payload = job.payload
-        recipient = scorecard_wire_address(address)
+        recipient = scorecard_wire_address(attempt.address)
         message = mail.EmailMultiAlternatives(
             subject=payload.subject, body=payload.text_body, from_email=relay.sender, to=[recipient]
         )
         message.attach_alternative(payload.html_body, "text/html")
         message.attach(f"team-{job.team_number:02d}-scorecard.pdf", pdf, "application/pdf")
-        data = re.sub(rb"(?m)^\.", b"..", message.message(policy=policy.SMTP).as_bytes())
+        mime = message.message(policy=policy.SMTP)
+        attempt.message_id = str(mime["Message-ID"])
+        data = re.sub(rb"(?m)^\.", b"..", mime.as_bytes())
         data += b".\r\n" if data.endswith(b"\r\n") else b"\r\n.\r\n"
         code, _ = smtp.mail(relay.envelope_sender)
         if code != 250:
@@ -375,25 +378,19 @@ class ScorecardSender:
         self._on_progress = on_progress
 
     @staticmethod
-    async def recover_interrupted() -> None:
-        # Only the sole worker does this at startup, before any new submission can start.
-        await ScorecardAttempt.objects.filter(status=Status.SENDING).aupdate(
-            status=Status.UNKNOWN, detail=_INTERRUPTED, finished_at=timezone.now()
-        )
-        await (
-            ScorecardAttempt.objects.filter(status=Status.QUEUED)
-            .filter(Q(task__isnull=True) | Q(task__status__in=("completed", "failed")))
-            .aupdate(status=Status.FAILED, detail=_TASK_FAILED, finished_at=timezone.now())
-        )
+    @sync_to_async
+    def settle_startup_attempts() -> None:
+        # Claims have been recovered; also settle attempts attached to pending, ended, or deleted jobs.
+        now = timezone.now()
+        attempts = ScorecardAttempt.objects.all()
+        _mark_interrupted(attempts, now)
+        attempts.filter(status=Status.QUEUED).filter(
+            Q(task__isnull=True) | Q(task__status__in=("completed", "failed"))
+        ).update(status=Status.FAILED, detail=_TASK_FAILED, finished_at=now)
 
     @staticmethod
-    @sync_to_async
-    @transaction.atomic
-    def recover_claims(task_ids: set[int]) -> None:
-        claims = QueuedTask.objects.filter(pk__in=task_ids, status="processing")
-        ids = list(claims.select_for_update(no_key=True).order_by("pk").values_list("pk", flat=True))
-        _mark_interrupted(ScorecardAttempt.objects.filter(task_id__in=ids), timezone.now())
-        claims.filter(pk__in=ids).update(status="pending", next_retry_at=None)
+    def settle_interrupted(task_ids: list[int]) -> None:
+        _mark_interrupted(ScorecardAttempt.objects.filter(task_id__in=task_ids), timezone.now())
 
     @staticmethod
     def task_failed(task_id: int) -> None:
@@ -425,8 +422,8 @@ class ScorecardSender:
                     return await self._connect(job, attempt, gate)
         return await self._connect(job, attempt, gate)
 
-    async def send(self, card_id: int, task_id: int) -> None:
-        job = await _load_job(card_id, task_id)
+    async def send(self, card_id: int, progress: TaskProgress[Mapping[str, object]]) -> None:
+        job = await _load_job(card_id, progress)
         if job is None:
             return
         self._on_progress()
@@ -446,7 +443,7 @@ class ScorecardSender:
                         continue
                 if not await _ready(job, attempt):
                     break
-                data = await _io(_prepare_submission, relay, job, attempt.address, pdf)
+                data = await _io(_prepare_submission, relay, job, attempt, pdf)
                 if isinstance(data, _Outcome):
                     await _finish(job, attempt, Status.QUEUED, data)
                     outcome = data

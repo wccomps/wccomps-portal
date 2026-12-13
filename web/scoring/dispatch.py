@@ -15,14 +15,14 @@ from typing import TypedDict, cast
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import OperationalError, connection, transaction
+from django.db import OperationalError, transaction
 from django.db.models import Exists, Func, JSONField, OuterRef, Prefetch, QuerySet
 from django.template.loader import render_to_string
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils.encoding import punycode
 from django_stubs_ext import WithAnnotations
-from registration.locks import school_list_held, school_list_lock
+from registration.locks import school_list_held, school_list_lock, scorecard_snapshot
 from registration.models import Event, EventResult, EventTeamAssignment
 
 from core.models import AuditLog, QueuedTask
@@ -118,6 +118,7 @@ class RecipientRow:
 
 
 _CardSource = Standing | EventResult | str | None
+_VERIFY_SCHOOL = "Verify the school for this team on the event roster before using live scores."
 
 
 @dataclass(frozen=True)
@@ -137,6 +138,10 @@ class DeliveryRow:
     bulk_recipients: tuple[RecipientRow, ...]
     paused: bool
     source: _CardSource
+
+    @property
+    def needs_score_review(self) -> bool:
+        return self.new_delivery_blocker == _VERIFY_SCHOOL
 
     @property
     def current_saved(self) -> bool:
@@ -217,7 +222,6 @@ class _EventScores:
 
     @classmethod
     def read(cls, event: Event) -> _EventScores:
-        # Only load the JSON for a card when we actually capture it for delivery.
         saved = {result.school_id: result for result in event.results.order_by().defer("scorecard")}
         needs_live_scores = not (saved or event.is_finalized)
         standings = compute_standings() if needs_live_scores and event.roster_is_locked else []
@@ -233,8 +237,8 @@ class _EventScores:
             return "This school has no recorded final scorecard."
         if not event.roster_is_locked:
             return "Live scorecard mail is not available before Start."
-        if assignment.prestart_score_evidence:
-            return "This team has scoring or grading evidence from before Start. Only its saved scorecard can be sent."
+        if assignment.needs_score_review:
+            return _VERIFY_SCHOOL
         return self.live.get(assignment.team_id)
 
     @cached_property
@@ -381,7 +385,7 @@ def _recipient_rows(  # noqa: PLR0913
     unresolved_addresses = set()
     stored = cast("_RecipientsWithEvidence", delivery.recipients.all()) if delivery else ()
     addresses = _current_addresses(defaults, stored) if live else {}
-    # Keep untouched school contacts in their columns when Gold replaces just one of them.
+    # Try replacements in the gaps left by defaults before the editor compacts the row.
     replacements = iter(key for key in addresses if key not in defaults)
     order = [key if key in addresses else next(replacements, None) for key in defaults]
     order.extend(replacements)
@@ -392,7 +396,7 @@ def _recipient_rows(  # noqa: PLR0913
         enabled = recipient.enabled and (not live or current is not None)
         attempts = list(recipient.attempts.all())
         if recipient.has_earlier_receipt:
-            # Editing or re-adding a mailbox creates a new recipient, but does not erase its history.
+            # Older rows for the same SMTP destination can still hold receipt evidence.
             earlier_addresses.add(scorecard_address_key(recipient.address))
         if not attempts and not recipient.has_earlier_receipt and recipient.enabled and not enabled:
             continue
@@ -547,9 +551,7 @@ def _overview(
     scores: _EventScores | None,
     contacts: _Contacts,
 ) -> DispatchOverview:
-    from registration.stage import ScorecardsEmailed
-
-    legacy = bool((dispatch and dispatch.legacy) or ScorecardsEmailed.sends(event).exists())
+    legacy = bool(dispatch and dispatch.legacy)
     busy_teams = set()
     processing_deliveries = set()
     sending = False
@@ -620,10 +622,7 @@ def dispatch_overview(event_id: int | None = None) -> DispatchOverview:
 def _capture_transaction() -> Iterator[None]:
     """Hold the roster lock and read standings and card details from one PostgreSQL snapshot."""
     try:
-        # Wait for roster writers BEFORE the first statement establishes the snapshot.
-        with school_list_held(), transaction.atomic(durable=True):
-            with connection.cursor() as cursor:
-                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        with school_list_held(), scorecard_snapshot():
             yield
     except OperationalError as exc:
         if getattr(exc.__cause__, "pgcode", None) == "40001":
@@ -882,25 +881,29 @@ def _save_recipients(
     submitted: dict[str, str],
     targets: list[tuple[int | None, str]] | None,
 ) -> None:
-    for key, previous in current.items():
-        if submitted.get(key) == previous.address:
+    for key, removed in current.items():
+        if key in submitted:
             continue
-        if previous.id is None:
-            delivery.recipients.create(address=previous.address, address_key=key, enabled=False)
+        if removed.id is None:
+            delivery.recipients.create(address=removed.address, address_key=key, enabled=False)
         else:
-            delivery.recipients.filter(pk=previous.id).update(enabled=False)
+            delivery.recipients.filter(pk=removed.id).update(enabled=False)
 
     for key, address in submitted.items():
-        recipient = current.get(key)
-        if recipient is None or recipient.address != address:
-            if recipient is None:
-                # A retired default can still be enabled in the ledger after registration drops it.
-                delivery.recipients.filter(address_key=key, enabled=True).update(enabled=False)
-            recipient_id: int | None = delivery.recipients.create(
-                address=address, address_key=key, bulk_eligible=False
-            ).pk
-        else:
-            recipient_id = recipient.id
+        previous = current.get(key)
+        recipient_id = previous.id if previous is not None else None
+        if previous is None or previous.address != address:
+            if recipient_id is None:
+                recipient_id = (
+                    delivery.recipients.filter(address_key=key)
+                    .order_by("-enabled", "-pk")
+                    .values_list("pk", flat=True)
+                    .first()
+                )
+            if recipient_id is None:
+                recipient_id = delivery.recipients.create(address=address, address_key=key, bulk_eligible=False).pk
+            else:
+                delivery.recipients.filter(pk=recipient_id).update(address=address, enabled=True, bulk_eligible=False)
         if targets is not None:
             targets.append((recipient_id, address))
 

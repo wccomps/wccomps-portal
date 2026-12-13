@@ -46,11 +46,12 @@ from registration.forms import (
     NewEventFields,
     RegistrationForm,
     RejectRegistrationForm,
+    ScoreReviewForm,
     SeasonForm,
     ShownSchoolForm,
 )
 from registration.models import Event, School, Season, TeamRegistration, collapse_whitespace, normalize_school_name
-from registration.services import NewEvent, SchoolTakenError, set_team_school
+from registration.services import NewEvent, SchoolChange, SchoolTakenError, set_team_school
 from scoring.forms import (
     ApproveInjectFeedbackForm,
     IncidentMatchForm,
@@ -167,6 +168,7 @@ def world(db: Any, create_user_with_groups: Callable[..., User]) -> World:
         season=season, name="Qualifier", event_type="qualifier", event_number=1, date=date(2026, 11, 7)
     )
     teams = [Team.objects.create(team_number=n, team_name=f"Team {n:02d}") for n in (1, 2, 3)]
+    set_team_school(teams[0], "School One", contact_email="coach@example.edu")
     QuotientMetadataCache.objects.create(
         boxes=[{"name": "web", "ip": "10.0.0.5", "services": [{"name": "web-http", "display_name": "HTTP"}]}],
     )
@@ -196,7 +198,6 @@ def world(db: Any, create_user_with_groups: Callable[..., User]) -> World:
     grade = InjectScore.objects.create(
         team=teams[0], inject_id="1", inject_name="Inject 01", points_awarded=0, graded_by=user
     )
-    set_team_school(teams[0], "School One", contact_email="coach@example.edu")
     packet = Packet.objects.create(
         title="Packet",
         file_data=b"%PDF-1.7",
@@ -314,6 +315,7 @@ def _school_info_use(w: World, form: Any) -> None:
             secondary_email=cd.get("secondary_email", ""),
             notes=cd.get("notes", ""),
             updated_by="gold",
+            change=SchoolChange.RENAME,
         )
 
 
@@ -660,6 +662,7 @@ CASES = [
         ),
     ),
     FormCase(RejectRegistrationForm, use=lambda w, f: w.registration.reject(f.cleaned_data["reason"])),
+    FormCase(ScoreReviewForm, use=lambda w, f: f.confirms("a" * 64), examples=({"score_review": "a" * 64},)),
     FormCase(ShownSchoolForm, use=lambda w, f: School.objects.filter(pk=f.expected_school_id()).exists()),
     FormCase(
         NewEventFields,

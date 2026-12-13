@@ -13,6 +13,7 @@ from registration.models import (
 )
 from registration.services import (
     ImportBlockedError,
+    SchoolChange,
     SchoolListRow,
     add_to_school_list,
     cancel_event,
@@ -46,7 +47,7 @@ def test_locked_roster_allows_only_contact_changes(roster, state):
     new_row = SchoolListRow(2, other.name, "other@example.edu")
 
     with pytest.raises(EventRosterLockedError, match="roster .* is locked"):
-        set_team_school(first, other.name, contact_email=new_row.contact_email, rename=True)
+        set_team_school(first, other.name, contact_email=new_row.contact_email, change=SchoolChange.RENAME)
     with pytest.raises(EventRosterLockedError, match="roster .* is locked"):
         set_team_school(first, other.name, contact_email=new_row.contact_email)
     with pytest.raises(EventRosterLockedError, match="roster .* is locked"):

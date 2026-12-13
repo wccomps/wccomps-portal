@@ -2,9 +2,12 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import cached_property
 from typing import ClassVar
 
-from django.db.models import Exists, OuterRef, QuerySet
+from django.db import connection, transaction
+from django.db.models import Exists, Model, OuterRef, Q, QuerySet
+from orange_team.models import OrangeAssignment, OrangeAssignmentResult
 from packets.models import packets_sent
 from scoring.models import IncidentReport, InjectScore, OrangeTeamScore, RedTeamScore, ServiceDetail, ServiceScore
 
@@ -123,25 +126,63 @@ STAGE_ACTIONS: dict[Stage, tuple[Action, ...]] = {
 }
 
 
-def scored_teams() -> QuerySet[Team]:
-    """Teams with any live score row: what a close-out freezes and then deletes for them."""
-    team = OuterRef("pk")
-    return Team.objects.filter(
-        Exists(ServiceScore.objects.filter(team=team))
-        | Exists(ServiceDetail.objects.filter(team=team))
-        | Exists(InjectScore.objects.filter(team=team))
-        | Exists(OrangeTeamScore.objects.filter(team=team))
-        | Exists(IncidentReport.objects.filter(team=team))
-        | Exists(RedTeamScore.objects.filter(affected_teams=team))
-        | Exists(Ticket.objects.filter(team=team, is_approved=True).exclude(points_charged=0))
+type _EvidenceSource = tuple[QuerySet[Model], tuple[type[Model], ...]]
+
+
+def _score_sources(team: OuterRef) -> tuple[_EvidenceSource, ...]:
+    return (
+        (ServiceScore.objects.filter(team=team), ()),
+        (ServiceDetail.objects.filter(team=team), ()),
+        (InjectScore.objects.filter(team=team), ()),
+        (OrangeTeamScore.objects.filter(team=team), ()),
+        (IncidentReport.objects.filter(team=team), ()),
+        (RedTeamScore.objects.filter(affected_teams=team), (RedTeamScore.affected_teams.through,)),
+        (Ticket.objects.filter(team=team, is_approved=True).exclude(points_charged=0), ()),
     )
+
+
+def _teams_with_evidence(sources: tuple[_EvidenceSource, ...]) -> QuerySet[Team]:
+    return Team.objects.filter(Q(*(Exists(rows) for rows, _ in sources), _connector=Q.OR))
+
+
+def scored_teams() -> QuerySet[Team]:
+    """Teams whose live score rows must be covered by Close Out."""
+    return _teams_with_evidence(_score_sources(OuterRef("pk")))
+
+
+@transaction.atomic
+def freeze_roster(event: Event) -> str:
+    """Freeze the setup roster under the school list lock, or explain why Start cannot proceed."""
+    team = OuterRef("pk")
+    play: tuple[_EvidenceSource, ...] = (
+        *_score_sources(team),
+        (OrangeAssignment.objects.filter(team=team).exclude(status="pending"), (OrangeAssignmentResult,)),
+    )
+    # An existing ticket can become a charge, even if its current status or points don't count.
+    tickets = Ticket.objects.filter(team=OuterRef("team_id"))
+    tables = {model._meta.db_table for rows, related in (*play, (tickets, ())) for model in (rows.model, *related)}
+    with connection.cursor() as cursor:
+        names = ", ".join(connection.ops.quote_name(table) for table in sorted(tables))
+        cursor.execute(f"LOCK TABLE {names} IN SHARE MODE NOWAIT")
+
+    assignments = event.team_assignments
+    earlier = _teams_with_evidence(play)
+    if earlier.exclude(pk__in=assignments.values("team_id")).exists():
+        return (
+            "Some teams with scores or pending scoring have no school in this event. "
+            "Reconcile those slots before starting."
+        )
+    if not event.results.exists():
+        assignments.filter(Q(team_id__in=earlier.values("pk")) | Exists(tickets)).update(needs_score_review=True)
+    event.roster_state = Event.RosterState.FROZEN
+    event.save(update_fields=["roster_state", "updated_at"])
+    return ""
 
 
 @dataclass(frozen=True)
 class EventStage:
     """The stage, the open event, whether the competition runs, whether there is any live data (scores, tickets,
-    Discord links, ...), whether any event was closed out before, whether a packet went out for the open event, and
-    whether there is scorecard delivery coverage or a legacy bulk receipt."""
+    Discord links, ...), whether any event was closed out before, and whether a packet went out for the open event."""
 
     stage: Stage
     event: Event | None
@@ -149,9 +190,26 @@ class EventStage:
     live_data: bool
     closed_out_before: bool
     packets_sent: bool
-    scorecards_emailed: bool
     saved_results: bool = False
     archive_problem: str = ""
+
+    @cached_property
+    def scorecard_mail_recorded(self) -> bool:
+        """Coverage of ranked teams, falling back to a legacy bulk receipt, which may include failures."""
+        if not self.played:
+            return False
+        event = self.event
+        if event is not None:
+            from scoring.dispatch_coverage import dispatch_coverage
+
+            if (coverage := dispatch_coverage(event)) is not None:
+                return coverage.complete
+        sends = ScorecardsEmailed.sends(event)
+        if event is None:
+            cleared = AuditLog.objects.filter(action__in=(EVENT_CLOSED_OUT, LEFTOVER_DATA_CLEARED))
+            if (last := cleared.order_by("-created_at").first()) is not None:
+                sends = sends.filter(created_at__gt=last.created_at)
+        return sends.exists()
 
     @property
     def played(self) -> bool:
@@ -176,7 +234,7 @@ class EventStage:
             case Action.STOP:
                 return not self.running and self.played
             case Action.FINISH:
-                return self.scorecards_emailed
+                return self.scorecard_mail_recorded
             case Action.CLOSE_OUT | Action.CANCEL | Action.CLEAR:
                 return False
 
@@ -219,22 +277,6 @@ class EventStage:
         return " ".join(self.instruction(action) for action in (self.next_action, *self.actions_after_next))
 
 
-def _scorecards_emailed(event: Event | None) -> bool:
-    """Current ranked schools' submission coverage, or the last release's bulk-send receipt."""
-    if event is not None:
-        from scoring.dispatch_coverage import dispatch_coverage
-
-        if (coverage := dispatch_coverage(event)) is not None:
-            return coverage.complete
-    sends = ScorecardsEmailed.sends(event)
-    if event is not None:
-        return sends.exists()
-    cleared = AuditLog.objects.filter(action__in=(EVENT_CLOSED_OUT, LEFTOVER_DATA_CLEARED)).order_by("-created_at")
-    if (last := cleared.first()) is not None:
-        sends = sends.filter(created_at__gt=last.created_at)
-    return sends.exists()
-
-
 def event_stage() -> EventStage:
     """Read the stage now. Writers read it again under the school list lock (and the locked config row)."""
     event = Event.objects.open()
@@ -262,7 +304,6 @@ def event_stage() -> EventStage:
         live_data=live_data,
         closed_out_before=Event.objects.filter(is_finalized=True).exists(),
         packets_sent=packets_sent(event),
-        scorecards_emailed=(scores or saved) and _scorecards_emailed(event),
         saved_results=saved,
         archive_problem=archive_problem,
     )

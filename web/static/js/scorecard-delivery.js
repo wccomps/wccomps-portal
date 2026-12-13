@@ -25,16 +25,20 @@ function updateBulkQueue(overview) {
     overview.querySelector('#scorecard-bulk-draft').hidden = !blocked;
 }
 
-function updateAddressControls(input) {
-    const label = input.nextElementSibling;
-    if (label?.matches('[data-scorecard-original]')) label.hidden = !addressEdited(input);
-    const row = input.closest('tr');
-    row.querySelector('[value="save_team"]').hidden = !hasAddressEdits(row);
+function updateAddressControls(row) {
+    let edited = false;
+    for (const input of row.querySelectorAll(scorecardAddress)) {
+        const changed = addressEdited(input);
+        const label = input.nextElementSibling;
+        if (label?.matches('[data-scorecard-original]')) label.hidden = !changed;
+        edited ||= changed;
+    }
+    row.querySelector('[value="save_team"]').hidden = !edited;
 }
 function refreshAddressControls() {
     const overview = document.querySelector(scorecardOverview);
     if (!overview) return;
-    overview.querySelectorAll(scorecardAddress).forEach(updateAddressControls);
+    for (const form of overview.querySelectorAll('[data-scorecard-team]')) updateAddressControls(form.closest('tr'));
     updateBulkQueue(overview);
 }
 
@@ -42,7 +46,7 @@ document.addEventListener('input', (event) => {
     if (!event.target.matches(scorecardAddress)) return;
     const overview = event.target.closest(scorecardOverview);
     if (!overview) return;
-    updateAddressControls(event.target);
+    updateAddressControls(event.target.closest('tr'));
     updateBulkQueue(overview);
 });
 
@@ -53,26 +57,22 @@ document.addEventListener('keydown', (event) => {
     }
 });
 
-function addScorecardEmail(add) {
-    const form = add.form;
-    const count = form.elements.namedItem('address_count');
-    count.value = String(Number(count.value) + 1);
-    const wrapper = document.createElement('div');
-    wrapper.className = 'mt-10';
-    const input = document.getElementById(form.id + '-email-1').cloneNode();
-    input.id = `${form.id}-email-${count.value}`;
-    input.defaultValue = input.value = '';
-    if (count.value === form.dataset.addressLimit) add.hidden = true;
-    input.setAttribute('aria-label', `Email ${count.value} for ${form.dataset.teamLabel}`);
-    input.dataset.scorecardExtra = '';
-    wrapper.append(input);
-    form.closest('tr').querySelector('[data-scorecard-email-slots]').append(wrapper);
-    return input;
-}
-
 document.addEventListener('click', (event) => {
     const add = event.target.closest('[data-scorecard-add]');
-    if (add && !add.form.dataset.posting) addScorecardEmail(add).focus();
+    if (!add || add.form.dataset.posting) return;
+    const count = add.form.elements.address_count;
+    const ordinal = Number(count.value) + 1;
+    const input = add.closest('tr').querySelector(scorecardAddress).cloneNode(false);
+    input.id = `${add.form.id}-email-${ordinal}`;
+    input.setAttribute('aria-label', `Email ${ordinal} for ${add.form.dataset.teamLabel}`);
+    input.value = input.defaultValue = '';
+    const slot = document.createElement('div');
+    slot.className = 'mt-10';
+    slot.append(input);
+    add.before(slot);
+    count.value = ordinal;
+    add.hidden = ordinal >= Number(add.dataset.scorecardAdd);
+    input.focus();
 });
 
 function filledAddresses(form) {
@@ -136,52 +136,113 @@ document.addEventListener('formdata', (event) => {
     }
 }, true);
 
-function keepScorecardControls(event) {
-    const {target} = event.detail;
-    if (!target.matches(scorecardOverview)) return;
-    if (target.querySelector('#scorecard-advisory:focus-within, form[data-posting], #email_preview :focus-visible:not(summary, tr, input[name="addresses"])')) {
-        event.preventDefault();
-    } else if (event.type === 'htmx:beforeSwap') {
-        target.dataset.focusedEmail = target.querySelector(`${scorecardAddress}:focus`)?.id || '';
+const scorecardSummary = '[data-scorecard-summary]';
+const scorecardState = '[data-scorecard-state]';
+const scorecardRegions = `${scorecardSummary}, ${scorecardState}`;
+const renderedRegions = new WeakMap();
+
+function regionMarkup(region) {
+    // Django masks the same CSRF token differently on every response.
+    return region.outerHTML.replace(/(name="csrfmiddlewaretoken" value=")[^"]+"/g, '$1"');
+}
+
+function rememberRegions(root) {
+    for (const region of root.querySelectorAll(scorecardRegions)) {
+        renderedRegions.set(region, regionMarkup(region));
     }
 }
 
-document.addEventListener('htmx:beforeRequest', keepScorecardControls);
-document.addEventListener('htmx:beforeSwap', keepScorecardControls);
-document.addEventListener('htmx:afterSwap', (event) => {
-    // After an outerHTML swap the request target still holds the old controls.
-    const previous = event.detail.target;
-    if (!previous.matches(scorecardOverview)) return;
-    for (const form of previous.querySelectorAll('[data-scorecard-team]')) {
-        const oldRow = form.closest('tr');
-        if (!hasAddressEdits(oldRow) && !oldRow.querySelector('[data-scorecard-extra]')) continue;
-        const row = document.getElementById(oldRow.id);
-        if (!row) continue;
-        const current = document.getElementById(form.id);
-        const unchanged = current?.elements.namedItem('token').value === form.elements.namedItem('token').value;
-        for (const input of oldRow.querySelectorAll(scorecardAddress)) {
-            if (unchanged && (addressEdited(input) || 'scorecardExtra' in input.dataset)) {
-                const field = document.getElementById(input.id) ?? addScorecardEmail(row.querySelector('[data-scorecard-add]'));
-                field.value = input.value;
-                if (input.id === previous.dataset.focusedEmail) {
-                    field.focus({preventScroll: true});
-                    field.setSelectionRange(input.selectionStart, input.selectionEnd, input.selectionDirection);
-                }
-            } else if (!unchanged && addressEdited(input)) {
-                const note = document.createElement('div');
-                note.dataset.staleDraft = form.dataset.teamLabel;
-                note.setAttribute('role', 'status');
-                note.textContent = `Row changed. Unsaved ${input.getAttribute('aria-label')}: ${input.value || '(cleared)'}`;
-                document.getElementById(row.id + '-feedback').append(note);
-            }
+function replaceRegion(current, next) {
+    const focused = current.contains(document.activeElement) && document.activeElement.id;
+    const open = new Set(Array.from(current.querySelectorAll('details[open]'), detail => detail.id));
+    for (const detail of next.querySelectorAll('details')) detail.open = open.has(detail.id);
+    current.replaceWith(next);
+    if (focused) document.getElementById(focused)?.focus({preventScroll: true});
+}
+
+function refreshRegion(current, next) {
+    const markup = regionMarkup(next);
+    if (renderedRegions.get(current) !== markup) {
+        renderedRegions.set(next, markup);
+        replaceRegion(current, next);
+    }
+}
+
+function retainStaleDraft(row, drafts) {
+    for (const input of row.querySelectorAll(scorecardAddress)) {
+        if (!addressEdited(input)) continue;
+        const note = document.createElement('div');
+        note.dataset.staleDraft = input.form.dataset.teamLabel;
+        note.setAttribute('role', 'status');
+        note.className = 'text-warning';
+        note.textContent = `${input.form.dataset.schoolName}: Row changed. Unsaved ${input.getAttribute('aria-label')}: ${input.value || '(cleared)'}`;
+        drafts.append(note);
+    }
+}
+
+function refreshDistribution(overview, snapshot) {
+    const current = overview.querySelector('[data-scorecard-distribution]');
+    const next = snapshot.querySelector('[data-scorecard-distribution]');
+    const body = current.querySelector('tbody');
+    const nextBody = next.querySelector('tbody');
+    const drafts = overview.querySelector('[data-scorecard-drafts]');
+    if (!body || !nextBody) {
+        if (current.innerHTML !== next.innerHTML) {
+            for (const row of body?.rows ?? []) retainStaleDraft(row, drafts);
+            rememberRegions(next);
+            current.replaceWith(next);
+        }
+        return;
+    }
+
+    const rows = new Map(Array.from(body.rows, row => [row.id, row]));
+    const nextRows = Array.from(nextBody.rows);
+    const nextIds = new Set(nextRows.map(row => row.id));
+    for (const [id, row] of rows) {
+        if (!nextIds.has(id)) {
+            retainStaleDraft(row, drafts);
+            row.remove();
         }
     }
+    nextRows.forEach((incoming, index) => {
+        let row = rows.get(incoming.id);
+        if (row && row.dataset.scorecardRow === incoming.dataset.scorecardRow) {
+            const regions = row.querySelectorAll(scorecardState);
+            incoming.querySelectorAll(scorecardState).forEach((region, i) => refreshRegion(regions[i], region));
+        } else {
+            rememberRegions(incoming);
+            if (row) {
+                retainStaleDraft(row, drafts);
+                incoming.querySelector('[data-scorecard-feedback]').replaceWith(row.querySelector('[data-scorecard-feedback]'));
+                replaceRegion(row, incoming);
+            }
+            row = incoming;
+        }
+        const position = body.rows[index] ?? null;
+        if (position !== row) body.insertBefore(row, position);
+    });
+}
+
+document.addEventListener('htmx:beforeSwap', (event) => {
+    const {target, shouldSwap, serverResponse} = event.detail;
+    if (!target.matches('[data-scorecard-poll]') || !shouldSwap) return;
+    event.preventDefault();
+    const overview = target.closest(scorecardOverview);
+    if (overview.querySelector('form[data-posting]')) return;
+    const fragment = document.createElement('template');
+    fragment.innerHTML = serverResponse;
+    const snapshot = fragment.content.querySelector(scorecardOverview);
+    if (!snapshot) return;
+
+    refreshRegion(overview.querySelector(scorecardSummary), snapshot.querySelector(scorecardSummary));
+    refreshDistribution(overview, snapshot);
+    overview.querySelector('[data-scorecard-guidance]').hidden = snapshot.querySelector('[data-scorecard-guidance]').hidden;
+    if (!snapshot.querySelector('#scorecard-advisory')) overview.querySelector('#scorecard-advisory')?.remove();
+    if (!snapshot.querySelector('[data-scorecard-poll]')) target.remove();
     refreshAddressControls();
-    for (const open of previous.querySelectorAll('details[data-scorecard-passive][open]')) {
-        const detail = document.getElementById(open.id);
-        if (detail) detail.open = true;
-    }
 });
 
+const overview = document.querySelector(scorecardOverview);
+if (overview) rememberRegions(overview);
 refreshAddressControls();
 window.addEventListener('pageshow', refreshAddressControls);

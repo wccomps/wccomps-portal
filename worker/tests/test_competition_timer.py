@@ -8,11 +8,13 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from asgiref.sync import sync_to_async
 from django.utils import timezone
+from registration.models import Event, Season
 
 from core.models import AuditLog, CompetitionConfig, QueuedTask
 from core.queued_tasks import CompetitionStatusChanged, LogToChannel
 from core.services import competition
 from core.services.competition import Attempt, CompetitionRunResult
+from team.models import Team
 from worker import jobs
 from worker.tests.loops import one_pass
 
@@ -304,6 +306,36 @@ async def test_a_first_attempt_that_keeps_failing_is_reported_once_and_given_up_
     )
     assert posts == [first, GAVE_UP]
     assert (await CompetitionConfig.objects.aget(pk=1)).competition_start_time is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_scheduled_start_with_an_unassigned_active_slot_alerts_ops_and_exhausts_retries() -> None:
+    season = await Season.objects.acreate(name="Test season", year=2026, is_active=True)
+    event = await Event.objects.acreate(
+        season=season, name="Invitational", event_type="invitational", date=timezone.localdate(), is_active=True
+    )
+    await Team.objects.acreate(team_number=1, team_name="Team 01", is_active=True)
+    await _start_due()
+    await CompetitionConfig.objects.filter(pk=1).aupdate(controlled_applications=["scoring"])
+
+    await jobs.check_competition_times()
+    config = await CompetitionConfig.objects.aget(pk=1)
+    assert config.timer_series_attempt == 1
+
+    for _ in range(jobs.TIMER_ATTEMPTS):
+        await jobs.check_competition_times()
+
+    notices = [entry.details["message"] async for entry in AuditLog.objects.filter(action="ops_notice").order_by("pk")]
+    assert notices == [
+        "**Competition Auto-Start Failed:** Active team slots have no school: 01. "
+        "Assign a school or deactivate those slots before Start.",
+        GAVE_UP,
+    ]
+    await config.arefresh_from_db()
+    await event.arefresh_from_db()
+    assert not config.applications_enabled and config.competition_start_time is None
+    assert event.roster_state == Event.RosterState.SETUP
 
 
 @pytest.mark.asyncio

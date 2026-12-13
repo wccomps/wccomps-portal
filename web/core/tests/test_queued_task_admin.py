@@ -46,7 +46,7 @@ def test_generic_retry_action_leaves_scorecard_delivery_failed(admin_client):
         follow=True,
     )
 
-    assert b"Retry scorecard deliveries from the scorecard recipient controls." in response.content
+    assert b"Reconcile unknown outcomes before sending again." in response.content
     task.refresh_from_db()
     other.refresh_from_db()
     assert (task.status, task.retry_count) == ("failed", 5)

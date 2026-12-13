@@ -3,6 +3,7 @@ import random
 from django.contrib.auth.models import User
 from django.db import transaction
 from django.utils import timezone
+from registration.models import Event
 from scoring.models import OrangeTeamScore
 
 from orange_team.forms import CriterionInput
@@ -128,10 +129,25 @@ def update_check_criteria(check: OrangeCheck, criteria: list[CriterionInput]) ->
         OrangeTeamScore.objects.filter(orange_check=check).update(description=f"Check: {check.title}")
 
 
+def assignment_grading_problem(assignment: OrangeAssignment) -> str | None:
+    """Check membership under the school-list lock before grading or approving an assignment."""
+    if (
+        Event.objects.with_locked_roster()
+        .filter(is_active=True)
+        .exclude(team_assignments__team_id=assignment.team_id)
+        .exists()
+    ):
+        return f"Team {assignment.team.team_number:02d} has no school in the locked event roster."
+    return None
+
+
 def approve_assignment(
     assignment: OrangeAssignment,
     approver: User,
-) -> None:
+) -> str | None:
+    """Approve a locked assignment while holding the school-list lock, or return the roster refusal."""
+    if problem := assignment_grading_problem(assignment):
+        return problem
     assignment.status = "approved"
     assignment.reviewed_by = approver
     assignment.reviewed_at = timezone.now()
@@ -148,3 +164,4 @@ def approve_assignment(
             "approved_at": timezone.now(),
         },
     )
+    return None
