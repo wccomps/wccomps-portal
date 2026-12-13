@@ -581,9 +581,11 @@ def _overview(
             rows.append(build_row(assignment, deliveries.pop(key, None)))
     # Closed events have only history. For open events keep it out of counts and new sends.
     remaining = (build_row(None, card) for card in sorted(deliveries.values(), key=lambda c: (c.team_number, c.pk)))
-    history = tuple(remaining) if scores is not None else ()
-    if scores is None:
+    if scores is not None:
+        history = tuple(remaining)
+    else:
         rows.extend(remaining)
+        history = ()
     resume_conflict = paused and any(r.resume_conflict for row in chain(rows, history) for r in row.recipients)
     roster_token = (
         _token([event.pk, legacy, dispatch.revision if dispatch else 0, [row.token for row in rows]]) if scores else ""
