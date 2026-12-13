@@ -61,7 +61,7 @@ def review_orange(request: HttpRequest) -> HttpResponse:
     order = sort_by.replace("team__team_number", "team_number") or "-submitted_at"
     submitted = F("submitted_at")
     date_order = submitted.asc(nulls_last=True) if order == "submitted_at" else submitted.desc(nulls_last=True)
-    ordering = (date_order,) if order.lstrip("-") == "submitted_at" else (order, date_order)
+    ordering = (date_order,) if order in ("submitted_at", "-submitted_at") else (order, date_order)
     rows = orange_score_rows(adjustments, published, search=filters["search"]).order_by(*ordering, "source", "id")
     page_obj = Paginator(rows, 50).get_page(request.GET.get("page"))
 
