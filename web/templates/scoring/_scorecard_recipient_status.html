@@ -35,6 +35,8 @@
 {% endif %}
 {% if recipient.resume_conflict %}
     <div>Address conflicts with another school contact. Cancel this attempt before resuming.</div>
+{% elif recipient.enabled and recipient.address_conflict %}
+    <div>Address conflicts with another school contact. Replace or clear it before sending.</div>
 {% elif recipient.address_conflict %}
-    <div>Address conflicts with another school contact. Excluded from new delivery.</div>
+    <div>Address conflicts with another school contact.</div>
 {% endif %}

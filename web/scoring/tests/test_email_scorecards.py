@@ -6,7 +6,7 @@ from decimal import Decimal
 from html import unescape
 
 import pytest
-from django.contrib.messages import get_messages
+from django.contrib.messages import ERROR, get_messages
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
@@ -72,40 +72,78 @@ def _visible_school_header(row):
     return re.sub(rb"<details\b[^>]*>.*?</details>", b"", header, flags=re.DOTALL)
 
 
+def _input_attrs(markup):
+    for element in re.findall(rb"<input\b[^>]*>", markup):
+        yield dict(re.findall(rb'\s([\w:-]+)="([^"]*)"', element))
+
+
 def _hidden_fields(markup):
     return {
-        name.decode(): unescape(value.decode())
-        for name, value in re.findall(rb'<input\s+type="hidden"\s+name="([^"]+)"\s+value="([^"]*)"', markup)
+        attrs[b"name"].decode(): unescape(attrs[b"value"].decode())
+        for attrs in _input_attrs(markup)
+        if attrs.get(b"type") == b"hidden"
     }
 
 
-def _action_fields(row, action, *, label=None):
+def _action_form(row, action, *, label=None):
     matching = [
         form
         for form in re.findall(rb"<form\b.*?</form>", row, re.DOTALL)
         if re.search(rb'name="action"\s+value="' + action.encode() + rb'"', form) and (label is None or label in form)
     ]
     assert len(matching) == 1, f"Expected one {action} form, found {len(matching)}"
-    return {**_hidden_fields(matching[0]), "action": action}
+    return matching[0]
 
 
-def _bulk_fields(content, *, queue_url=None):
+def _action_fields(row, action, *, label=None):
+    return {**_hidden_fields(_action_form(row, action, label=label)), "action": action}
+
+
+def _team_fields(row, action="send_team", *, label=None):
+    form = _action_form(row, action)
+    if label is not None:
+        assert re.search(
+            rb'<button\b[^>]*\bvalue="' + action.encode() + rb'"[^>]*>\s*' + re.escape(label) + rb"\s*</button>",
+            form,
+        )
+    form_id = re.search(rb'\bid="([^"]+)"', form.split(b">", 1)[0]).group(1)
+    addresses = [
+        unescape(attrs.get(b"value", b"").decode())
+        for attrs in _input_attrs(row)
+        if attrs.get(b"form") == form_id and attrs.get(b"name") == b"addresses"
+    ]
+    fields = _hidden_fields(form)
+    assert {"event_id", "school_id", "token", "confirm", "address_count"} <= fields.keys()
+    assert fields["confirm"] == "1"
+    assert len(addresses) >= 2 and int(fields["address_count"]) == len(addresses)
+    return {**fields, "action": action, "addresses": addresses}
+
+
+def _bulk_fields(content):
     (form,) = re.findall(rb'<form\b[^>]*\bid="scorecard-dispatch-form"[^>]*>.*?</form>', content, re.DOTALL)
     fields = _hidden_fields(form)
     assert "confirm" not in fields
-    queue_url = queue_url or reverse("scoring:queue_scorecard_delivery")
-    (button,) = re.findall(rb'<button\b[^>]*\bformaction="' + re.escape(queue_url.encode()) + rb'"[^>]*>', content)
+    queue_url = reverse("scoring:queue_scorecard_delivery")
+    (button,) = re.findall(rb'<button\b[^>]*\bformaction="' + re.escape(queue_url.encode()) + rb'"[^>]*>', form)
     attrs = dict(re.findall(rb'\s([\w:-]+)="([^"]*)"', button))
-    assert attrs[b"type"] == b"submit" and attrs[b"form"] == b"scorecard-dispatch-form"
+    assert attrs[b"type"] == b"submit"
     assert attrs[b"name"] == b"confirm" and attrs[b"value"] == b"1"
     return {**fields, attrs[b"name"].decode(): attrs[b"value"].decode()}
 
 
-def _address_post(client, event, info, data):
+def _team_post(client, event, info, data):
     return client.post(
         reverse("scoring:scorecard_delivery_action", args=[info.team.team_number]),
         {"event_id": event.pk, "school_id": info.school_id, "confirm": "1", **data},
     )
+
+
+def _assert_refused(response, url, *, reason=None):
+    assert response.url == url
+    errors = [str(message) for message in get_messages(response.wsgi_request) if message.level == ERROR]
+    assert errors
+    if reason is not None:
+        assert any(reason in message for message in errors), errors
 
 
 def _bulk_post(client, event, *, reviewed=None, **data):
@@ -150,10 +188,12 @@ def test_bulk_queues_only_school_contacts_and_captures_school_content(
 def test_school_without_addresses_can_add_one_without_sending_or_editing_school_contacts(client, roster):
     event, (_, _, info) = roster
     row = _team_row(client.get(_event_url(event)).content, info)
-    assert b"No contact addresses." in row
-    response = _address_post(client, event, info, {**_action_fields(row, "add"), "address": "new@example.edu"})
+    reviewed = _team_fields(row, "save_team")
+    assert reviewed["addresses"] == ["", ""]
+    response = _team_post(client, event, info, {**reviewed, "addresses": ["new@example.edu", ""]})
     assert response.url == f"{_event_url(event)}#{_team_fragment(info)}"
-    assert b"Send to new@example.edu" in _team_row(client.get(response.url).content, info)
+    row = _team_row(client.get(response.url).content, info)
+    assert _team_fields(row)["addresses"] == ["new@example.edu", ""]
     assert not ScorecardAttempt.objects.exists()
     info.refresh_from_db()
     assert info.contact_email == ""
@@ -165,17 +205,28 @@ def test_reload_after_contact_correction_offers_new_default_not_the_unedited_old
     event, (info, _, _) = roster
     url = _event_url(event)
     row = _team_row(client.get(url).content, info)
-    _address_post(client, event, info, {**_action_fields(row, "add"), "address": "entered@example.edu"})
-    before = _team_row(client.get(url).content, info)
-    reviewed = _action_fields(before, "send", label=b"Send to alternate@example.edu")
+    _team_post(
+        client,
+        event,
+        info,
+        {
+            **_team_fields(row, "save_team"),
+            "address_count": "3",
+            "addresses": [info.contact_email, info.secondary_email, "entered@example.edu"],
+        },
+    )
+    reviewed = _team_fields(_team_row(client.get(url).content, info))
+    assert set(reviewed["addresses"]) == {info.contact_email, info.secondary_email, "entered@example.edu"}
     SchoolInfo.objects.filter(pk=info.pk).update(secondary_email="corrected@example.edu")
 
-    _address_post(client, event, info, reviewed)
+    _assert_refused(
+        _team_post(client, event, info, reviewed),
+        f"{url}#{_team_fragment(info)}",
+        reason="changed. Reload the page and try again.",
+    )
     assert not ScorecardAttempt.objects.exists()
     after = _team_row(client.get(url).content, info)
-    assert b"Send to entered@example.edu" in after
-    assert b"Send to corrected@example.edu" in after
-    assert b"Send to alternate@example.edu" not in after
+    assert set(_team_fields(after)["addresses"]) == {info.contact_email, "corrected@example.edu", "entered@example.edu"}
     _bulk_post(client, event)
     assert set(
         ScorecardAttempt.objects.filter(recipient__delivery__school_id=info.school_id).values_list("address", flat=True)
@@ -187,23 +238,17 @@ def test_legacy_bulk_receipt_is_not_address_evidence(client, roster):
     legacy_bulk_receipt(event, 2, 0, "old-receipt")
     row = _team_row(client.get(_event_url(event)).content, info)
     assert b"No delivery record" in row
-    assert b"Send Current Scorecard to coach@example.edu" in row
-    assert b"Resend Captured Scorecard" not in row
+    post_data = _team_fields(row)
     assert b"Accepted by mail relay" not in row
-    post_data = _action_fields(row, "send_current", label=b"Send Current Scorecard to coach@example.edu")
-    _address_post(client, event, info, {**post_data, "confirm": ""})
-    assert not ScorecardAttempt.objects.exists()
-    _address_post(client, event, info, post_data)
-    attempt = ScorecardAttempt.objects.get()
-    assert attempt.address == info.contact_email
-    assert attempt.status == ScorecardAttempt.Status.QUEUED
+    _team_post(client, event, info, post_data)
+    attempts = ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED)
+    assert set(attempts.values_list("address", flat=True)) == {info.contact_email, info.secondary_email}
+    assert attempts.count() == 2
 
-    ScorecardAttempt.objects.filter(pk=attempt.pk).update(
-        status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now()
-    )
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
     _bulk_post(client, event)
     queued = ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).values_list("address", flat=True)
-    assert set(queued) == {info.secondary_email, other.contact_email}
+    assert set(queued) == {other.contact_email}
     assert ScorecardAttempt.objects.filter(address=info.contact_email).count() == 1
 
 
@@ -233,9 +278,9 @@ def test_school_rows_show_live_links_then_saved_result_and_omitted_school_refusa
     saved = _team_row(page, first)
     omitted = _team_row(page, second)
     assert b"Current card: saved result" in _visible_school_header(saved)
-    assert b"This school has no recorded final scorecard." in _visible_school_header(omitted)
+    assert b"This school has no recorded final scorecard." in omitted
     assert first_link not in saved and second_link not in omitted
-    assert b"Send to coach@example.org" not in omitted
+    assert b'value="send_team"' not in omitted
 
     _bulk_post(client, event, reviewed=_bulk_fields(page))
     attempts = ScorecardAttempt.objects.select_related("payload")
@@ -247,21 +292,23 @@ def test_setup_live_scores_cannot_be_sent_but_addresses_remain_editable(client, 
     event, (info, _, _) = roster
     url = _event_url(event)
     before = client.get(url).content
-    send = _action_fields(_team_row(before, info), "send", label=b"Send to coach@example.edu")
     bulk = _bulk_fields(before)
+    send = _team_fields(_team_row(before, info))
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.SETUP)
     page = client.get(url).content
     row = _team_row(page, info)
-    assert b"Live scorecard mail is not available before Start." in _visible_school_header(row)
-    assert b"Send Current Scorecard" not in row
-    assert b"Send to coach@example.edu" not in row
-    assert b"Add Address" in row
-    response = _address_post(client, event, info, send)
-    assert response.url == f"{url}#{_team_fragment(info)}"
-    assert any("changed. Reload the page and try again." in str(m) for m in get_messages(response.wsgi_request))
+    assert b"Live scorecard mail is not available before Start." in row
+    assert b'value="send_team"' not in row
+    reviewed = _team_fields(row, "save_team", label=b"Save Addresses")
+    _assert_refused(
+        _team_post(client, event, info, send),
+        f"{url}#{_team_fragment(info)}",
+        reason="changed. Reload the page and try again.",
+    )
     _bulk_post(client, event, reviewed=bulk)
-    response = _address_post(client, event, info, {**_action_fields(row, "add"), "address": "updated@example.edu"})
-    assert b"updated@example.edu" in _team_row(client.get(response.url).content, info)
+    response = _team_post(client, event, info, {**reviewed, "addresses": ["updated@example.edu", ""]})
+    edited = _team_fields(_team_row(client.get(response.url).content, info), "save_team")
+    assert edited["addresses"] == ["updated@example.edu", ""]
     assert not ScorecardAttempt.objects.exists()
 
 
@@ -283,8 +330,8 @@ def test_legacy_event_shows_existing_delivery_outcomes_alongside_the_current_act
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
 
     page = client.get(_event_url(event)).content
-    assert b"Captured scorecard on file" in _visible_school_header(_team_row(page, second))
-    assert b"Send Current Scorecard to coach@example.org" in _team_row(page, second)
+    assert b"2 sent" in page and b"1 needs attention" in page
+    assert _team_fields(_team_row(page, second), label=b"Resend")["addresses"] == [second.contact_email, ""]
     assert b"Confirmed accepted" in _team_row(page, first)
     assert b"Not accepted by mail relay" in _team_row(page, first)
     assert b"Accepted by mail relay" in _team_row(page, second)
@@ -302,15 +349,14 @@ def test_unknown_attempt_needs_exact_audited_reconciliation(client, roster):
     row = _team_row(client.get(url).content, info)
     assert b"Needs reconciliation" in row
     assert b"Record Not Accepted" in row
-    assert b"Resend Captured Scorecard to coach@example.edu" not in row
-    assert b"Send Current Scorecard to coach@example.edu" not in row
-    assert b"Resend Captured Scorecard to alternate@example.edu" in row
+    _assert_refused(_team_post(client, event, info, _team_fields(row)), f"{url}#{_team_fragment(info)}")
+    assert not ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).exists()
     assert b"Relay outcome unknown &lt;check records&gt;" in row
     data = _action_fields(row, "reconcile_failed")
-    _address_post(client, event, info, {**data, "attempt_id": attempt.pk + 1})
+    _team_post(client, event, info, {**data, "attempt_id": attempt.pk + 1})
     attempt.refresh_from_db()
     assert not attempt.reconciled_at
-    _address_post(client, event, info, data)
+    _team_post(client, event, info, data)
     attempt.refresh_from_db()
     assert attempt.reconciliation == ScorecardAttempt.Reconciliation.FAILED
     assert attempt.reconciled_at is not None
@@ -319,23 +365,23 @@ def test_unknown_attempt_needs_exact_audited_reconciliation(client, roster):
     assert b"Confirmed not accepted" in _team_row(client.get(url).content, info)
 
 
-@pytest.mark.parametrize("action", ["send", "send_current"])
-def test_unranked_team_cannot_send_after_preview(client, roster, action):
+@pytest.mark.parametrize("has_receipt", [False, True])
+def test_unranked_team_cannot_send_after_preview(client, roster, has_receipt):
     event, (info, _, _) = roster
-    if action == "send_current":
+    if has_receipt:
         legacy_bulk_receipt(event, 1, 0, "old-receipt")
     url = _event_url(event)
-    before = _team_row(client.get(url).content, info)
-    label = b"Send Current Scorecard" if action == "send_current" else b"Send"
-    label += b" to coach@example.edu"
-    reviewed = _action_fields(before, action, label=label)
+    reviewed = _team_fields(_team_row(client.get(url).content, info))
     ScoringExclusion.objects.create(team=info.team)
     row = _team_row(client.get(url).content, info)
     assert b"This team is not ranked." in row
-    assert label not in row
-    _address_post(client, event, info, reviewed)
-    if action == "send":
-        _bulk_post(client, event)
+    assert b'value="send_team"' not in row
+    _assert_refused(
+        _team_post(client, event, info, reviewed),
+        f"{url}#{_team_fragment(info)}",
+        reason="changed. Reload the page and try again.",
+    )
+    _bulk_post(client, event)
     assert not ScorecardAttempt.objects.filter(recipient__delivery__school_id=info.school_id).exists()
 
 
@@ -417,11 +463,11 @@ def test_settled_pause_requires_conflicting_address_cancellation_and_never_reque
     assert b"Address conflict" in row
     assert b"Cancel Paused Delivery to coach@example.edu" in row
     cancel_data = _action_fields(row, "cancel_paused", label=b"Cancel Paused Delivery to coach@example.edu")
-    _address_post(client, event, info, {**cancel_data, "attempt_id": unknown.pk})
-    _address_post(client, event, info, {**cancel_data, "confirm": ""})
+    _team_post(client, event, info, {**cancel_data, "attempt_id": unknown.pk})
+    _team_post(client, event, info, {**cancel_data, "confirm": ""})
     attempt.refresh_from_db()
     assert attempt.status == ScorecardAttempt.Status.PAUSED
-    _address_post(client, event, info, cancel_data)
+    _team_post(client, event, info, cancel_data)
     attempt.refresh_from_db()
     assert attempt.status == ScorecardAttempt.Status.CANCELED
     assert attempt.reconciled_at
@@ -478,48 +524,72 @@ def test_landing_links_canceled_event_with_attempts(client, roster):
     assert b"Accepted by mail relay" in _team_row(client.get(history_url).content, info)
 
 
-def test_resend_refuses_transferred_address_but_keeps_the_right_addresses_card(client, roster):
+def test_resend_validates_all_addresses_then_captures_one_current_card_and_advisory(client, roster):
     event, (first, second, _) = roster
-    _bulk_post(client, event)
+    url = _event_url(event)
+    row = _team_row(client.get(url).content, first)
+    _team_post(client, event, first, _team_fields(row, label=b"Send"))
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
-    before = _team_row(client.get(_event_url(event)).content, first)
-    reviewed = _action_fields(before, "resend", label=b"Resend Captured Scorecard to coach@example.edu")
-    secondary = ScorecardAttempt.objects.get(address=first.secondary_email)
+    original = ScorecardAttempt.objects.get(address=first.secondary_email)
     SchoolInfo.objects.filter(pk=first.pk).update(contact_email="coach-change@example.edu")
     SchoolInfo.objects.filter(pk=second.pk).update(contact_email=first.contact_email)
+    ServiceScore.objects.filter(team=first.team).update(service_points=Decimal("925"))
+    current = get_standing(first.team.team_number, compute_standings())
 
-    row = _team_row(client.get(_event_url(event)).content, first)
+    row = _team_row(client.get(url).content, first)
     assert b"Address conflict" in row
-    assert b"Resend Captured Scorecard to coach@example.edu" not in row
-    assert b"Resend Captured Scorecard to alternate@example.edu" in row
-    _address_post(client, event, first, reviewed)
-    still_valid = _action_fields(row, "resend", label=b"Resend Captured Scorecard to alternate@example.edu")
-    _address_post(client, event, first, {**still_valid, "confirm": ""})
+    assert b"Replace or clear it" not in row
+    reviewed = _team_fields(row, label=b"Resend")
+    assert set(reviewed["addresses"]) == {"coach-change@example.edu", first.secondary_email}
+    _assert_refused(
+        _team_post(client, event, first, {**reviewed, "addresses": [first.contact_email, first.secondary_email]}),
+        f"{url}#{_team_fragment(first)}",
+        reason="conflicts with another school's contact",
+    )
     assert not ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).exists()
-    _address_post(client, event, first, still_valid)
-    resent = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
-    assert (resent.address, resent.payload_id) == (first.secondary_email, secondary.payload_id)
+    assert set(_team_fields(_team_row(client.get(url).content, first))["addresses"]) == set(reviewed["addresses"])
+
+    destinations = ["coach-change@example.edu", "replacement-contact@example.edu"]
+    _team_post(client, event, first, {**reviewed, "addresses": destinations, "custom_message": "Updated advisory."})
+    resent = list(ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).select_related("payload"))
+    assert {attempt.address for attempt in resent} == set(destinations)
+    assert len(resent) == 2
+    assert len({attempt.payload_id for attempt in resent}) == 1
+    for attempt in resent:
+        assert attempt.payload_id != original.payload_id
+        assert f"Total Score: {current.total_score:.2f}" in attempt.payload.text_body
+        assert "Updated advisory." in attempt.payload.text_body
+    assert ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.ACCEPTED).count() == 2
+    ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).update(
+        status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now()
+    )
+    assert set(_team_fields(_team_row(client.get(url).content, first), label=b"Resend")["addresses"]) == set(
+        destinations
+    )
 
 
-@pytest.mark.parametrize(("action", "has_delivery_record"), [("bulk", False), ("add", True)])
+@pytest.mark.parametrize(("action", "has_delivery_record"), [("send_team", False), ("save_team", True)])
 def test_stale_team_post_after_close_returns_to_event_without_sending(client, roster, action, has_delivery_record):
     event, (old, _, _) = roster
     url = _event_url(event)
-    content = client.get(url).content
-    row = _team_row(content, old)
+    row = _team_row(client.get(url).content, old)
     if has_delivery_record:
-        _address_post(client, event, old, {**_action_fields(row, "add"), "address": "manual@example.edu"})
+        _team_post(
+            client,
+            event,
+            old,
+            {
+                **_team_fields(row, "save_team"),
+                "address_count": "3",
+                "addresses": [old.contact_email, old.secondary_email, "manual@example.edu"],
+            },
+        )
         row = _team_row(client.get(url).content, old)
-    if action == "bulk":
-        queue_url = reverse("scoring:queue_team_scorecard_delivery", args=[old.team.team_number, old.school_id])
-        reviewed = _bulk_fields(content, queue_url=queue_url)
-    else:
-        reviewed = _action_fields(row, "add")
+    reviewed = _team_fields(row, action)
     event.close()
-    if action == "bulk":
-        response = client.post(queue_url, reviewed)
-    else:
-        response = _address_post(client, event, old, {**reviewed, "address": "new@example.edu"})
+    response = _team_post(
+        client, event, old, {**reviewed, "addresses": ["new@example.edu", *reviewed["addresses"][1:]]}
+    )
     assert response.url == (f"{url}#{_team_fragment(old)}" if has_delivery_record else url)
     follow = client.get(response.url)
     assert follow.status_code == 200
@@ -538,7 +608,7 @@ def test_archived_team_link_never_exposes_the_next_events_school(client, roster)
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
     url = _event_url(event)
     before = _team_row(client.get(url).content, info)
-    reviewed = _action_fields(before, "send_current", label=b"Send Current Scorecard to coach@example.edu")
+    reviewed = _team_fields(before, label=b"Resend")
     event.close()
     next_event = Event.objects.create(
         season=event.season, name="Next event", event_type=event.event_type, date=date(2026, 2, 5), is_active=True
@@ -550,17 +620,16 @@ def test_archived_team_link_never_exposes_the_next_events_school(client, roster)
     row = _team_row(history, info)
     assert b"coach@example.edu" in row
     assert b"Accepted by mail relay" in row
+    assert b"Save Addresses" not in row
     assert b"replacement@example.edu" not in history
-    assert b"Add Address" not in row
+    assert b'value="send_team"' not in row
     assert b"Event closed" in history
-    assert b"Send Current Scorecard to coach@example.edu" not in row
     assert reverse("leaderboard_scorecard", args=[info.team.team_number]).encode() not in row
-    assert b"Captured scorecard on file" not in row
     assert client.get(_team_url(event, replacement)).status_code == 404
     assert client.get(_team_url(next_event, info)).status_code == 404
     current = client.get(reverse("scoring:email_scorecard", args=[info.team.team_number]))
     assert current.url == f"{_event_url(next_event)}#{_team_fragment(replacement)}"
-    refused = _address_post(client, event, info, reviewed)
+    refused = _team_post(client, event, info, reviewed)
     assert refused.url == f"{url}#{_team_fragment(info)}"
     assert ScorecardAttempt.objects.count() == 3
 
@@ -571,9 +640,7 @@ def test_status_and_mutations_require_gold(client, roster):
     assert client.get(_team_url(event, info)).status_code == 403
     assert client.get(reverse("scoring:email_scorecard", args=[info.team.team_number])).status_code == 403
     assert client.get(reverse("scoring:scorecard_delivery_status", args=[event.pk])).status_code == 403
-    team_queue = reverse("scoring:queue_team_scorecard_delivery", args=[info.team.team_number, info.school_id])
-    assert client.post(team_queue).status_code == 403
-    assert _address_post(client, event, info, {"action": "add", "address": "invalid@example.edu"}).status_code == 403
+    assert _team_post(client, event, info, {"action": "send_team"}).status_code == 403
     resume_url = reverse("scoring:resume_scorecard_delivery")
     assert client.post(resume_url, {"event_id": event.pk, "revision": 1, "confirm": "1"}).status_code == 403
 
@@ -583,22 +650,17 @@ def test_legacy_current_delivery_requires_gold_and_csrf(client, roster):
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
     legacy_bulk_receipt(event, 1, 0, "old-receipt")
     row = _team_row(client.get(_event_url(event)).content, info)
-    reviewed = _action_fields(row, "send_current", label=b"Send Current Scorecard to coach@example.edu")
-
+    reviewed = _team_fields(row)
     client.force_login(role_user("red_team"))
-    assert _address_post(client, event, info, reviewed).status_code == 403
-
+    assert _team_post(client, event, info, reviewed).status_code == 403
     csrf_client = Client(enforce_csrf_checks=True)
     csrf_client.force_login(role_user("gold_team", username="csrf-gold"))
     response = csrf_client.get(_event_url(event))
-    authorized = _action_fields(
-        _team_row(response.content, info), "send_current", label=b"Send Current Scorecard to coach@example.edu"
-    )
+    authorized = _team_fields(_team_row(response.content, info))
     csrf_token = authorized.pop("csrfmiddlewaretoken")
-    assert _address_post(csrf_client, event, info, authorized).status_code == 403
-    assert not ScorecardAttempt.objects.exists()
-    assert _address_post(csrf_client, event, info, {**authorized, "csrfmiddlewaretoken": csrf_token}).status_code == 302
-    assert ScorecardAttempt.objects.get().address == info.contact_email
+    assert _team_post(csrf_client, event, info, authorized).status_code == 403
+    assert _team_post(csrf_client, event, info, {**authorized, "csrfmiddlewaretoken": csrf_token}).status_code == 302
+    assert set(ScorecardAttempt.objects.values_list("address", flat=True)) == {info.contact_email, info.secondary_email}
 
 
 def test_live_team_entries_go_straight_to_the_exact_overview_row(client, roster):
@@ -615,25 +677,104 @@ def test_live_team_entries_go_straight_to_the_exact_overview_row(client, roster)
     assert client.get(wrong_school).status_code == 404
 
 
-def test_team_bulk_does_not_queue_another_school_or_become_event_bulk(client, roster):
+def test_other_team_delivery_progress_does_not_stale_reviewed_team_send(client, roster):
     event, (info, other, _) = roster
-    legacy_bulk_receipt(event, 2, 0, "old-receipt")
-    url = reverse("scoring:queue_team_scorecard_delivery", args=[info.team.team_number, info.school_id])
-    fields = _bulk_fields(client.get(_event_url(event)).content, queue_url=url)
-    wrong_school = reverse("scoring:queue_team_scorecard_delivery", args=[info.team.team_number, other.school_id])
-    assert client.post(wrong_school, fields).url == _event_url(event)
-    assert client.post(_event_url(event), fields).status_code == 405
+    url = _event_url(event)
+    page = client.get(url).content
+    _team_post(client, event, other, _team_fields(_team_row(page, other)))
+    page = client.get(url).content
+    reviewed = _team_fields(_team_row(page, info), label=b"Send")
+    bulk = _bulk_fields(page)
+    other_attempt = ScorecardAttempt.objects.get(address=other.contact_email)
+    assert other_attempt.status == ScorecardAttempt.Status.QUEUED
+    ScorecardAttempt.objects.filter(pk=other_attempt.pk).update(
+        status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now()
+    )
+
+    _assert_refused(_bulk_post(client, event, reviewed=bulk), url, reason="changed. Reload the page and try again.")
+    assert client.post(url, reviewed).status_code == 405
+    _assert_refused(_team_post(client, event, other, reviewed), url, reason="changed. Reload the page and try again.")
+    response = _team_post(client, event, info, reviewed)
+    assert response.url == f"{url}#{_team_fragment(info)}"
+    assert ScorecardAttempt.objects.count() == 3
+    queued = ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED)
+    assert set(queued.values_list("recipient__delivery__school_id", "address")) == {
+        (info.school_id, info.contact_email),
+        (info.school_id, info.secondary_email),
+    }
+    other_attempt.refresh_from_db()
+    assert other_attempt.status == ScorecardAttempt.Status.ACCEPTED
+
+
+def test_team_send_refuses_review_of_earlier_own_delivery_state(client, roster):
+    event, (info, _, _) = roster
+    url = _event_url(event)
+    reviewed = _team_fields(_team_row(client.get(url).content, info))
+    _team_post(client, event, info, reviewed)
+    ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED, finished_at=timezone.now())
+    assert ScorecardAttempt.objects.count() == 2
+
+    _assert_refused(
+        _team_post(client, event, info, reviewed),
+        f"{url}#{_team_fragment(info)}",
+        reason="changed. Reload the page and try again.",
+    )
+    assert ScorecardAttempt.objects.count() == 2
+    assert not ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).exists()
+
+
+@pytest.mark.parametrize("action", ["send_team", "save_team"])
+@pytest.mark.parametrize(
+    "broken_fields",
+    [
+        {"addresses": ["not an email", ""]},
+        {"addresses": ["trimmed@example.edu"]},
+        {"address_count": "11", "addresses": [f"contact{n}@example.edu" for n in range(11)]},
+        {"address_count": ""},
+        {"address_count": "not a number"},
+        {"confirm": ""},
+    ],
+)
+def test_team_action_refuses_malformed_forms_without_sending_or_saving(client, roster, action, broken_fields):
+    event, (info, _, _) = roster
+    url = _event_url(event)
+    reviewed = _team_fields(_team_row(client.get(url).content, info), action)
+    _assert_refused(_team_post(client, event, info, {**reviewed, **broken_fields}), f"{url}#{_team_fragment(info)}")
+    assert not ScorecardAttempt.objects.exists()
+    assert _team_fields(_team_row(client.get(url).content, info), action)["addresses"] == reviewed["addresses"]
+
+
+def test_team_send_refuses_truncating_a_saved_extra_address(client, roster):
+    event, (info, _, _) = roster
+    url = _event_url(event)
+    row = _team_row(client.get(url).content, info)
+    addresses = [info.contact_email, info.secondary_email, "extra@example.edu"]
+    _team_post(
+        client,
+        event,
+        info,
+        {**_team_fields(row, "save_team"), "address_count": "3", "addresses": addresses},
+    )
+    reviewed = _team_fields(_team_row(client.get(url).content, info))
+    assert set(reviewed["addresses"]) == set(addresses)
+    _assert_refused(
+        _team_post(client, event, info, {**reviewed, "address_count": "2", "addresses": addresses[:2]}),
+        f"{url}#{_team_fragment(info)}",
+    )
+    assert not ScorecardAttempt.objects.exists()
+    _team_post(client, event, info, reviewed)
+    assert set(ScorecardAttempt.objects.values_list("address", flat=True)) == set(addresses)
+
+
+def test_event_bulk_rejects_team_fields_even_with_a_valid_event_review(client, roster):
+    event, (info, _, _) = roster
+    page = client.get(_event_url(event)).content
+    event_fields = _bulk_fields(page)
+    team_fields = _team_fields(_team_row(page, info))
     event_queue = reverse("scoring:queue_scorecard_delivery")
-    assert client.post(event_queue, {**fields, "school_id": info.school_id}).status_code == 400
+    for key in ("school_id", "token", "action", "addresses", "address_count"):
+        assert client.post(event_queue, {**event_fields, key: team_fields[key]}).status_code == 400, key
     assert not ScorecardAttempt.objects.exists()
-
-    without_submitter = {name: value for name, value in fields.items() if name != "confirm"}
-    assert client.post(url, without_submitter).status_code == 400
-    assert not ScorecardAttempt.objects.exists()
-
-    queued = client.post(url, fields)
-    assert queued.url == f"{_event_url(event)}#{_team_fragment(info)}"
-    assert set(ScorecardAttempt.objects.values_list("address", flat=True)) == {info.contact_email, info.secondary_email}
 
 
 def test_scorecard_pdf_blocks_file_urls_without_logging_them(caplog):

@@ -1,9 +1,0 @@
-{% load cotton %}
-<c-button type="submit"
-          name="confirm"
-          value="1"
-          form="scorecard-dispatch-form"
-          formaction="{{ queue_url }}"
-          variant="primary">
-    {% if row %}Send Team Scorecard{% else %}Send Scorecards{% endif %}
-</c-button>

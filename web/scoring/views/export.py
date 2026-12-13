@@ -74,8 +74,20 @@ def _generate_team_pdf(
 
 
 def _dispatch_context(overview: DispatchOverview) -> dict[str, object]:
+    addresses = sent = attention = 0
+    for row in overview.rows:
+        for recipient in row.recipients:
+            if not recipient.enabled:
+                continue
+            addresses += 1
+            sent += recipient.effective_status == ScorecardAttempt.Status.ACCEPTED
+            attention += recipient.needs_attention
     return {
         "overview": overview,
+        "address_count": addresses,
+        "sent_count": sent,
+        "attention_count": attention,
+        "address_limit": ScorecardDeliveryActionForm.address_limit,
         "can_queue": any(row.bulk_recipients for row in overview.rows),
         "dispatch_form": ScorecardDispatchForm() if overview.live else None,
     }
@@ -164,34 +176,29 @@ def _refused_delivery(
 
 @require_permission("gold_team")
 @require_POST
-def queue_scorecard_delivery(
-    request: HttpRequest, team_number: int | None = None, school_id: int | None = None
-) -> HttpResponse:
+def queue_scorecard_delivery(request: HttpRequest) -> HttpResponse:
     form = ScorecardDispatchForm(request.POST)
-    if not form.is_valid():
-        raise BadRequest("Reload Scorecard Delivery and use the Send button for the team or event.")
+    if request.POST.keys() - form.fields.keys() - {"csrfmiddlewaretoken"} or not form.is_valid():
+        raise BadRequest("Reload Scorecard Delivery and use the event’s Send Scorecards button.")
     event_id = form.cleaned_data["event_id"]
-    if form.cleaned_data["school_id"] is not None and form.cleaned_data["school_id"] != school_id:
-        raise BadRequest("The selected school does not match the Send action. Reload Scorecard Delivery.")
     try:
         queued = queue_unsent(
             event_id=event_id,
             roster_token=form.cleaned_data["roster_token"],
             actor=request.user.get_username(),
             custom_message=form.cleaned_data["custom_message"],
-            team_school=(team_number, school_id) if team_number is not None and school_id is not None else None,
         )
     except DispatchConflictError as exc:
         messages.error(request, str(exc))
-        return _refused_delivery(event_id, team_number, school_id)
+        return _refused_delivery(event_id)
     except ValidationError:
         messages.error(request, "The advisory message contains an unsupported character.")
-        return _refused_delivery(event_id, team_number, school_id)
+        return _refused_delivery(event_id)
     if queued:
         messages.success(request, f"Queued scorecard delivery for {queued} team(s).")
     else:
         messages.info(request, "No scorecards eligible for safe bulk delivery.")
-    return _delivery_redirect(event_id, team_number, school_id)
+    return _delivery_redirect(event_id)
 
 
 @require_permission("gold_team")
@@ -206,6 +213,7 @@ def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpRes
             for error in errors:
                 messages.error(request, str(error))
         return _refused_delivery(event_id, team_number, school_id)
+    form.cleaned_data.pop("address_count")
     try:
         delivery_action(team_number=team_number, actor=request.user.get_username(), **form.cleaned_data)
     except DispatchConflictError as exc:
@@ -217,10 +225,8 @@ def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpRes
         return _refused_delivery(event_id, team_number, school_id)
     else:
         action = form.cleaned_data["action"]
-        if action in {"send", "resend"}:
-            messages.success(request, "Queued scorecard delivery.")
-        elif action == "send_current":
-            messages.success(request, "Queued the current scorecard for delivery.")
+        if action == "send_team":
+            messages.success(request, f"Queued the current scorecard for Team {team_number}.")
         elif action == "cancel_paused":
             messages.success(request, "Paused delivery canceled. No email was sent by this action.")
         elif action.startswith("reconcile_"):

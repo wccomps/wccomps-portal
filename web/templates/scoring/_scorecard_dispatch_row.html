@@ -1,31 +1,84 @@
+{% load cotton %}
 {% with team_number=row.team_number|stringformat:"d" school_id=row.school_id|stringformat:"d" %}
     {% with row_id="team-"|add:team_number|add:"-school-"|add:school_id %}
         {% url 'scoring:scorecard_delivery_action' row.team_number as address_action_url %}
-        {% with edit_prefix=row_id|add:"-edit-" %}
-            <tr id="{{ row_id }}" tabindex="-1">
-                {% include "scoring/_scorecard_school_header.html" %}
-                <td>
-                    <div class="grid-2">
-                        {% for recipient in row.recipients %}
-                            <div role="group" aria-label="{{ recipient.address }}">
-                                <strong>{{ recipient.address }}</strong>
-                                {% include "scoring/_scorecard_recipient_status.html" %}
-                                <div class="d-flex flex-wrap items-center gap-10">
-                                    {% include "scoring/_scorecard_recipient_actions.html" %}
-                                    {% if overview.live and row.can_edit and recipient.enabled %}
-                                        {% with ordinal=forloop.counter|stringformat:"d" %}
-                                            {% include "scoring/_scorecard_address_editor.html" with field_id=edit_prefix|add:"address-"|add:ordinal address_label="New address for "|add:recipient.address %}
-                                        {% endwith %}
-                                    {% endif %}
-                                    {% include "scoring/_scorecard_recipient_history.html" %}
-                                </div>
+        {% with team_form_id=row_id|add:"-delivery" %}
+            {% with email_slots=row.email_slots %}
+                <tr id="{{ row_id }}" tabindex="-1">
+                    {% include "scoring/_scorecard_school_header.html" %}
+                    <td>
+                        {% if row.processing %}
+                            <c-badge variant="info">Delivery in progress</c-badge>
+                        {% elif overview.live and row.new_delivery_blocker %}
+                            <c-badge variant="warning">{{ row.new_delivery_blocker }}</c-badge>
+                        {% elif row.working and overview.dispatch.paused_at %}
+                            <c-badge variant="warning">Paused</c-badge>
+                        {% elif row.working %}
+                            <c-badge variant="info">Team delivery in progress</c-badge>
+                        {% elif overview.live %}
+                            {% with status=row.team_status %}
+                                {% if status == "Sent" %}
+                                    <c-badge variant="success">{{ status }}</c-badge>
+                                {% elif status == "Needs attention" or status == "No address" %}
+                                    <c-badge variant="warning">{{ status }}</c-badge>
+                                {% else %}
+                                    <c-badge variant="neutral">{{ status }}</c-badge>
+                                {% endif %}
+                            {% endwith %}
+                        {% else %}
+                            <c-badge variant="neutral">History</c-badge>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% include "scoring/_scorecard_address_editor.html" with recipient=email_slots.0 ordinal=1 %}
+                    </td>
+                    <td>
+                        <div data-scorecard-email-slots>
+                            {% include "scoring/_scorecard_address_editor.html" with recipient=email_slots.1 ordinal=2 %}
+                            {% for recipient in email_slots|slice:"2:" %}
+                                {% include "scoring/_scorecard_address_editor.html" with ordinal=forloop.counter|add:2 spaced=True %}
+                            {% endfor %}
+                        </div>
+                        {% if overview.live and row.can_edit and email_slots|length < address_limit %}
+                            <c-button form="{{ team_form_id }}" variant="secondary" data-scorecard-add>Add Email</c-button>
+                        {% endif %}
+                        {% if row.other_recipients %}
+                            <div class="mt-10">
+                                {% for recipient in row.other_recipients %}
+                                    {% include "scoring/_scorecard_address_editor.html" with spaced=True %}
+                                {% endfor %}
                             </div>
-                        {% empty %}
-                            <span>No contact addresses.</span>
-                        {% endfor %}
-                    </div>
-                </td>
-            </tr>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if overview.live and row.can_edit %}
+                            <c-form id="{{ team_form_id }}"
+                                    action="{{ address_action_url }}"
+                                    class="m-0 d-flex justify-end flex-wrap items-center gap-10"
+                                    data-scorecard-team
+                                    data-address-limit="{{ address_limit }}"
+                                    data-team-label="Team {{ row.team_number|stringformat:'02d' }}"
+                                    data-school-name="{{ row.school_name }}">
+                                {% csrf_token %}
+                                {% include "scoring/_scorecard_action_fields.html" with recipient=None %}
+                                <input type="hidden" name="address_count" value="{{ email_slots|length }}">
+                                <c-button type="submit" name="action" value="save_team">Save Addresses</c-button>
+                                {% if row.can_send_team %}
+                                    <c-button type="submit"
+                                              name="action"
+                                              value="send_team"
+                                              variant="primary"
+                                              data-scorecard-send="{% if row.resend %}resend{% else %}send{% endif %}"
+                                              data-possible-duplicate="{{ row.possible_duplicate|yesno:'yes,no' }}"
+                                              data-confirm="Send the current scorecard to every filled email field for Team {{ row.team_number|stringformat:'02d' }} ({{ row.school_name }})?{% if row.possible_duplicate %} This may duplicate earlier mail.{% endif %}">
+                                        {% if row.resend %}Resend{% else %}Send{% endif %}
+                                    </c-button>
+                                {% endif %}
+                            </c-form>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% endwith %}
         {% endwith %}
     {% endwith %}
 {% endwith %}

@@ -320,9 +320,11 @@ def test_start_keeps_official_results_school_and_slot_bound(authentik, config, o
     if saved_team_number == 1:
         assert saved.current_saved
     else:
-        assert saved.source_error == "This school's saved scorecard is for a different team number."
-    assert omitted.source_error == "This school has no recorded final scorecard."
-    assert same_slot.source_error == "This school has no recorded final scorecard."
+        assert saved.source == "This school's saved scorecard is for a different team number."
+        assert not saved.can_send_team
+    for row in (omitted, same_slot):
+        assert row.source == "This school has no recorded final scorecard."
+        assert not row.can_send_team
 
 
 @pytest.mark.parametrize("evidence", ["live scores", "draft incident"])
@@ -409,7 +411,8 @@ def test_approved_zero_ticket_charged_after_handover_cannot_enter_a_live_scoreca
 
     replacement, other, _ = dispatch_overview().rows
     assert replacement.school_name == "Replacement School"
-    assert replacement.source_error == (
+    assert not replacement.can_send_team
+    assert replacement.source == (
         "This team has scoring or grading evidence from before Start. Only its saved scorecard can be sent."
     )
     assert not other.new_delivery_blocker

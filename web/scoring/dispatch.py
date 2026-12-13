@@ -95,13 +95,20 @@ class RecipientRow:
     legacy_untracked: bool
     legacy_delivered: bool
     can_queue: bool
-    can_send: bool
-    can_resend: bool
     can_reconcile: bool
-    can_send_current: bool
     can_cancel: bool
     address_conflict: bool = False
     resume_conflict: bool = False
+
+    @property
+    def effective_status(self) -> str:
+        if self.latest:
+            return self.latest.reconciliation or self.latest.status
+        return Status.ACCEPTED if self.legacy_delivered else ""
+
+    @property
+    def needs_attention(self) -> bool:
+        return self.address_conflict or self.effective_status in {Status.FAILED, Status.UNKNOWN, Status.PAUSED}
 
 
 @dataclass(frozen=True)
@@ -122,13 +129,14 @@ class DeliveryRow:
     school_name: str
     delivery: ScorecardDelivery | None
     recipients: list[RecipientRow]
+    unresolved_addresses: set[str]
     token: str
-    edit_token: str
     new_delivery_blocker: str
     available: bool
     working: bool
     processing: bool
     bulk_recipients: tuple[RecipientRow, ...]
+    paused: bool
     source: _CardSource
 
     @property
@@ -136,16 +144,44 @@ class DeliveryRow:
         return isinstance(self.source, _SavedCard)
 
     @property
-    def source_error(self) -> str:
-        return self.source if isinstance(self.source, str) else ""
-
-    @property
-    def has_capture(self) -> bool:
-        return self.delivery is not None and self.delivery.payload_id is not None
-
-    @property
     def can_edit(self) -> bool:
         return self.available and not self.working
+
+    @property
+    def email_slots(self) -> list[RecipientRow | None]:
+        slots: list[RecipientRow | None] = [recipient for recipient in self.recipients if recipient.enabled]
+        slots.extend([None] * (2 - len(slots)))
+        return slots
+
+    @property
+    def other_recipients(self) -> list[RecipientRow]:
+        return [r for r in self.recipients if not r.enabled and (r.attempts or r.legacy_delivered)]
+
+    @property
+    def team_status(self) -> str:
+        active = [r for r in self.recipients if r.enabled]
+        if not active:
+            return "No address"
+        if any(r.needs_attention for r in active):
+            return "Needs attention"
+        sent = sum(r.effective_status == Status.ACCEPTED for r in active)
+        if sent == len(active):
+            return "Sent"
+        if sent:
+            return "Partially sent"
+        return "Ready"
+
+    @property
+    def resend(self) -> bool:
+        return any(recipient.attempts or recipient.legacy_delivered for recipient in self.recipients)
+
+    @property
+    def possible_duplicate(self) -> bool:
+        return self.resend or any(r.legacy_untracked for r in self.recipients)
+
+    @property
+    def can_send_team(self) -> bool:
+        return not (self.new_delivery_blocker or self.working or self.paused)
 
 
 @dataclass(frozen=True)
@@ -331,14 +367,18 @@ def _recipient_rows(  # noqa: PLR0913
     sendable: bool,
     paused: bool,
     owners: _AddressOwners,
-) -> list[RecipientRow]:
+) -> tuple[list[RecipientRow], set[str]]:
     recipients: list[tuple[int | None, str, str, bool, bool, list[ScorecardAttempt]]] = []
     latest_by_address: dict[str, ScorecardAttempt] = {}
     earlier_addresses: set[str] = set()
     unresolved_addresses = set()
-    has_capture = delivery is not None and delivery.payload_id is not None
     stored = cast("_RecipientsWithEvidence", delivery.recipients.all()) if delivery else ()
     addresses = _current_addresses(defaults, stored) if live else {}
+    # Keep untouched school contacts in their columns when Gold replaces just one of them.
+    replacements = iter(key for key in addresses if key not in defaults)
+    order = [key if key in addresses else next(replacements, None) for key in defaults]
+    order.extend(replacements)
+    contact_order = {key: position for position, key in enumerate(order) if key is not None}
     for recipient in stored:
         key = recipient.address_key
         current = addresses.pop(key, None) if recipient.enabled else None
@@ -387,12 +427,9 @@ def _recipient_rows(  # noqa: PLR0913
                 legacy_untracked,
                 legacy_delivered,
                 can_queue=ready_without_record and bulk_eligible,
-                can_send=ready_without_record and not legacy_untracked,
-                can_resend=ready and (latest is not None or (legacy_untracked and has_capture)),
                 can_reconcile=bool(
                     own_latest and own_latest.status == Status.UNKNOWN and not own_latest.reconciliation
                 ),
-                can_send_current=ready and (latest is not None or has_capture or legacy_untracked or legacy_delivered),
                 can_cancel=can_cancel,
                 address_conflict=live and (enabled or bool(attempts)) and conflict,
                 resume_conflict=(
@@ -402,7 +439,9 @@ def _recipient_rows(  # noqa: PLR0913
                 ),
             )
         )
-    return rows
+    if live:
+        rows.sort(key=lambda row: contact_order[row.address_key] if row.enabled else len(order))
+    return rows, unresolved_addresses
 
 
 def _delivery_row(  # noqa: PLR0913
@@ -447,7 +486,7 @@ def _delivery_row(  # noqa: PLR0913
     working = team_number in busy_teams
     paused = bool(dispatch and dispatch.paused_at)
     sendable = not new_delivery_blocker and not working and not paused
-    recipients = _recipient_rows(
+    recipients, unresolved_addresses = _recipient_rows(
         delivery,
         defaults,
         school_id=school_id,
@@ -458,15 +497,15 @@ def _delivery_row(  # noqa: PLR0913
         owners=contacts.owners,
     )
     identity = [event.pk, event.is_active, subject, team_id, team_number, school_id, school_name, available]
-    edit_token = _token([identity, [(r.id, r.address, r.enabled) for r in recipients]])
     bulk_recipients = tuple(r for r in recipients if r.can_queue)
     token = _token(
         [
-            edit_token,
+            identity,
+            [(r.id, r.address, r.enabled) for r in recipients],
             event.roster_state,
             legacy,
             delivery.payload_id if delivery else None,
-            dispatch.revision if dispatch else 0,
+            paused,
             working,
             ranked,
             source.pk if isinstance(source, _SavedCard) else None,
@@ -489,13 +528,14 @@ def _delivery_row(  # noqa: PLR0913
         school_name,
         delivery,
         recipients,
+        unresolved_addresses,
         token,
-        edit_token,
         new_delivery_blocker,
         available,
         working,
         (team_number, school_id) in processing_deliveries,
         bulk_recipients,
+        paused,
         source,
     )
 
@@ -659,7 +699,7 @@ def _capture(
     text_body = render_to_string("emails/scorecard.txt", context)
     html_body = render_to_string("emails/scorecard.html", context)
     pdf_html = render_scorecard_html({**pdf_context, "delivery_school": row.school_name})
-    return ScorecardPayload.objects.create(
+    payload = ScorecardPayload.objects.create(
         delivery=delivery,
         subject=subject,
         text_body=text_body,
@@ -667,17 +707,7 @@ def _capture(
         pdf_html=pdf_html,
         fingerprint=card_fingerprint(delivery.team_number, snapshot),
     )
-
-
-def _shared_payload(
-    event: Event,
-    delivery: ScorecardDelivery,
-    scores: _EventScores,
-    row: DeliveryRow,
-    custom_message: str,
-) -> ScorecardPayload:
-    if (payload := delivery.payload) is None:
-        payload = _capture(event, delivery, scores, row, custom_message)
+    if delivery.payload_id is None:
         delivery.payload = payload
         delivery.save(update_fields=["payload"])
     return payload
@@ -691,21 +721,21 @@ def _task_for(delivery: ScorecardDelivery) -> QueuedTask:
 def _enqueue(
     delivery: ScorecardDelivery,
     payload: ScorecardPayload,
-    recipients: Iterable[RecipientRow],
+    targets: Iterable[tuple[int | None, str]],
     actor: str,
 ) -> None:
     task = _task_for(delivery)
     ScorecardAttempt.objects.bulk_create(
         ScorecardAttempt(
-            recipient_id=recipient.id
-            if recipient.id is not None
-            else delivery.recipients.create(address=recipient.address, address_key=recipient.address_key).pk,
+            recipient_id=recipient_id
+            if recipient_id is not None
+            else delivery.recipients.create(address=address, address_key=scorecard_address_key(address)).pk,
             task=task,
             payload=payload,
-            address=recipient.address,
+            address=address,
             requested_by=actor,
         )
-        for recipient in recipients
+        for recipient_id, address in targets
     )
 
 
@@ -727,7 +757,6 @@ def queue_unsent(
     roster_token: str,
     actor: str,
     custom_message: str = "",
-    team_school: tuple[int, int] | None = None,
 ) -> int:
     """Queue default addresses with no recorded delivery or attempt."""
     validate_jsonb_storable(custom_message)
@@ -736,20 +765,15 @@ def queue_unsent(
     overview = _overview(event, dispatch, _ledger(dispatch), scores, _Contacts.read())
     if not constant_time_compare(roster_token, overview.roster_token):
         raise DispatchConflictError(_REFRESH)
-    rows = overview.rows
-    if team_school is not None:
-        rows = [row for row in rows if (row.team_number, row.school_id) == team_school]
-        if not rows:
-            raise DispatchConflictError(_REFRESH)
     if dispatch.paused_at:
         raise DispatchConflictError("Scorecard mail is paused. Fix the mail configuration and resume before sending.")
     queued = 0
-    for row in rows:
+    for row in overview.rows:
         if not row.bulk_recipients:
             continue
         delivery = _current_delivery(dispatch, row)
-        payload = _shared_payload(event, delivery, scores, row, custom_message)
-        _enqueue(delivery, payload, row.bulk_recipients, actor)
+        payload = delivery.payload or _capture(event, delivery, scores, row, custom_message)
+        _enqueue(delivery, payload, ((r.id, r.address) for r in row.bulk_recipients), actor)
         queued += 1
     return queued
 
@@ -763,17 +787,15 @@ def delivery_action(  # noqa: PLR0913
     token: str,
     action: str,
     actor: str,
+    addresses: tuple[str, ...] = (),
     recipient_id: int | None = None,
     attempt_id: int | None = None,
-    source_address: str = "",
-    address: str = "",
     confirm: bool = False,
     custom_message: str = "",
 ) -> None:
-    """Mutate only the school, address and attempt that Gold reviewed."""
-    editing = action in {"add", "edit", "remove"}
+    sending = action == "send_team"
     settling = action in {"reconcile_accepted", "reconcile_failed", "cancel_paused"}
-    if not (editing or settling or action in {"send", "resend", "send_current"}):
+    if not (sending or settling or action == "save_team"):
         raise DispatchConflictError("Unknown scorecard delivery action.")
     event, dispatch = _locked_dispatch(event_id, settling=settling)
     scores = _EventScores.read(event) if event.is_active else None
@@ -781,23 +803,34 @@ def delivery_action(  # noqa: PLR0913
     overview = _overview(event, dispatch, _ledger(dispatch), scores, contacts)
     rows = (*overview.rows, *overview.historical_rows) if settling else overview.rows
     row = next((row for row in rows if row.team_number == team_number and row.school_id == school_id), None)
-    if row is None or not constant_time_compare(token, row.edit_token if editing else row.token):
+    if row is None or not constant_time_compare(token, row.token):
         raise DispatchConflictError(_REFRESH)
-    if action == "add":
+    if not settling:
+        if not confirm:
+            raise DispatchConflictError("Confirm the current scorecard delivery action.")
+        if sending and row.new_delivery_blocker:
+            raise DispatchConflictError(row.new_delivery_blocker)
+        if sending and row.paused:
+            raise DispatchConflictError(
+                "Scorecard mail is paused. Fix the mail configuration and resume before sending."
+            )
         if not row.can_edit:
-            raise DispatchConflictError("This team's school or deliveries are not ready for an address change.")
-        _replace_recipient(dispatch, row, None, address, contacts.owners)
+            raise DispatchConflictError("This team's school or deliveries are not ready for this action.")
+        _apply_team_addresses(
+            event,
+            dispatch,
+            row,
+            scores,
+            contacts.owners,
+            addresses,
+            actor,
+            sending=sending,
+            custom_message=custom_message,
+        )
         return
 
-    recipient = next(
-        (
-            r
-            for r in row.recipients
-            if (r.id == recipient_id if recipient_id is not None else r.id is None and r.address == source_address)
-        ),
-        None,
-    )
-    if recipient is None:
+    recipient = next((r for r in row.recipients if r.id == recipient_id), None)
+    if recipient_id is None or recipient is None:
         raise DispatchConflictError(_REFRESH)
     latest = recipient.latest
     if action == "cancel_paused":
@@ -809,73 +842,78 @@ def delivery_action(  # noqa: PLR0913
         latest.reconciled_at = latest.finished_at = timezone.now()
         latest.save(update_fields=["status", "detail", "reconciled_by", "reconciled_at", "finished_at"])
         return
-    if action in {"reconcile_accepted", "reconcile_failed"}:
-        if not (confirm and recipient.can_reconcile and latest and latest.pk == attempt_id):
-            raise DispatchConflictError("Confirm the current unknown attempt before reconciling it.")
-        latest.reconciliation = Reconciliation.ACCEPTED if action == "reconcile_accepted" else Reconciliation.FAILED
-        latest.reconciled_by = actor
-        latest.reconciled_at = timezone.now()
-        latest.save(update_fields=["reconciliation", "reconciled_by", "reconciled_at"])
-        return
-    if editing:
-        if not row.can_edit or not recipient.enabled:
-            raise DispatchConflictError(
-                "This address cannot be edited while a delivery is pending or the school is unavailable."
-            )
-        _replace_recipient(dispatch, row, recipient, address if action == "edit" else None, contacts.owners)
-        return
-
-    if (latest.pk if latest else None) != attempt_id:
-        raise DispatchConflictError(_REFRESH)
-    if latest and latest.status == Status.UNKNOWN and not latest.reconciliation:
-        raise DispatchConflictError("Reconcile the previous unknown submission before sending to this address again.")
-    _reject_conflicting_address(recipient.address_key, row.school_id, contacts.owners)
-    if row.source_error:
-        raise DispatchConflictError(row.source_error)
-    if action == "resend":
-        if not (confirm and recipient.can_resend):
-            raise DispatchConflictError("Confirm sending the previously captured card to this address again.")
-    elif action == "send_current":
-        if not (confirm and recipient.can_send_current):
-            raise DispatchConflictError("Confirm sending the current scorecard to this address.")
-    elif not recipient.can_send:
-        raise DispatchConflictError("This address is not ready to send. Review its delivery status first.")
-    delivery = _current_delivery(dispatch, row)
-    if action == "send_current" or (action == "send" and delivery.payload_id is None):
-        validate_jsonb_storable(custom_message)
-    if action == "resend":
-        payload = latest.payload if latest is not None else cast(ScorecardPayload, delivery.payload)
-    elif action == "send_current":
-        payload = _capture(event, delivery, cast(_EventScores, scores), row, custom_message)
-    else:
-        payload = _shared_payload(event, delivery, cast(_EventScores, scores), row, custom_message)
-    _enqueue(delivery, payload, (recipient,), actor)
+    if not (confirm and recipient.can_reconcile and latest and latest.pk == attempt_id):
+        raise DispatchConflictError("Confirm the current unknown attempt before reconciling it.")
+    latest.reconciliation = Reconciliation.ACCEPTED if action == "reconcile_accepted" else Reconciliation.FAILED
+    latest.reconciled_by = actor
+    latest.reconciled_at = timezone.now()
+    latest.save(update_fields=["reconciliation", "reconciled_by", "reconciled_at"])
 
 
-def _replace_recipient(
+def _apply_team_addresses(  # noqa: PLR0913
+    event: Event,
     dispatch: ScorecardDispatch,
     row: DeliveryRow,
-    recipient: RecipientRow | None,
-    address: str | None,
+    scores: _EventScores | None,
     owners: _AddressOwners,
+    addresses: tuple[str, ...],
+    actor: str,
+    *,
+    sending: bool,
+    custom_message: str,
 ) -> None:
-    if address is not None:
-        address = address.strip()
+    current = {r.address_key: r for r in row.recipients if r.enabled}
+    if len(addresses) < max(2, len(current)):
+        raise DispatchConflictError(_REFRESH)
+    submitted: dict[str, str] = {}
+    for value in addresses:
+        if not (address := value.strip()):
+            continue
         key = scorecard_wire_address(address)
-        if recipient and recipient.address == address:
-            return
-        _reject_conflicting_address(key, row.school_id, owners)
-        if any(r.enabled and r is not recipient and r.address_key == key for r in row.recipients):
+        if key in submitted:
             raise ValidationError("That address is already on this scorecard.")
+        if sending or key not in current or current[key].address != address:
+            _reject_conflicting_address(key, row.school_id, owners)
+        submitted[key] = address
+
+    if sending:
+        if not submitted:
+            raise ValidationError("Enter at least one email address before sending.")
+        if not row.unresolved_addresses.isdisjoint(submitted):
+            raise DispatchConflictError(
+                "Reconcile the previous unknown submission before sending to this address again."
+            )
+        validate_jsonb_storable(custom_message)
+    elif submitted == {key: r.address for key, r in current.items()}:
+        return
+
     delivery = _current_delivery(dispatch, row)
-    if recipient is not None:
-        if recipient.id is not None:
-            delivery.recipients.filter(pk=recipient.id).update(enabled=False)
+    for key, previous in current.items():
+        if submitted.get(key) == previous.address:
+            continue
+        if previous.id is None:
+            delivery.recipients.create(address=previous.address, address_key=key, enabled=False)
         else:
-            delivery.recipients.create(address=recipient.address, address_key=recipient.address_key, enabled=False)
-    if address is not None:
-        delivery.recipients.filter(address_key=key, enabled=True).update(enabled=False)
-        ScorecardRecipient.objects.create(delivery=delivery, address=address, address_key=key, bulk_eligible=False)
+            delivery.recipients.filter(pk=previous.id).update(enabled=False)
+
+    targets: list[tuple[int | None, str]] = []
+    for key, address in submitted.items():
+        recipient = current.get(key)
+        if recipient is None or recipient.address != address:
+            if recipient is None:
+                # A retired default can still be enabled in the ledger after registration drops it.
+                delivery.recipients.filter(address_key=key, enabled=True).update(enabled=False)
+            recipient_id: int | None = delivery.recipients.create(
+                address=address, address_key=key, bulk_eligible=False
+            ).pk
+        else:
+            recipient_id = recipient.id
+        if sending:
+            targets.append((recipient_id, address))
+
+    if sending:
+        payload = _capture(event, delivery, cast(_EventScores, scores), row, custom_message)
+        _enqueue(delivery, payload, targets, actor)
 
 
 @transaction.atomic

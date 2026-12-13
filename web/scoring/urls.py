@@ -72,11 +72,6 @@ urlpatterns = [
         name="event_team_scorecard_delivery",
     ),
     path(
-        "team/<int:team_number>/school/<int:school_id>/scorecard/email/send/",
-        views.queue_scorecard_delivery,
-        name="queue_team_scorecard_delivery",
-    ),
-    path(
         "team/<int:team_number>/scorecard/email/address/",
         views.scorecard_delivery_action,
         name="scorecard_delivery_action",
