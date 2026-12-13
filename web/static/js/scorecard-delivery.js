@@ -75,59 +75,39 @@ document.addEventListener('click', (event) => {
     input.focus();
 });
 
-function filledAddresses(form) {
-    return new FormData(form).getAll('addresses').map(value => value.trim()).filter(Boolean);
-}
-
-// Supply the actual destinations before utils.js reads the button's confirmation question.
-window.addEventListener('click', (event) => {
-    const button = event.target.closest('[data-scorecard-send]');
-    if (button) {
-        const form = button.form;
-        const addresses = filledAddresses(form);
-        const {teamLabel, schoolName} = form.dataset;
-        const resend = button.dataset.scorecardSend === 'resend';
-        button.dataset.confirm = addresses.length ?
-            `${resend ? 'Resend' : 'Send'} the current scorecard and advisory for ${teamLabel} (${schoolName}) to ${addresses.join(', ')}?${button.dataset.possibleDuplicate === 'yes' ? ' This may duplicate earlier mail.' : ''}` :
-            '';
-    } else if (event.target.closest(`${scorecardBulk} button[type="submit"]`)) {
-        const overview = event.target.closest(scorecardOverview);
-        if (hasAddressEdits(overview)) {
-            updateBulkQueue(overview);
+// Build one question for utils.js before its document-level submit guard runs.
+window.addEventListener('submit', (event) => {
+    const {target: form, submitter} = event;
+    const overview = form.closest(scorecardOverview);
+    if (!overview || form.dataset.posting) return;
+    if (form.matches(scorecardBulk) && hasAddressEdits(overview)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+    }
+    let question = submitter?.dataset.question || form.dataset.question || '';
+    if (submitter?.value === 'send_team') {
+        const addresses = new FormData(form).getAll('addresses').map(value => value.trim()).filter(Boolean);
+        if (!addresses.length) {
             event.preventDefault();
             event.stopImmediatePropagation();
+            const input = document.getElementById(form.id + '-email-1');
+            input.setCustomValidity('Enter at least one email address before sending.');
+            input.reportValidity();
+            input.setCustomValidity('');
             return;
         }
-    }
-    const submit = event.target.closest('button[type="submit"]');
-    const overview = submit?.closest(scorecardOverview);
-    if (!overview) return;
-    const guard = submit.form.dataset.confirm ? submit.form : submit;
-    if (!button) {
-        guard.dataset.question ??= guard.dataset.confirm || '';
-        guard.dataset.confirm = guard.dataset.question;
+        const {teamLabel, schoolName} = form.dataset;
+        question = `${submitter.textContent.trim()} the current scorecard and advisory for ${teamLabel} (${schoolName}) to ${addresses.join(', ')}?`;
+        if (submitter.dataset.possibleDuplicate === 'yes') question += ' This may duplicate earlier mail.';
     }
     const drafts = new Set(Array.from(overview.querySelectorAll('[data-stale-draft]'), note => note.dataset.staleDraft));
     for (const input of overview.querySelectorAll(scorecardAddress)) {
-        if (input.form !== submit.form && addressEdited(input)) drafts.add(input.form.dataset.teamLabel);
+        if (input.form !== form && addressEdited(input)) drafts.add(input.form.dataset.teamLabel);
     }
-    if (drafts.size) {
-        guard.dataset.confirm = `${guard.dataset.confirm} Discard unsaved address edits for ${[...drafts].join(', ')}?`.trim();
-    }
+    if (drafts.size) question += ` Discard unsaved address edits for ${[...drafts].join(', ')}?`;
+    form.dataset.confirm = question.trim();
 }, true);
-
-document.addEventListener('submit', (event) => {
-    const form = event.target;
-    if (form.matches(scorecardBulk) && hasAddressEdits(form.closest(scorecardOverview))) {
-        event.preventDefault();
-    } else if (event.submitter?.value === 'send_team' && form.matches('[data-scorecard-team]') && !filledAddresses(form).length) {
-        event.preventDefault();
-        const input = document.getElementById(form.id + '-email-1');
-        input.setCustomValidity('Enter at least one email address before sending.');
-        input.reportValidity();
-        input.setCustomValidity('');
-    }
-});
 
 document.addEventListener('formdata', (event) => {
     if (event.target.matches('[data-scorecard-team]') && event.formData.get('action') === 'send_team') {
@@ -136,34 +116,12 @@ document.addEventListener('formdata', (event) => {
     }
 }, true);
 
-const scorecardSummary = '[data-scorecard-summary]';
-const scorecardState = '[data-scorecard-state]';
-const scorecardRegions = `${scorecardSummary}, ${scorecardState}`;
-const renderedRegions = new WeakMap();
-
-function regionMarkup(region) {
-    // Django masks the same CSRF token differently on every response.
-    return region.outerHTML.replace(/(name="csrfmiddlewaretoken" value=")[^"]+"/g, '$1"');
-}
-
-function rememberRegions(root) {
-    for (const region of root.querySelectorAll(scorecardRegions)) {
-        renderedRegions.set(region, regionMarkup(region));
-    }
-}
-
 function replaceRegion(current, next) {
-    const open = new Set(Array.from(current.querySelectorAll('details[open]'), detail => detail.id));
-    for (const detail of next.querySelectorAll('details')) detail.open = open.has(detail.id);
-    current.replaceWith(next);
-}
-
-function refreshRegion(current, next) {
-    const markup = regionMarkup(next);
-    if (renderedRegions.get(current) !== markup) {
-        renderedRegions.set(next, markup);
-        replaceRegion(current, next);
+    for (const detail of current.querySelectorAll('details[open]')) {
+        const replacement = next.querySelector(`#${CSS.escape(detail.id)}`);
+        if (replacement) replacement.open = true;
     }
+    current.replaceWith(next);
 }
 
 function retireEditor(row, drafts) {
@@ -179,36 +137,14 @@ function retireEditor(row, drafts) {
 }
 
 function refreshDistribution(overview, snapshot) {
-    const current = overview.querySelector('[data-scorecard-distribution]');
-    const next = snapshot.querySelector('[data-scorecard-distribution]');
-    const body = current.querySelector('tbody');
-    const nextBody = next.querySelector('tbody');
+    const body = overview.querySelector('#email_preview tbody');
+    const nextRows = Array.from(snapshot.querySelector('#email_preview tbody').rows);
     const drafts = overview.querySelector('[data-scorecard-drafts]');
-    if (!body || !nextBody) {
-        if (current.innerHTML !== next.innerHTML) {
-            for (const row of body?.rows ?? []) retireEditor(row, drafts);
-            rememberRegions(next);
-            current.replaceWith(next);
-        }
-        return;
-    }
-
     const rows = new Map(Array.from(body.rows, row => [row.id, row]));
-    const nextRows = Array.from(nextBody.rows);
-    const nextIds = new Set(nextRows.map(row => row.id));
-    for (const [id, row] of rows) {
-        if (!nextIds.has(id)) {
-            retireEditor(row, drafts);
-            row.remove();
-        }
-    }
     nextRows.forEach((incoming, index) => {
         let row = rows.get(incoming.id);
-        if (row && row.dataset.scorecardRow === incoming.dataset.scorecardRow) {
-            const regions = row.querySelectorAll(scorecardState);
-            incoming.querySelectorAll(scorecardState).forEach((region, i) => refreshRegion(regions[i], region));
-        } else {
-            rememberRegions(incoming);
+        rows.delete(incoming.id);
+        if (!row || row.dataset.scorecardRow !== incoming.dataset.scorecardRow) {
             if (row) {
                 retireEditor(row, drafts);
                 incoming.querySelector('[data-scorecard-feedback]').replaceWith(row.querySelector('[data-scorecard-feedback]'));
@@ -219,6 +155,11 @@ function refreshDistribution(overview, snapshot) {
         const position = body.rows[index] ?? null;
         if (position !== row) body.insertBefore(row, position);
     });
+    for (const removed of rows.values()) {
+        retireEditor(removed, drafts);
+        removed.remove();
+    }
+    overview.querySelector('[data-scorecard-distribution]').hidden = !nextRows.length;
 }
 
 document.addEventListener('htmx:beforeSwap', (event) => {
@@ -234,7 +175,9 @@ document.addEventListener('htmx:beforeSwap', (event) => {
 
     const active = document.activeElement;
     const row = active.closest('[data-scorecard-row]');
-    refreshRegion(overview.querySelector(scorecardSummary), snapshot.querySelector(scorecardSummary));
+    for (const selector of ['[data-scorecard-summary]', '[data-scorecard-empty]']) {
+        overview.querySelector(selector).replaceWith(snapshot.querySelector(selector));
+    }
     refreshDistribution(overview, snapshot);
     overview.querySelector('[data-scorecard-guidance]').hidden = snapshot.querySelector('[data-scorecard-guidance]').hidden;
     if (!snapshot.querySelector('#scorecard-advisory')) overview.querySelector('#scorecard-advisory')?.remove();
@@ -251,7 +194,5 @@ document.addEventListener('htmx:beforeSwap', (event) => {
     }
 });
 
-const overview = document.querySelector(scorecardOverview);
-if (overview) rememberRegions(overview);
 refreshAddressControls();
 window.addEventListener('pageshow', refreshAddressControls);

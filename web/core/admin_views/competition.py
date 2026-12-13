@@ -22,7 +22,6 @@ from registration.services import (
     clear_leftovers_problem,
     close_out_capture,
     close_out_event,
-    close_out_fixes,
     close_out_problem,
 )
 from registration.stage import EventStage, event_stage
@@ -277,13 +276,14 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
     try:
         stage = event_stage()
         problem = close_out_problem(stage)
-        fixes = [link for fix in close_out_fixes(stage) for link in _fix_links(fix)] if problem else []
+        fixes = []
         capture = None
         if not problem:
             try:
                 capture = close_out_capture(stage.event)
             except CloseOutError as exc:
                 problem = str(exc)
+                fixes = [link for fix in exc.fixes for link in _fix_links(fix)]
         notices = close_out_warnings(stage.event, capture)
         warnings = [{"text": w.text, "url": reverse(w.url_name) if w.url_name else None} for w in notices]
         selected = (
@@ -403,7 +403,7 @@ def _live_context(stage: EventStage) -> dict[str, object]:
 
 
 def _close_out_context(stage: EventStage) -> dict[str, object]:
-    refusal = close_out_problem(stage, check_schools=False)
+    refusal = close_out_problem(stage)
     active_season = Season.objects.active()
     return {
         "close_out_check_failed": CLOSE_OUT_CHECK_FAILED,

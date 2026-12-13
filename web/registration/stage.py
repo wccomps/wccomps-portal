@@ -216,7 +216,7 @@ class EventStage:
 
     @cached_property
     def scorecard_mail_recorded(self) -> bool:
-        """Coverage of ranked teams, falling back to a legacy bulk receipt, which may include failures."""
+        """Fall back to a bulk audit entry when there is no per-address history."""
         if not self.played:
             return False
         event = self.event

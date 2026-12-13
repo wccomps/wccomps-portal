@@ -35,6 +35,11 @@ def _running(task_id: int) -> QuerySet[QueuedTask]:
     return QueuedTask.objects.filter(pk=task_id, status="processing")
 
 
+def lock_running_task(task_id: int) -> bool:
+    """Lock and check the claim inside the caller's transaction."""
+    return _running(task_id).select_for_update(no_key=True).exists()
+
+
 @dataclass
 class TaskProgress[S: Mapping[str, object]]:
     """What a queued task already did, its handler's state S, saved with the task so a retry does only the rest."""
@@ -77,10 +82,6 @@ class TaskProgress[S: Mapping[str, object]]:
         """Whether the task still runs: False once it was deleted, or a reset failed or scrubbed it."""
         return await _running(self.task_id).aexists()
 
-    def lock_running(self) -> bool:
-        """Lock and check the claim inside the caller's transaction."""
-        return _running(self.task_id).select_for_update(no_key=True).exists()
-
     async def while_running(self, work: Callable[[], object]) -> bool:
         """Do work (sync ORM writes) in one transaction holding the task's row lock, only while the task still runs:
         False, with nothing done, once it doesn't. A reset failing the task waits on the lock meanwhile."""
@@ -88,7 +89,7 @@ class TaskProgress[S: Mapping[str, object]]:
         @sync_to_async
         def run() -> bool:
             with transaction.atomic():
-                if not self.lock_running():
+                if not lock_running_task(self.task_id):
                     return False
                 work()
                 return True

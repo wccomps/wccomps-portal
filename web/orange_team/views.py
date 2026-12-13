@@ -666,13 +666,10 @@ def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse
         if roster is None:
             messages.error(request, SCHOOL_LIST_BUSY)
             return redirect("orange_team:review_queue")
-        assignment, moved = _locked_for(
-            OrangeAssignment.objects.select_related("orange_check", "team", "user"), "approve", assignment_id
+        assignment = get_object_or_404(
+            OrangeAssignment.objects.select_for_update(of=("self",)).select_related("orange_check", "team", "user"),
+            pk=assignment_id,
         )
-        if not moved:
-            messages.error(request, "Only submitted assignments can be approved.")
-            return redirect("orange_team:review_queue")
-
         if problem := roster.approve_assignment(assignment, user):
             messages.error(request, problem)
             return redirect("orange_team:review_queue")

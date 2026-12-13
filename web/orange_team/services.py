@@ -5,6 +5,7 @@ from functools import cached_property
 
 from django.contrib.auth.models import User
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 from registration.models import Event
@@ -85,8 +86,6 @@ def rebalance_unstarted(check: OrangeCheck, checked_in_users: list[User]) -> int
 
 
 class _ScoringRoster:
-    """One roster per locked write or approval batch."""
-
     @cached_property
     def omitted(self) -> dict[int, int]:
         return dict(Event.objects.omitted_slots().order_by().values_list("pk", "team_number"))
@@ -104,7 +103,9 @@ class _ScoringRoster:
     def approve_assignment(self, assignment: OrangeAssignment, approver: User) -> str | None:
         if problem := self.problem(assignment.team_id):
             return problem
-        assignment.status = "approved"
+        if not (approved := assignment.status_info.moves.get("approve")):
+            return "Only submitted assignments can be approved."
+        assignment.status = approved
         assignment.reviewed_by = approver
         assignment.reviewed_at = timezone.now()
         assignment.save(update_fields=["status", "reviewed_by", "reviewed_at"])
@@ -149,20 +150,21 @@ def save_manual_score(item: OrangeTeamScore) -> str | None:
 def update_check_criteria(
     check: OrangeCheck, criteria: list[CriterionInput], fields: Mapping[str, object]
 ) -> str | None:
-    """Save a check and its rubric together, preserving grading on criteria that stay."""
     with scoring_roster() as roster:
         if roster is None:
             return SCHOOL_LIST_BUSY
         _lock_check(check)
         assignments = list(check.assignments.select_for_update(of=("self",)).order_by("pk"))
-        for team_id in check.assignments.with_grading_work().order_by().values_list("team_id", flat=True):
-            if problem := roster.problem(team_id):
-                return problem
-
-        linked_team_ids = check.orange_scores.order_by().values_list("team_id", flat=True).distinct()
-        for team_id in linked_team_ids:
-            if problem := roster.problem(team_id):
-                return problem
+        blocked = (
+            Event.objects.omitted_slots()
+            .filter(
+                Q(pk__in=check.assignments.with_grading_work().values("team_id"))
+                | Q(pk__in=check.orange_scores.values("team_id"))
+            )
+            .first()
+        )
+        if blocked:
+            return f"Team {blocked.team_number:02d} has no school in the locked event roster."
 
         for name, value in fields.items():
             setattr(check, name, value)
@@ -172,21 +174,17 @@ def update_check_criteria(
         check.criteria.exclude(pk__in=posted_ids).delete()
         for c in criteria:
             criterion = existing.get(c["id"]) if c["id"] is not None else None
-            if criterion is not None:
-                criterion.label = c["label"]
-                criterion.points = c["points"]
-                criterion.criterion_type = c["criterion_type"]
-                criterion.sort_order = c["sort_order"]
-                criterion.save(update_fields=["label", "points", "criterion_type", "sort_order"])
+            if criterion is None:
+                criterion = OrangeCheckCriterion(orange_check=check)
+            criterion.label = c["label"]
+            criterion.points = c["points"]
+            criterion.criterion_type = c["criterion_type"]
+            criterion.sort_order = c["sort_order"]
+            retained = criterion.pk is not None
+            criterion.save()
+            if retained:
                 criterion.reconcile_results()
                 continue
-            criterion = OrangeCheckCriterion.objects.create(
-                orange_check=check,
-                label=c["label"],
-                points=c["points"],
-                criterion_type=c["criterion_type"],
-                sort_order=c["sort_order"],
-            )
             OrangeAssignmentResult.objects.bulk_create(
                 OrangeAssignmentResult(assignment=a, criterion=criterion) for a in assignments
             )

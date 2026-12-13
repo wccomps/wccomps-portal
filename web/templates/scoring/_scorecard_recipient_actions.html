@@ -16,14 +16,14 @@
                   id="scorecard-attempt-{{ recipient.latest.pk }}-accepted"
                   name="action"
                   value="reconcile_accepted"
-                  data-confirm="Do the provider records confirm that this submission to {{ recipient.latest.address }} was accepted?">
+                  data-question="Do the provider records confirm that this submission to {{ recipient.latest.address }} was accepted?">
             Record Accepted
         </c-button>
         <c-button type="submit"
                   id="scorecard-attempt-{{ recipient.latest.pk }}-not-accepted"
                   name="action"
                   value="reconcile_failed"
-                  data-confirm="Do the provider records confirm that the relay did not accept this message to {{ recipient.latest.address }}?">
+                  data-question="Do the provider records confirm that the relay did not accept this message to {{ recipient.latest.address }}?">
             Record Not Accepted
         </c-button>
     </c-form>
@@ -31,7 +31,7 @@
 {% if recipient.can_cancel %}
     <c-form action="{{ address_action_url }}"
             class="m-0"
-            data-confirm="Cancel the paused scorecard to {{ recipient.latest.address }}? Resuming delivery will not send this attempt.">
+            data-question="Cancel the paused scorecard to {{ recipient.latest.address }}? Resuming delivery will not send this attempt.">
         {% csrf_token %}
         {% include "scoring/_scorecard_action_fields.html" with reviewed_attempt=recipient.latest %}
         <c-button type="submit"

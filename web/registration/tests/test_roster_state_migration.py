@@ -68,10 +68,41 @@ def test_roster_lock_rolls_back_until_scored_slots_have_event_assignments():
         migrated.get_model("registration", "EventTeamAssignment").objects.create(
             event_id=event.pk, team_id=slots[25].pk, school_id=schools[25].pk
         )
+        check = migrated.get_model("orange_team", "OrangeCheck").objects.create(title="Phones")
+        criterion = migrated.get_model("orange_team", "OrangeCheckCriterion").objects.create(
+            orange_check=check, label="Call", points=5
+        )
+        user = migrated.get_model("auth", "User").objects.create(username="reviewer")
+        pending = {}
+        for n in (26, 27, 28, 29):
+            team = Team.objects.create(team_number=n, team_name=f"Team {n}")
+            school = School.objects.create(name=f"Test {n}", name_key=f"test {n}")
+            pending[n] = migrated.get_model("registration", "EventTeamAssignment").objects.create(
+                event_id=event.pk, team_id=team.pk, school_id=school.pk
+            )
+            assignment = migrated.get_model("orange_team", "OrangeAssignment").objects.create(
+                orange_check=check, user=user, team_id=team.pk, score=0 if n == 26 else None
+            )
+            migrated.get_model("orange_team", "OrangeAssignmentResult").objects.create(
+                assignment_id=assignment.pk,
+                criterion_id=criterion.pk,
+                met=n == 27,
+                points_awarded=0 if n == 28 else None,
+            )
         reviewed = MigrationExecutor(connection).migrate([("registration", "0020_review_score_owners")]).apps
         assignments = reviewed.get_model("registration", "EventTeamAssignment").objects
         assert set(assignments.filter(needs_score_review=True).values_list("event_id", "team_id")) == {
             (event.pk, slot.pk) for slot in slots.values()
+        } | {(event.pk, pending[n].team_id) for n in (26, 27, 28)}
+        # Rolling back the field rename keeps the legacy flags. Start the frozen case with no prior reviews.
+        previous = MigrationExecutor(connection).migrate([AFTER]).apps
+        previous.get_model("registration", "EventTeamAssignment").objects.filter(event_id=event.pk).update(
+            prestart_score_evidence=False
+        )
+        events.filter(pk=event.pk).update(roster_state="frozen")
+        MigrationExecutor(connection).migrate([("registration", "0020_review_score_owners")])
+        assert set(assignments.filter(needs_score_review=True).values_list("pk", flat=True)) == {
+            pending[n].pk for n in (26, 27, 28)
         }
     finally:
         if event is not None:

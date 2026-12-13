@@ -29,6 +29,7 @@ from django.urls import reverse
 from django.utils import timezone
 from hypothesis import given
 from hypothesis import strategies as st
+from orange_team.admin import _AssignmentAdminForm, _grading_roster
 from orange_team.forms import (
     AssignmentRejectForm,
     CriterionForm,
@@ -320,7 +321,7 @@ def _school_info_use(w: World, form: Any) -> None:
         )
 
 
-def _frozen_admin_edit(w: World, obj: Team | Ticket) -> Factory:
+def _frozen_admin_edit(w: World, obj: Team | Ticket | OrangeAssignment) -> Factory:
     Event.objects.filter(pk=w.open_event.pk).update(roster_state=Event.RosterState.FROZEN)
     model = type(obj)
     form = admin.site.get_model_admin(model).get_form(request_for(w.user), obj, change=True)
@@ -341,6 +342,13 @@ def _ticket_admin_use(w: World, form: Any) -> None:
     assert ticket.team_id == w.resolved.team_id
     assert ticket.title == form.cleaned_data["title"]
     assert ticket.points_charged == form.cleaned_data["points_charged"]
+
+
+def _orange_admin_use(w: World, form: Any) -> None:
+    assignment = form.save()
+    assignment.refresh_from_db()
+    assert assignment.team_id == w.pending.team_id
+    assert assignment.score == form.cleaned_data["score"]
 
 
 def _category_use(w: World, form: Any) -> None:
@@ -779,6 +787,21 @@ CASES = [
         examples=(lambda w: {"event": str(w.open_event.pk), "current_season": str(w.season.pk)},),
     ),
     FormCase(ImportConfirmForm),
+    FormCase(
+        _AssignmentAdminForm,
+        make=lambda w, draw: _frozen_admin_edit(w, w.pending),
+        use=_orange_admin_use,
+        valid_examples=(
+            lambda w: {
+                "team": str(w.pending.team_id),
+                "user": str(w.pending.user_id),
+                "orange_check": str(w.pending.orange_check_id),
+                "status": "pending",
+                "score": "0",
+                "roster": _grading_roster(),
+            },
+        ),
+    ),
     FormCase(
         TeamAdminForm,
         make=lambda w, draw: _frozen_admin_edit(w, w.teams[1]),

@@ -26,13 +26,13 @@ from django.db.models import Q, QuerySet
 from django.utils import timezone
 from registration.locks import school_list_lock
 
-from core.task_queue import TaskProgress
+from core.task_queue import lock_running_task
 from scoring.dispatch import address_conflicts_with_other_schools, scorecard_wire_address
 from scoring.models import ScorecardAttempt, ScorecardDelivery, ScorecardDispatch, ScorecardPayload
 from scoring.scorecard_pdf import render_pdf
 
 if TYPE_CHECKING:
-    from collections.abc import Buffer, Callable, Mapping
+    from collections.abc import Buffer, Callable
     from socket import socket
 
     from _typeshed import WriteableBuffer
@@ -61,11 +61,14 @@ class _Job:
     card_id: int
     dispatch_id: int
     revision: int
-    progress: TaskProgress[Mapping[str, object]]
+    task_id: int
     team_number: int
     school_id: int
     payload: ScorecardPayload
     attempts: list[ScorecardAttempt]
+
+    def current(self, attempt: ScorecardAttempt, status: ScorecardAttempt.Status) -> QuerySet[ScorecardAttempt]:
+        return _attempts(self.card_id, self.task_id).filter(pk=attempt.pk, status=status)
 
 
 @dataclass
@@ -74,8 +77,8 @@ class _LoginGate:
     revision: int = -1
 
 
-def _lock_dispatch(dispatch_id: int, progress: TaskProgress[Mapping[str, object]]) -> ScorecardDispatch | None:
-    if not progress.lock_running():
+def _lock_dispatch(dispatch_id: int, task_id: int) -> ScorecardDispatch | None:
+    if not lock_running_task(task_id):
         return None
     return ScorecardDispatch.objects.select_for_update().filter(pk=dispatch_id).first()
 
@@ -90,15 +93,15 @@ def _mark_interrupted(attempts: QuerySet[ScorecardAttempt], now: datetime) -> No
 
 @sync_to_async
 @transaction.atomic
-def _load_job(card_id: int, progress: TaskProgress[Mapping[str, object]]) -> _Job | None:
+def _load_job(card_id: int, task_id: int) -> _Job | None:
     card = ScorecardDelivery.objects.filter(pk=card_id).values_list("dispatch_id", "team_number", "school_id").first()
     if card is None:
         return None
     dispatch_id, team_number, school_id = card
-    dispatch = _lock_dispatch(dispatch_id, progress)
+    dispatch = _lock_dispatch(dispatch_id, task_id)
     if dispatch is None:
         return None
-    attempts = _attempts(card_id, progress.task_id)
+    attempts = _attempts(card_id, task_id)
     # A retry after losing the DB write of the final result must never replay a submission.
     _mark_interrupted(attempts, timezone.now())
     if dispatch.paused_at is not None:
@@ -106,16 +109,7 @@ def _load_job(card_id: int, progress: TaskProgress[Mapping[str, object]]) -> _Jo
     pending = list(attempts.filter(status=Status.QUEUED).order_by("pk"))
     if not pending:
         return None
-    return _Job(
-        card_id,
-        dispatch_id,
-        dispatch.revision,
-        progress,
-        team_number,
-        school_id,
-        pending[0].payload,
-        pending,
-    )
+    return _Job(card_id, dispatch_id, dispatch.revision, task_id, team_number, school_id, pending[0].payload, pending)
 
 
 def _still_current(dispatch: ScorecardDispatch, job: _Job) -> bool:
@@ -125,12 +119,8 @@ def _still_current(dispatch: ScorecardDispatch, job: _Job) -> bool:
 @sync_to_async
 @transaction.atomic
 def _ready(job: _Job, attempt: ScorecardAttempt) -> bool:
-    dispatch = _lock_dispatch(job.dispatch_id, job.progress)
-    return (
-        dispatch is not None
-        and _still_current(dispatch, job)
-        and _attempts(job.card_id, job.progress.task_id).filter(pk=attempt.pk, status=Status.QUEUED).exists()
-    )
+    dispatch = _lock_dispatch(job.dispatch_id, job.task_id)
+    return dispatch is not None and _still_current(dispatch, job) and job.current(attempt, Status.QUEUED).exists()
 
 
 @sync_to_async
@@ -138,10 +128,10 @@ def _ready(job: _Job, attempt: ScorecardAttempt) -> bool:
 def _begin_body(job: _Job, attempt: ScorecardAttempt, message_id: str) -> ScorecardAttempt.Status | None:
     # SMTP has answered 354 but has no body yet. Commit the contact check and submission marker before sending bytes.
     school_list_lock()
-    dispatch = _lock_dispatch(job.dispatch_id, job.progress)
+    dispatch = _lock_dispatch(job.dispatch_id, job.task_id)
     if dispatch is None or not _still_current(dispatch, job):
         return None
-    current = _attempts(job.card_id, job.progress.task_id).filter(pk=attempt.pk, status=Status.QUEUED)
+    current = job.current(attempt, Status.QUEUED)
     if address_conflicts_with_other_schools(attempt.address, job.school_id):
         failed = current.update(
             status=Status.FAILED,
@@ -156,10 +146,10 @@ def _begin_body(job: _Job, attempt: ScorecardAttempt, message_id: str) -> Scorec
 @sync_to_async
 @transaction.atomic
 def _finish(job: _Job, attempt: ScorecardAttempt, previous: ScorecardAttempt.Status, outcome: _Outcome) -> None:
-    dispatch = _lock_dispatch(job.dispatch_id, job.progress)
+    dispatch = _lock_dispatch(job.dispatch_id, job.task_id)
     if dispatch is None or (previous == Status.QUEUED and not _still_current(dispatch, job)):
         return
-    current = _attempts(job.card_id, job.progress.task_id).filter(pk=attempt.pk, status=previous)
+    current = job.current(attempt, previous)
     now = timezone.now()
     if outcome.status != Status.PAUSED:
         current.update(status=outcome.status, detail=outcome.detail, finished_at=now)
@@ -176,9 +166,9 @@ def _finish(job: _Job, attempt: ScorecardAttempt, previous: ScorecardAttempt.Sta
 @sync_to_async
 @transaction.atomic
 def _render_failed(job: _Job) -> None:
-    dispatch = _lock_dispatch(job.dispatch_id, job.progress)
+    dispatch = _lock_dispatch(job.dispatch_id, job.task_id)
     if dispatch is not None and _still_current(dispatch, job):
-        _attempts(job.card_id, job.progress.task_id).filter(status=Status.QUEUED).update(
+        _attempts(job.card_id, job.task_id).filter(status=Status.QUEUED).update(
             status=Status.FAILED, detail="Scorecard PDF rendering failed before submission.", finished_at=timezone.now()
         )
 
@@ -421,8 +411,8 @@ class ScorecardSender:
                     return await self._connect(job, attempt, gate)
         return await self._connect(job, attempt, gate)
 
-    async def send(self, card_id: int, progress: TaskProgress[Mapping[str, object]]) -> None:
-        job = await _load_job(card_id, progress)
+    async def send(self, card_id: int, task_id: int) -> None:
+        job = await _load_job(card_id, task_id)
         if job is None:
             return
         self._on_progress()

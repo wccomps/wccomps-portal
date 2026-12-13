@@ -681,9 +681,7 @@ def _import_school_list(event: Event | NewEvent, rows: list[SchoolListRow], upda
         raise ImportBlockedError(str(refused)) from refused
     if problem := import_problem(event):
         raise ImportBlockedError(problem)
-    teams = Team.objects.in_bulk([row.team_number for row in rows], field_name="team_number")
-    if missing := [str(row.team_number) for row in rows if row.team_number not in teams]:
-        raise ImportBlockedError(f"These teams no longer exist: {', '.join(missing)}. Upload the file again.")
+    teams = _import_teams(rows)
     if isinstance(event, NewEvent):
         if problem := new_event_problem(event):
             raise ImportBlockedError(problem)
@@ -696,17 +694,28 @@ def _import_school_list(event: Event | NewEvent, rows: list[SchoolListRow], upda
         queue_team_reconcile(updated_by, event.pk)
         # Queued for team numbers whose channels the teardown removed; a new school would get them on linking
         QueuedAnnouncement.objects.all().delete()
-    # Classify handovers before deleting the old rows; recreate even unchanged rows to drop their stored password.
+    # Recreate even unchanged school rows to discard their stored packet passwords.
     incoming = {teams[row.team_number].pk: normalize_school_name(row.school_name) for row in rows}
     try:
         _clear_school_list(event, incoming=incoming, opening=opening)
     except TeamLinkedError as linked:
         raise ImportBlockedError(str(linked)) from linked
-    # Names like a school's shortname belong to the last event's assignment, not the team slot
-    all_teams = list(Team.objects.all())
-    for team in all_teams:
+    return _write_school_list(event, rows, teams, updated_by, reset_names=list(Team.objects.all()))
+
+
+def _import_teams(rows: list[SchoolListRow]) -> dict[int, Team]:
+    teams = Team.objects.in_bulk([row.team_number for row in rows], field_name="team_number")
+    if missing := [str(row.team_number) for row in rows if row.team_number not in teams]:
+        raise ImportBlockedError(f"These teams no longer exist: {', '.join(missing)}. Upload the file again.")
+    return teams
+
+
+def _write_school_list(
+    event: Event, rows: list[SchoolListRow], teams: dict[int, Team], updated_by: str, *, reset_names: list[Team]
+) -> dict[str, int]:
+    for team in reset_names:
         team.team_name = default_team_name(team.team_number)
-    Team.objects.bulk_update(all_teams, ["team_name"])
+    Team.objects.bulk_update(reset_names, ["team_name"])
     activated = activate_teams(list(teams.values()))
 
     for row in rows:
@@ -739,7 +748,6 @@ def add_problem(event: Event | NewEvent) -> str:
 
 
 def free_teams(event: Event) -> QuerySet[Team]:
-    """Vacant slots without scoring evidence, private records, active Discord links, or a used ticket counter."""
     return Team.objects.filter(
         ~Exists(Ticket.objects.filter(team=OuterRef("pk"))),
         ~Exists(SchoolInfo.objects.filter(team=OuterRef("pk"))),
@@ -769,9 +777,7 @@ def add_to_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updat
     school_list_lock()
     if (problem := add_problem(event)) or not isinstance(event, Event):
         raise ImportBlockedError(problem)
-    teams = Team.objects.in_bulk([row.team_number for row in rows], field_name="team_number")
-    if missing := [str(row.team_number) for row in rows if row.team_number not in teams]:
-        raise ImportBlockedError(f"These teams no longer exist: {', '.join(missing)}. Upload the file again.")
+    teams = _import_teams(rows)
     new_teams = list(teams.values())
     try:
         accounts, free = _lock_vacant_slots(event, new_teams)
@@ -789,24 +795,8 @@ def add_to_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updat
     for account in {user for matching in accounts.values() for user in matching}:
         sign_out_everywhere(account)
     for team in new_teams:
-        team.team_name = default_team_name(team.team_number)
-    Team.objects.bulk_update(new_teams, ["team_name"])
-    activated = activate_teams(new_teams)
-    for row in rows:
-        team = teams[row.team_number]
         _clean_handover(team)
-        _save_team_school(
-            team,
-            School.for_name(row.school_name),
-            None,
-            event,
-            None,
-            contact_email=row.contact_email,
-            secondary_email=row.secondary_email,
-            notes=row.notes,
-            updated_by=updated_by,
-        )
-    return {"created": len(rows), "activated": activated}
+    return _write_school_list(event, rows, teams, updated_by, reset_names=new_teams)
 
 
 def _lock_vacant_slots(event: Event, teams: list[Team]) -> tuple[dict[int, list[User]], set[int]]:
@@ -863,13 +853,17 @@ START_BROADCAST_CUT_OFF = "Stopped when the event ended, before the next team"
 class CloseOutError(Exception):
     """Close Out Event or Clear leftover data refused; the message says why."""
 
+    def __init__(self, message: str, fixes: Iterable[TeamFix] = ()) -> None:
+        super().__init__(message)
+        self.fixes = fixes
+
 
 def _running_refusal(stage: EventStage) -> str:
     return f"The competition is running. {stage.next_step}"
 
 
-def close_out_problem(stage: EventStage, *, check_schools: bool = True) -> str:
-    """Why the event cannot close, optionally including the school mapping check."""
+def close_out_problem(stage: EventStage) -> str:
+    """Check the lifecycle before the preview loads the school roster."""
     if stage.archive_problem:
         return stage.archive_problem
     if stage.running:
@@ -885,12 +879,7 @@ def close_out_problem(stage: EventStage, *, check_schools: bool = True) -> str:
             "No season is active, and Close Out records these scores at a new event in the active season. Make a "
             "season active on the Seasons page, then close out."
         )
-    return _unfreezable(stage.event)[0] if check_schools else ""
-
-
-def close_out_fixes(stage: EventStage) -> list[TeamFix]:
-    """The teams close_out_problem names as keeping Close Out from keeping their scores, and how each is fixed."""
-    return _unfreezable(stage.event)[1] if stage.played else []
+    return ""
 
 
 def _stale_target(target: Event | NewEvent, stage: EventStage) -> str:
@@ -945,20 +934,6 @@ CHANGED_WHILE_CLOSING_OUT = "Something changed while closing out; nothing was ch
 CLOSE_OUT_DURING_RUN = "A competition start or stop is running. Close out when it finishes."
 
 
-def close_out_event(target: Event | NewEvent, actor: str, *, preview: str, roster_reviewed: bool) -> CloseOutOutcome:
-    """Close out the event (see _close_out). As the outermost transaction it runs at REPEATABLE READ, so the results
-    it freezes, the archive and the rows it deletes are one snapshot: a score changed meanwhile makes it refuse with
-    CHANGED_WHILE_CLOSING_OUT, writing nothing, and rows created after its snapshot stay as live data. It must be the
-    outermost transaction: inside another, setting the isolation level fails.
-    """
-    # The locks first: inside the transaction they would come after the snapshot
-    with _refusing_conflicts(), school_list_held(), run_lock() as no_run:
-        if not no_run:
-            raise CloseOutError(CLOSE_OUT_DURING_RUN)
-        with scorecard_snapshot():
-            return _close_out(target, actor, preview, roster_reviewed)
-
-
 @contextmanager
 def _refusing_conflicts() -> Iterator[None]:
     """A serialization failure or deadlock becomes CloseOutError(CHANGED_WHILE_CLOSING_OUT): nothing was written."""
@@ -970,41 +945,54 @@ def _refusing_conflicts() -> Iterator[None]:
         raise
 
 
-@transaction.atomic
-def _close_out(target: Event | NewEvent, actor: str, preview: str, roster_reviewed: bool) -> CloseOutOutcome:
-    """Freeze and archive the reviewed results, then clear the live data atomically; retain the school list."""
-    with _locked_transition(lambda stage: _stale_target(target, stage) or close_out_problem(stage)) as (config, stage):
-        capture = close_out_capture(stage.event)
-        if not constant_time_compare(preview, capture.preview(stage.event)):
-            raise CloseOutError("The Close Out preview changed. Refresh and review it before confirming.")
-        if capture.requires_roster_review and not roster_reviewed:
-            raise CloseOutError(
-                "Verify that live scores belong to each listed school and team, then use the roster confirmation."
+def close_out_event(target: Event | NewEvent, actor: str, *, preview: str, roster_reviewed: bool) -> CloseOutOutcome:
+    """As the outermost transaction this runs at REPEATABLE READ, so the results
+    it freezes, the archive and the rows it deletes are one snapshot: a score changed meanwhile makes it refuse with
+    CHANGED_WHILE_CLOSING_OUT, writing nothing, and rows created after its snapshot stay as live data. It must be the
+    outermost transaction: inside another, setting the isolation level fails.
+    """
+    # The locks first: inside the transaction they would come after the snapshot
+    with _refusing_conflicts(), school_list_held(), run_lock() as no_run:
+        if not no_run:
+            raise CloseOutError(CLOSE_OUT_DURING_RUN)
+        with (
+            scorecard_snapshot(),
+            _locked_transition(lambda stage: _stale_target(target, stage) or close_out_problem(stage)) as (
+                config,
+                stage,
+            ),
+        ):
+            capture = close_out_capture(stage.event)
+            if not constant_time_compare(preview, capture.preview(stage.event)):
+                raise CloseOutError("The Close Out preview changed. Refresh and review it before confirming.")
+            if capture.requires_roster_review and not roster_reviewed:
+                raise CloseOutError(
+                    "Verify that live scores belong to each listed school and team, then use the roster confirmation."
+                )
+            event = _locked_target(target, stage)
+            if stage.event is None:
+                assignment_ids = dict(event.team_assignments.values_list("team_id", "pk"))
+                for row in capture.roster:
+                    row["assignment_id"] = assignment_ids[row["team_id"]]
+            results = _freeze_results(event, capture)
+            wiped = wipe_competition_data()
+            event.close()
+            _reset_for_next_event(config)
+            # Committed with the close-out, so the bot never tears Discord down for a close-out that rolled back
+            queue_team_reconcile(actor, None)
+            AuditLog.objects.create(
+                action=EVENT_CLOSED_OUT,
+                admin_user=actor,
+                target_entity="event",
+                target_id=event.pk,
+                details={
+                    "event": event.name,
+                    "results": results,
+                    "deleted_counts": {k: v for k, v in wiped.deleted.items() if v},
+                    "total_deleted": sum(wiped.deleted.values()),
+                    "ticket_counters_reset": wiped.ticket_counters_reset,
+                },
             )
-        event = _locked_target(target, stage)
-        if stage.event is None:
-            assignment_ids = dict(event.team_assignments.values_list("team_id", "pk"))
-            for row in capture.roster:
-                row["assignment_id"] = assignment_ids[row["team_id"]]
-        results = _freeze_results(event, capture)
-        wiped = wipe_competition_data()
-        event.close()
-        _reset_for_next_event(config)
-        # Committed with the close-out, so the bot never tears Discord down for a close-out that rolled back
-        queue_team_reconcile(actor, None)
-        AuditLog.objects.create(
-            action=EVENT_CLOSED_OUT,
-            admin_user=actor,
-            target_entity="event",
-            target_id=event.pk,
-            details={
-                "event": event.name,
-                "results": results,
-                "deleted_counts": {k: v for k, v in wiped.deleted.items() if v},
-                "total_deleted": sum(wiped.deleted.values()),
-                "ticket_counters_reset": wiped.ticket_counters_reset,
-            },
-        )
     return CloseOutOutcome(event, results, wiped)
 
 
@@ -1014,12 +1002,6 @@ def _assign_school_list(event: Event) -> None:
         EventTeamAssignment(event=event, school_id=school_id, team_id=team_id)
         for school_id, team_id in SchoolInfo.objects.values_list("school_id", "team_id")
     )
-
-
-def _school_by_team(event: Event | None) -> dict[int, int]:
-    """Team id to school id at the event; with none, on the school list (what Close Out assigns a new event)."""
-    holders = event.team_assignments if event is not None else SchoolInfo.objects
-    return dict(holders.values_list("team_id", "school_id"))
 
 
 @dataclass(frozen=True)
@@ -1033,7 +1015,11 @@ class SchoolSnapshot:
 def current_snapshots(event: Event | None, standings: list[Standing] | None = None) -> dict[int, SchoolSnapshot]:
     """Each school assigned at the event (with none, on the school list) whose team is active, by id, with its
     standing and scorecard from standings (by default, computed now)."""
-    school_by_team = _school_by_team(event)
+    holders = event.team_assignments if event is not None else SchoolInfo.objects
+    return _snapshots(dict(holders.values_list("team_id", "school_id")), standings)
+
+
+def _snapshots(school_by_team: dict[int, int], standings: list[Standing] | None = None) -> dict[int, SchoolSnapshot]:
     if standings is None:
         standings = compute_standings()
     peer_context = build_peer_context(standings)
@@ -1053,16 +1039,18 @@ class TeamFix:
     team_number: int
     activate: bool  # Inactive: Activate Team on its Teams page first
     enter_school: bool  # No school: enter it on its School Info page
-    remove_school: bool  # The unscored slot's school can be removed instead.
+    remove_school: bool
 
 
-def _unfreezable(event: Event | None) -> tuple[str, list[TeamFix]]:
+def _check_schools(event: Event | None, school_by_team: dict[int, int], inactive: list[int]) -> None:
     """Require an original school for scored teams; no-event recovery still requires an active school list."""
-    school_by_team = _school_by_team(event)
-    listed_inactive = Team.objects.filter(pk__in=school_by_team, is_active=False).order_by("team_number")
-    if event is None and (inactive := list(listed_inactive.values_list("team_number", flat=True))):
+    if event is None and inactive:
         protected = set(
-            teams_with_scoring_evidence().filter(team_number__in=inactive).values_list("team_number", flat=True)
+            Team.objects.filter(
+                Q(pk__in=teams_with_scoring_evidence())
+                | Exists(DiscordLink.objects.filter(team=OuterRef("pk"), is_active=True)),
+                team_number__in=inactive,
+            ).values_list("team_number", flat=True)
         )
         one = len(inactive) == 1
         problem = (
@@ -1071,11 +1059,11 @@ def _unfreezable(event: Event | None) -> tuple[str, list[TeamFix]]:
             "page first."
         )
         if len(protected) < len(inactive):
-            problem += " Only a school on a slot without scores or grading work can be removed instead."
-        return problem, [TeamFix(n, True, False, n not in protected) for n in inactive[:SHOWN]]
+            problem += " Removal is an option only without scores, grading work or linked members."
+        raise CloseOutError(problem, [TeamFix(n, True, False, n not in protected) for n in inactive[:SHOWN]])
     unlisted = list(scored_teams().exclude(pk__in=school_by_team).order_by("team_number"))
     if not unlisted:
-        return "", []
+        return
     one = len(unlisted) == 1
     if not school_by_team:
         where = f"{event} has no schools on its list" if event is not None else "The school list is empty"
@@ -1084,17 +1072,23 @@ def _unfreezable(event: Event | None) -> tuple[str, list[TeamFix]]:
         numbers = _team_list([team.team_number for team in unlisted])
         problem = f"{numbers} {'has' if one else 'have'} scores but no school."
     if event is not None and event.roster_is_locked:
-        return problem + " Keep the event open and have the event records owner reconcile the unmatched scores.", []
+        raise CloseOutError(
+            problem + " Keep the event open and have the event records owner reconcile the unmatched scores."
+        )
+    if Team.objects.filter(_with_private_records(), pk__in=[team.pk for team in unlisted]).exists():
+        raise CloseOutError(problem + " Have the event roster owner reconcile slots with tickets or incident reports.")
     enter = "enter its school on its School Info page" if one else "enter each team's school on its School Info page"
     inactive_scored = any(not team.is_active for team in unlisted)
     if inactive_scored and event is not None:
-        return problem + " Have the event roster owner reconcile the inactive scored slots.", []
+        raise CloseOutError(problem + " Have the event roster owner reconcile the inactive scored slots.")
     if inactive_scored:
         activate = "it" if one else "each inactive one"
         problem += f" Activate {activate} with Activate Team on its Teams page, then {enter} first."
     else:
         problem += f" {enter[0].upper()}{enter[1:]} first."
-    return problem, [TeamFix(team.team_number, not team.is_active, True, False) for team in unlisted[:SHOWN]]
+    raise CloseOutError(
+        problem, [TeamFix(team.team_number, not team.is_active, True, False) for team in unlisted[:SHOWN]]
+    )
 
 
 class CloseOutRosterRow(TypedDict):
@@ -1147,6 +1141,8 @@ def close_out_capture(event: Event | None) -> CloseOutCapture:
             "team__is_active",
         )
     )
+    school_by_team = {row[3]: row[1] for row in rows}
+    _check_schools(event, school_by_team, [row[4] for row in rows if not row[6]])
     by_school = {row[1]: row for row in rows}
     saved = list(event.results.all()) if event is not None else []
     if event is not None:
@@ -1190,7 +1186,7 @@ def close_out_capture(event: Event | None) -> CloseOutCapture:
             raise CloseOutError("Verify the flagged schools on the event roster before closing out live scores.")
         cards = {
             school: (FinalScore.from_standing(card.standing), card.scorecard)
-            for school, card in current_snapshots(event).items()
+            for school, card in _snapshots(school_by_team).items()
         }
     roster: list[CloseOutRosterRow] = [
         {

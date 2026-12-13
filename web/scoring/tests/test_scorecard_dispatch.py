@@ -720,8 +720,8 @@ def test_bulk_roster_token_refuses_to_replay_confirmed_earlier_delivery(
         _bulk(event, stale_token)
     overview = dispatch_overview()
     row = overview.rows[0]
-    assert _address_status(_recipient(row)) == "Delivered (earlier mail)"
-    assert _address_status(_recipient(row, SECONDARY)) == "No delivery record"
+    assert _address_status(_recipient(row)) == "Delivered"
+    assert _address_status(_recipient(row, SECONDARY)) == "Unknown"
     assert dispatch_coverage(event) is None
     assert not ScorecardPayload.objects.exists()
     assert not QueuedTask.objects.filter(task_type=SendScorecardTeam.task_type).exists()
@@ -748,13 +748,13 @@ def test_archived_status_preserves_earlier_delivery_across_address_changes(
 
     row = _row()
     removed = _recipient(row, UNICODE_ADDRESS, enabled=False)
-    assert _address_status(removed) == "Delivered (earlier mail) Inactive address"
-    assert _address_status(_recipient(row, LOCAL_CASE_VARIANT)) == "No delivery record"
+    assert _address_status(removed) == "Delivered Inactive address"
+    assert _address_status(_recipient(row, LOCAL_CASE_VARIANT)) == "Unknown"
     _team_action(event, row, action="save_team", addresses=(LOCAL_CASE_VARIANT, ASCII_ADDRESS))
     row = _row()
     restored = _recipient(row, ASCII_ADDRESS)
     assert restored.id == earlier.pk and all(r.address_key != wire for r in row.bulk_recipients)
-    assert _address_status(restored) == "Delivered (earlier mail)"
+    assert _address_status(restored) == "Delivered"
 
     with pytest.raises(DispatchConflictError, match="Confirm"):
         _team_action(event, row, confirm=False)
@@ -770,10 +770,12 @@ def test_archived_status_preserves_earlier_delivery_across_address_changes(
     archived = dispatch_overview(event.pk).rows[0]
     recipient = _recipient(archived, ASCII_ADDRESS)
     status = _address_status(recipient)
-    assert recipient.id == earlier.pk and "Delivered (earlier mail)" in status
+    assert recipient.id == earlier.pk and recipient.legacy_delivered
     if send_current:
         assert recipient.latest == attempt
-        assert "Not accepted by mail relay" in status and attempt.detail in status
+        assert "Resend failed" in status and attempt.detail in status
+    else:
+        assert status == "Delivered"
     assert not archived.can_send_team
 
 

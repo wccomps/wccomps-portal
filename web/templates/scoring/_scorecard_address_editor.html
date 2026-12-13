@@ -18,11 +18,9 @@
             {% if ordinal and overview.live and row.can_edit %}
                 <div data-scorecard-original hidden class="text-sm text-muted">Status for {{ recipient.address }}</div>
             {% endif %}
-            <div data-scorecard-state>
-                {% include "scoring/_scorecard_recipient_status.html" %}
-                {% include "scoring/_scorecard_recipient_actions.html" %}
-                {% include "scoring/_scorecard_recipient_history.html" %}
-            </div>
+            {% include "scoring/_scorecard_recipient_status.html" %}
+            {% include "scoring/_scorecard_recipient_actions.html" %}
+            {% include "scoring/_scorecard_recipient_history.html" %}
         {% endif %}
     </div>
 {% endif %}

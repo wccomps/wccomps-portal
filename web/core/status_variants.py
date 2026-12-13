@@ -53,11 +53,6 @@ BADGE_STATUSES: dict[str, tuple[str, str, dict[str, str]]] = {
             "canceled": "neutral",
         },
     ),
-    "scorecard_reconciliation": (
-        "scoring.ScorecardAttempt",
-        "reconciliation",
-        {"accepted": "success", "failed": "danger"},
-    ),
     "orange_assignment": (
         "orange_team.OrangeAssignment",
         "status",

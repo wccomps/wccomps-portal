@@ -9,16 +9,22 @@ def flag_unverified_slots(apps: StateApps, schema_editor: BaseDatabaseSchemaEdit
     roster = (
         apps.get_model("registration", "EventTeamAssignment")
         .objects.using(alias)
-        .filter(event__is_active=True, event__roster_state="legacy", event__results__isnull=True)
+        .filter(event__is_active=True, event__results__isnull=True)
     )
     team = models.OuterRef("team_id")
     red = apps.get_model("scoring", "RedTeamScore").objects.filter(affected_teams=team)
-    orange = apps.get_model("orange_team", "OrangeAssignment").objects.filter(team_id=team).exclude(status="pending")
+    assignments = apps.get_model("orange_team", "OrangeAssignment").objects.filter(team_id=team)
+    recorded = assignments.filter(status="pending").filter(
+        models.Q(score__isnull=False) | models.Q(results__met=True) | models.Q(results__points_awarded__isnull=False)
+    )
     tickets = apps.get_model("ticketing", "Ticket").objects.filter(team_id=team)
-    activity = models.Exists(red) | models.Exists(orange) | models.Exists(tickets)
+    activity = models.Exists(red) | models.Exists(assignments.exclude(status="pending")) | models.Exists(tickets)
     for model in ("ServiceScore", "ServiceDetail", "InjectScore", "OrangeTeamScore", "IncidentReport"):
         activity |= models.Exists(apps.get_model("scoring", model).objects.filter(team_id=team))
-    roster.filter(activity).update(needs_score_review=True)
+    roster.filter(
+        models.Q(event__roster_state="legacy") & activity
+        | models.Q(event__roster_state__in=["legacy", "frozen"]) & models.Exists(recorded)
+    ).update(needs_score_review=True)
 
 
 class Migration(migrations.Migration):

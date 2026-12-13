@@ -96,7 +96,7 @@ class WorkerQueueProcessor(QueueProcessor[WorkerTask]):
                 await self._sync_quotient_metadata(payload)
             case SendScorecardTeam(card_id=card_id):
                 try:
-                    await self.scorecards.send(card_id, TaskProgress.of(task))
+                    await self.scorecards.send(card_id, task.pk)
                 except Exception:
                     # The generic queue reports final exception messages to ops. Never pass delivery data to it.
                     raise RuntimeError("Could not process team scorecard delivery") from None

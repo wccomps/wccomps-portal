@@ -238,9 +238,9 @@ def test_legacy_bulk_receipt_is_not_address_evidence(client, roster):
     legacy_bulk_receipt(event, 2, 0, "old-receipt")
     ScorecardDispatch.objects.create(event=event, legacy=True)
     row = _team_row(client.get(_event_url(event)).content, info)
-    assert b"No delivery record" in row
+    assert b"Unknown" in row
     post_data = _team_fields(row)
-    assert b"Accepted by mail relay" not in row
+    assert b"Accepted" not in row and b"Delivered" not in row
     _team_post(client, event, info, post_data)
     attempts = ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED)
     assert set(attempts.values_list("address", flat=True)) == {info.contact_email, info.secondary_email}
@@ -505,7 +505,7 @@ def test_event_with_only_earlier_receipts_keeps_its_link_and_cannot_be_deleted(c
 
     url = _event_url(event)
     assert url.encode() in client.get(reverse("scoring:email_scorecards")).content
-    assert b"Delivered (earlier mail)" in _team_row(client.get(url).content, info)
+    assert b"Delivered" in _team_row(client.get(url).content, info)
     with pytest.raises(EventKeptError, match="earlier scorecard delivery receipts"):
         delete_event(event)
 

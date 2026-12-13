@@ -35,7 +35,7 @@
                     {% if overview.can_resume %}
                         <c-form action="{% url 'scoring:resume_scorecard_delivery' %}"
                                 class="m-0"
-                                data-confirm="Resume paused deliveries to their listed addresses? This will not retry unknown submissions or canceled deliveries.">
+                                data-question="Resume paused deliveries to their listed addresses? This will not retry unknown submissions or canceled deliveries.">
                             {% csrf_token %}
                             <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
                             <input type="hidden" name="revision" value="{{ overview.dispatch.revision }}">
@@ -59,7 +59,7 @@
                                       formaction="{% url 'scoring:queue_scorecard_delivery' %}"
                                       variant="primary"
                                       aria-describedby="scorecard-bulk-draft"
-                                      data-confirm="Send scorecards to eligible school contacts? Edited addresses and addresses with previous delivery records are skipped.">
+                                      data-question="Send scorecards to eligible school contacts? Edited addresses and addresses with previous delivery records are skipped.">
                                 Send Scorecards
                             </c-button>
                         </c-form>
@@ -91,8 +91,7 @@
         <p data-scorecard-guidance class="text-muted" {% if not overview.live %}hidden{% endif %}>
             Send and Resend use every filled address in the row. Clear a field to remove an address.
         </p>
-        <div data-scorecard-distribution>
-            {% if delivery_rows %}
+        <div data-scorecard-distribution {% if not delivery_rows %}hidden{% endif %}>
                 <c-table id="email_preview" aria_label="Scorecard delivery by team">
                     <c-slot name="headers">
                         <tr>
@@ -107,10 +106,14 @@
                         {% include "scoring/_scorecard_dispatch_row.html" %}
                     {% endfor %}
                 </c-table>
-            {% elif overview.live %}
-                <c-empty_state title="No schools assigned" description="No schools are assigned for scorecard delivery yet." />
-            {% else %}
-                <c-empty_state title="No delivery history" description="No per-address delivery history has been recorded for this event." />
+        </div>
+        <div class="px-10" data-scorecard-empty>
+            {% if not delivery_rows %}
+                {% if overview.live %}
+                    <c-empty_state title="No schools assigned" description="No schools are assigned for scorecard delivery yet." />
+                {% else %}
+                    <c-empty_state title="No delivery history" description="No per-address delivery history has been recorded for this event." />
+                {% endif %}
             {% endif %}
         </div>
     </c-fieldset>
