@@ -76,14 +76,13 @@ def _generate_team_pdf(
 def _dispatch_context(overview: DispatchOverview) -> dict[str, object]:
     addresses = sent = attention = 0
     for row in overview.rows:
-        for recipient in row.recipients:
-            if not recipient.enabled:
-                continue
-            addresses += 1
-            sent += recipient.effective_status == ScorecardAttempt.Status.ACCEPTED
-            attention += recipient.needs_attention
+        total, accepted, issues = row.delivery_counts
+        addresses += total
+        sent += accepted
+        attention += issues
     return {
         "overview": overview,
+        "delivery_rows": overview.all_rows,
         "address_count": addresses,
         "sent_count": sent,
         "attention_count": attention,

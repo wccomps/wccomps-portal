@@ -157,15 +157,24 @@ class DeliveryRow:
     def other_recipients(self) -> list[RecipientRow]:
         return [r for r in self.recipients if not r.enabled and (r.attempts or r.legacy_delivered)]
 
+    @cached_property
+    def delivery_counts(self) -> tuple[int, int, int]:
+        addresses = sent = attention = 0
+        for recipient in self.recipients:
+            if recipient.enabled:
+                addresses += 1
+                sent += recipient.effective_status == Status.ACCEPTED
+                attention += recipient.needs_attention
+        return addresses, sent, attention
+
     @property
     def team_status(self) -> str:
-        active = [r for r in self.recipients if r.enabled]
-        if not active:
+        addresses, sent, attention = self.delivery_counts
+        if not addresses:
             return "No address"
-        if any(r.needs_attention for r in active):
+        if attention:
             return "Needs attention"
-        sent = sum(r.effective_status == Status.ACCEPTED for r in active)
-        if sent == len(active):
+        if sent == addresses:
             return "Sent"
         if sent:
             return "Partially sent"
@@ -195,6 +204,10 @@ class DispatchOverview:
     can_resume: bool = False
     resume_conflict: bool = False
     historical_rows: tuple[DeliveryRow, ...] = ()
+
+    @property
+    def all_rows(self) -> list[DeliveryRow]:
+        return [*self.rows, *self.historical_rows] if self.historical_rows else self.rows
 
 
 @dataclass
@@ -801,7 +814,7 @@ def delivery_action(  # noqa: PLR0913
     scores = _EventScores.read(event) if event.is_active else None
     contacts = _Contacts.read()
     overview = _overview(event, dispatch, _ledger(dispatch), scores, contacts)
-    rows = (*overview.rows, *overview.historical_rows) if settling else overview.rows
+    rows = overview.all_rows if settling else overview.rows
     row = next((row for row in rows if row.team_number == team_number and row.school_id == school_id), None)
     if row is None or not constant_time_compare(token, row.token):
         raise DispatchConflictError(_REFRESH)
