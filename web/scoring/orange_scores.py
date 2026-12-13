@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal, TypedDict, cast
 
-from django.db.models import CharField, DecimalField, F, Model, OuterRef, QuerySet, Subquery, TextField, Value
+from django.db.models import CharField, DecimalField, F, OuterRef, QuerySet, Subquery, TextField, Value
 from django.db.models.functions import Cast, Coalesce, Concat
 from orange_team.models import OrangeAssignment, OrangeCheck
 
@@ -25,27 +25,25 @@ class OrangeScoreRow(TypedDict):
     created_at: datetime
 
 
-def _with_check_details[M: Model](rows: QuerySet[M]) -> QuerySet[M]:
-    return rows.order_by().annotate(
-        check_title=F("orange_check__title"),
-        max_points=Subquery(
-            OrangeCheck.objects.with_max_score().filter(pk=OuterRef("orange_check_id")).values("annotated_max_score")
-        ),
-        team_number=F("team__team_number"),
-        team_name=F("team__team_name"),
-    )
-
-
 def orange_score_rows(
     adjustments: QuerySet[OrangeTeamScore], assignments: QuerySet[OrangeAssignment], *, search: str = ""
 ) -> QuerySet[OrangeTeamScore, OrangeScoreRow]:
     """Project independent score records and published assignments into one read-only list."""
-    entered = _with_check_details(adjustments).annotate(
+    checks = OrangeCheck.objects.with_max_score().filter(pk=OuterRef("orange_check_id"))
+    details = {
+        "check_title": F("orange_check__title"),
+        "max_points": Subquery(checks.values(maximum=F("annotated_max_score"))),
+        "team_number": F("team__team_number"),
+        "team_name": F("team__team_name"),
+    }
+    entered = adjustments.order_by().annotate(
+        **details,
         source=Value("adjustment", output_field=CharField()),
         approved_by_name=F("approved_by__username"),
         submitted_by_name=F("submitted_by__username"),
     )
-    published = _with_check_details(assignments).annotate(
+    published = assignments.order_by().annotate(
+        **details,
         source=Value("assignment", output_field=CharField()),
         description=Concat(Value("Check: "), F("check_title"), output_field=TextField()),
         points_awarded=Cast(Coalesce("score", 0), DecimalField(max_digits=12, decimal_places=2)),

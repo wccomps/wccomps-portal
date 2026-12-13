@@ -87,6 +87,7 @@ def test_admin_rename_updates_live_approval_labels_but_not_authored_or_frozen_la
         {
             "title": "Phone escalation",
             "description": check.description,
+            "created_by": admin_user.pk,
             "criteria-TOTAL_FORMS": "0",
             "criteria-INITIAL_FORMS": "0",
         },

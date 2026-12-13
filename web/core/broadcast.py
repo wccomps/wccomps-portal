@@ -62,8 +62,9 @@ class BroadcastProgress[S: BroadcastState]:
 
     def __init__(self, progress: TaskProgress[S]) -> None:
         self._progress = progress
-        self.reached = progress.state.setdefault("reached", [])
-        self.refused = progress.state.setdefault("refused", {})
+        state: BroadcastState = progress.state
+        self.reached = state.setdefault("reached", [])
+        self.refused = state.setdefault("refused", {})
 
     def settled(self, number: int) -> bool:
         return number in self.reached or str(number) in self.refused
