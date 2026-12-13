@@ -40,9 +40,10 @@ during an event.
    Mail records (`web/scoring/models.py` `ScorecardPayload`, `ScorecardRecipient`, `ScorecardAttempt`) remain in
    PostgreSQL after Close Out; protect database backups as school records. The event delivery page and its status
    fragment require Gold and disable caching. Old team links check the event/team/school before redirecting
-   (`web/scoring/views/export.py`). Both queue actions require Gold and a CSRF-protected POST. Under the roster
-   lock, `queue_unsent` checks the event roster token; `delivery_action` checks the selected event, team, school
-   and row token for address edits and team sends (`web/scoring/dispatch.py`).
+   (`web/scoring/views/export.py`). Changes require Gold and a CSRF-protected POST. Under the roster lock,
+   `queue_unsent` checks the event roster token; `delivery_action` checks the event, team, school and row token
+   (`web/scoring/dispatch.py`). `_settle_attempt` requires confirmation of the recipient's own latest attempt.
+   Gold can cancel a paused attempt while mail is paused or reconcile an unknown outcome once. Neither sends mail.
    Dispatch tokens detect stale state; they do not encrypt stored mail.
 7. **`SECRET_KEY` and sessions**: sign sessions, CSRF tokens and OAuth state.
 8. **Registrant contact details**: school contact names and email addresses.

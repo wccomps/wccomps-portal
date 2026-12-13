@@ -38,6 +38,11 @@ from .snapshot import context_from_snapshot, read_frozen_scorecard, serialize_sc
 
 Status = ScorecardAttempt.Status
 Reconciliation = ScorecardAttempt.Reconciliation
+_SETTLEMENTS = {
+    "cancel_paused": None,
+    "reconcile_accepted": Reconciliation.ACCEPTED,
+    "reconcile_failed": Reconciliation.FAILED,
+}
 _REFRESH = "This event or its deliveries changed. Reload the page and try again."
 
 
@@ -442,12 +447,12 @@ def _recipient_rows(  # noqa: PLR0913
 
 def _delivery_row(  # noqa: PLR0913
     event: Event,
-    dispatch: ScorecardDispatch | None,
     assignment: EventTeamAssignment | None,
     delivery: ScorecardDelivery | None,
     contacts: _Contacts,
     scores: _EventScores | None,
     *,
+    paused: bool,
     busy_teams: set[int],
     processing_deliveries: set[tuple[int, int]],
     legacy: bool,
@@ -480,7 +485,6 @@ def _delivery_row(  # noqa: PLR0913
     elif not ranked:
         new_delivery_blocker = "This team is not ranked."
     working = team_number in busy_teams
-    paused = bool(dispatch and dispatch.paused_at)
     sendable = not new_delivery_blocker and not working and not paused
     recipients, unresolved_addresses = _recipient_rows(
         delivery,
@@ -563,7 +567,7 @@ def _overview(
     build_row = partial(
         _delivery_row,
         event,
-        dispatch,
+        paused=paused,
         contacts=contacts,
         scores=scores,
         busy_teams=busy_teams,
@@ -576,9 +580,10 @@ def _overview(
             key = (assignment.team.team_number, assignment.school_id)
             rows.append(build_row(assignment, deliveries.pop(key, None)))
     # Closed events have only history. For open events keep it out of counts and new sends.
-    history = [build_row(None, card) for card in sorted(deliveries.values(), key=lambda c: (c.team_number, c.pk))]
+    remaining = (build_row(None, card) for card in sorted(deliveries.values(), key=lambda c: (c.team_number, c.pk)))
+    history = tuple(remaining) if scores is not None else ()
     if scores is None:
-        rows, history = history, []
+        rows.extend(remaining)
     resume_conflict = paused and any(r.resume_conflict for row in chain(rows, history) for r in row.recipients)
     roster_token = (
         _token([event.pk, legacy, dispatch.revision if dispatch else 0, [row.token for row in rows]]) if scores else ""
@@ -592,7 +597,7 @@ def _overview(
         processing=bool(processing_deliveries),
         can_resume=paused and not sending and not resume_conflict,
         resume_conflict=resume_conflict,
-        historical_rows=tuple(history),
+        historical_rows=history,
     )
 
 
@@ -769,7 +774,7 @@ def delivery_action(  # noqa: PLR0913
     custom_message: str = "",
 ) -> None:
     sending = action == "send_team"
-    settling = action in {"reconcile_accepted", "reconcile_failed", "cancel_paused"}
+    settling = action in _SETTLEMENTS
     if not (sending or settling or action == "save_team"):
         raise DispatchConflictError("Unknown scorecard delivery action.")
     event, dispatch = _locked_dispatch(event_id, settling=settling)
@@ -781,7 +786,7 @@ def delivery_action(  # noqa: PLR0913
     if row is None or not constant_time_compare(token, row.token):
         raise DispatchConflictError(_REFRESH)
     if settling:
-        _settle_attempt(row, recipient_id, attempt_id, action, actor, confirm)
+        _settle_attempt(row, recipient_id, attempt_id, _SETTLEMENTS[action], actor, confirm)
         return
 
     if not confirm:
@@ -796,37 +801,42 @@ def delivery_action(  # noqa: PLR0913
     submitted = _submitted_addresses(addresses, current, contacts.owners, row, sending=sending)
     if sending:
         validate_jsonb_storable(custom_message)
-    elif submitted == {key: r.address for key, r in current.items()}:
+    elif len(current) == len(submitted) and all(submitted.get(k) == r.address for k, r in current.items()):
         return
     delivery = _current_delivery(dispatch, row)
-    targets = _save_recipients(delivery, current, submitted)
-    if sending:
+    targets: list[tuple[int | None, str]] | None = [] if sending else None
+    _save_recipients(delivery, current, submitted, targets)
+    if targets is not None:
         payload = _capture(event, delivery, cast(_EventScores, scores), row, custom_message)
         _enqueue(delivery, payload, targets, actor)
 
 
 def _settle_attempt(
-    row: DeliveryRow, recipient_id: int | None, attempt_id: int | None, action: str, actor: str, confirm: bool
+    row: DeliveryRow,
+    recipient_id: int | None,
+    attempt_id: int | None,
+    resolution: ScorecardAttempt.Reconciliation | None,
+    actor: str,
+    confirm: bool,
 ) -> None:
     recipient = next((r for r in row.recipients if r.id == recipient_id), None)
     if recipient_id is None or recipient is None:
         raise DispatchConflictError(_REFRESH)
     latest = recipient.latest
-    cancel = action == "cancel_paused"
-    allowed = recipient.can_cancel if cancel else recipient.can_reconcile
+    allowed = recipient.can_cancel if resolution is None else recipient.can_reconcile
     if not (confirm and allowed and latest and latest.pk == attempt_id):
-        if cancel:
+        if resolution is None:
             raise DispatchConflictError("Confirm the current paused attempt before canceling it.")
         raise DispatchConflictError("Confirm the current unknown attempt before reconciling it.")
     latest.reconciled_by = actor
     latest.reconciled_at = timezone.now()
-    if cancel:
+    if resolution is None:
         latest.status = Status.CANCELED
         latest.detail = ""
         latest.finished_at = latest.reconciled_at
         latest.save(update_fields=["status", "detail", "reconciled_by", "reconciled_at", "finished_at"])
         return
-    latest.reconciliation = Reconciliation.ACCEPTED if action == "reconcile_accepted" else Reconciliation.FAILED
+    latest.reconciliation = resolution
     latest.save(update_fields=["reconciliation", "reconciled_by", "reconciled_at"])
 
 
@@ -865,8 +875,11 @@ def _submitted_addresses(
 
 
 def _save_recipients(
-    delivery: ScorecardDelivery, current: dict[str, RecipientRow], submitted: dict[str, str]
-) -> list[tuple[int | None, str]]:
+    delivery: ScorecardDelivery,
+    current: dict[str, RecipientRow],
+    submitted: dict[str, str],
+    targets: list[tuple[int | None, str]] | None,
+) -> None:
     for key, previous in current.items():
         if submitted.get(key) == previous.address:
             continue
@@ -875,7 +888,6 @@ def _save_recipients(
         else:
             delivery.recipients.filter(pk=previous.id).update(enabled=False)
 
-    targets: list[tuple[int | None, str]] = []
     for key, address in submitted.items():
         recipient = current.get(key)
         if recipient is None or recipient.address != address:
@@ -887,8 +899,8 @@ def _save_recipients(
             ).pk
         else:
             recipient_id = recipient.id
-        targets.append((recipient_id, address))
-    return targets
+        if targets is not None:
+            targets.append((recipient_id, address))
 
 
 @transaction.atomic
