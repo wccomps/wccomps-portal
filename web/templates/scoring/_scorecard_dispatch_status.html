@@ -84,7 +84,7 @@
                 Send and Resend use every filled address in the row. Clear a field to remove an address.
             </p>
         {% endif %}
-        {% if overview.rows or overview.historical_rows %}
+        {% if delivery_rows %}
             <c-table id="email_preview" aria_label="Scorecard delivery by team">
                 <c-slot name="headers">
                     <tr>
@@ -95,10 +95,7 @@
                         <c-table_header sortable="false">Action</c-table_header>
                     </tr>
                 </c-slot>
-                {% for row in overview.rows %}
-                    {% include "scoring/_scorecard_dispatch_row.html" %}
-                {% endfor %}
-                {% for row in overview.historical_rows %}
+                {% for row in delivery_rows %}
                     {% include "scoring/_scorecard_dispatch_row.html" %}
                 {% endfor %}
             </c-table>

@@ -157,15 +157,24 @@ class DeliveryRow:
     def other_recipients(self) -> list[RecipientRow]:
         return [r for r in self.recipients if not r.enabled and (r.attempts or r.legacy_delivered)]
 
+    @cached_property
+    def delivery_counts(self) -> tuple[int, int, int]:
+        addresses = sent = attention = 0
+        for recipient in self.recipients:
+            if recipient.enabled:
+                addresses += 1
+                sent += recipient.effective_status == Status.ACCEPTED
+                attention += recipient.needs_attention
+        return addresses, sent, attention
+
     @property
     def team_status(self) -> str:
-        active = [r for r in self.recipients if r.enabled]
-        if not active:
+        addresses, sent, attention = self.delivery_counts
+        if not addresses:
             return "No address"
-        if any(r.needs_attention for r in active):
+        if attention:
             return "Needs attention"
-        sent = sum(r.effective_status == Status.ACCEPTED for r in active)
-        if sent == len(active):
+        if sent == addresses:
             return "Sent"
         if sent:
             return "Partially sent"

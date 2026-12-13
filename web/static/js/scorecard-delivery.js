@@ -14,10 +14,7 @@ function addressEdited(input) {
 }
 
 function hasAddressEdits(overview) {
-    for (const input of overview.querySelectorAll(scorecardAddress)) {
-        if (addressEdited(input)) return true;
-    }
-    return false;
+    return Array.prototype.some.call(overview.querySelectorAll(scorecardAddress), addressEdited);
 }
 
 function updateBulkQueue(overview) {
@@ -56,11 +53,8 @@ document.addEventListener('keydown', (event) => {
     }
 });
 
-document.addEventListener('click', (event) => {
-    const add = event.target.closest('[data-scorecard-add]');
-    if (!add) return;
+function addScorecardEmail(add) {
     const form = add.form;
-    if (form.dataset.posting) return;
     const count = form.elements.namedItem('address_count');
     count.value = String(Number(count.value) + 1);
     const wrapper = document.createElement('div');
@@ -73,18 +67,24 @@ document.addEventListener('click', (event) => {
     input.dataset.scorecardExtra = '';
     wrapper.append(input);
     form.closest('tr').querySelector('[data-scorecard-email-slots]').append(wrapper);
-    input.focus();
+    return input;
+}
+
+document.addEventListener('click', (event) => {
+    const add = event.target.closest('[data-scorecard-add]');
+    if (add && !add.form.dataset.posting) addScorecardEmail(add).focus();
 });
+
+function filledAddresses(form) {
+    return new FormData(form).getAll('addresses').map(value => value.trim()).filter(Boolean);
+}
 
 // Supply the actual destinations before utils.js reads the button's confirmation question.
 window.addEventListener('click', (event) => {
     const button = event.target.closest('[data-scorecard-send]');
     if (button) {
         const form = button.form;
-        const addresses = [];
-        for (const control of form.elements) {
-            if (control.name === 'addresses' && control.value.trim()) addresses.push(control.value.trim());
-        }
+        const addresses = filledAddresses(form);
         const {teamLabel, schoolName} = form.dataset;
         const resend = button.dataset.scorecardSend === 'resend';
         button.dataset.confirm = addresses.length ?
@@ -120,8 +120,7 @@ document.addEventListener('submit', (event) => {
     const form = event.target;
     if (form.matches(scorecardBulk) && hasAddressEdits(form.closest(scorecardOverview))) {
         event.preventDefault();
-    } else if (form.matches('[data-scorecard-team]') && event.submitter?.value === 'send_team' &&
-        !Array.prototype.some.call(form.elements, control => control.name === 'addresses' && control.value.trim())) {
+    } else if (event.submitter?.value === 'send_team' && form.matches('[data-scorecard-team]') && !filledAddresses(form).length) {
         event.preventDefault();
         const input = document.getElementById(form.id + '-email-1');
         input.setCustomValidity('Enter at least one email address before sending.');
@@ -137,62 +136,46 @@ document.addEventListener('formdata', (event) => {
     }
 }, true);
 
-const scorecardSwapState = new WeakMap();
 function keepScorecardControls(event) {
-    const {target, xhr} = event.detail;
+    const {target} = event.detail;
     if (!target.matches(scorecardOverview)) return;
     if (target.querySelector('#scorecard-advisory:focus-within, form[data-posting], #email_preview :focus-visible:not(summary, tr, input[name="addresses"])')) {
         event.preventDefault();
-        return;
+    } else if (event.type === 'htmx:beforeSwap') {
+        target.dataset.focusedEmail = target.querySelector(`${scorecardAddress}:focus`)?.id || '';
     }
-    if (event.type !== 'htmx:beforeSwap' || !event.detail.shouldSwap) return;
-
-    const focused = document.activeElement.matches(scorecardAddress) && target.contains(document.activeElement) ?
-        document.activeElement : null;
-    const open = Array.from(target.querySelectorAll('details[data-scorecard-passive][open]'), detail => detail.id);
-    let fragment;
-    for (const input of target.querySelectorAll(scorecardAddress)) {
-        if (!addressEdited(input) && !('scorecardExtra' in input.dataset)) continue;
-        if (!fragment) {
-            fragment = document.createElement('template');
-            fragment.innerHTML = event.detail.serverResponse;
-        }
-        const row = input.closest('tr');
-        const replacement = fragment.content.getElementById(row.id);
-        if (!replacement) continue;
-        const token = replacement.querySelector('[data-scorecard-team] [name="token"]');
-        if (token?.value !== input.form.elements.namedItem('token').value) {
-            if (addressEdited(input)) {
-                const note = document.createElement('div');
-                note.dataset.staleDraft = input.form.dataset.teamLabel;
-                note.setAttribute('role', 'status');
-                note.textContent = `Row changed. Unsaved ${input.getAttribute('aria-label')}: ${input.value || '(cleared)'}`;
-                document.getElementById(row.id + '-feedback').append(note);
-            }
-            continue;
-        }
-        // The preserved row already contains its feedback node; don't move it separately.
-        replacement.querySelectorAll('[hx-preserve]').forEach(child => child.removeAttribute('hx-preserve'));
-        replacement.setAttribute('hx-preserve', '');
-    }
-    if (fragment) event.detail.serverResponse = fragment.innerHTML;
-    if (focused || open.length) scorecardSwapState.set(xhr, {focused, open});
 }
 
 document.addEventListener('htmx:beforeRequest', keepScorecardControls);
 document.addEventListener('htmx:beforeSwap', keepScorecardControls);
 document.addEventListener('htmx:afterSwap', (event) => {
-    if (!event.detail.target.matches(scorecardOverview)) return;
+    // After an outerHTML swap the request target still holds the old controls.
+    const previous = event.detail.target;
+    if (!previous.matches(scorecardOverview) || !event.target.matches(scorecardOverview)) return;
+    for (const input of previous.querySelectorAll(scorecardAddress)) {
+        if (!addressEdited(input) && !('scorecardExtra' in input.dataset)) continue;
+        const oldRow = input.closest('tr');
+        const row = document.getElementById(oldRow.id);
+        if (!row) continue;
+        const form = oldRow.querySelector('[data-scorecard-team]');
+        if (row.querySelector('[data-scorecard-team] [name="token"]')?.value === form.elements.namedItem('token').value) {
+            const field = document.getElementById(input.id) ?? addScorecardEmail(row.querySelector('[data-scorecard-add]'));
+            field.value = input.value;
+        } else if (addressEdited(input)) {
+            const note = document.createElement('div');
+            note.dataset.staleDraft = form.dataset.teamLabel;
+            note.setAttribute('role', 'status');
+            note.textContent = `Row changed. Unsaved ${input.getAttribute('aria-label')}: ${input.value || '(cleared)'}`;
+            document.getElementById(row.id + '-feedback').append(note);
+        }
+    }
     refreshAddressControls();
-    const state = scorecardSwapState.get(event.detail.xhr);
-    if (!state) return;
-    scorecardSwapState.delete(event.detail.xhr);
-    for (const id of state.open) {
-        const detail = document.getElementById(id);
+    for (const open of previous.querySelectorAll('details[data-scorecard-passive][open]')) {
+        const detail = document.getElementById(open.id);
         if (detail) detail.open = true;
     }
-    if (state.focused && document.activeElement === document.body) {
-        document.getElementById(state.focused.id)?.focus({preventScroll: true});
+    if (previous.dataset.focusedEmail && document.activeElement === document.body) {
+        document.getElementById(previous.dataset.focusedEmail)?.focus({preventScroll: true});
     }
 });
 
