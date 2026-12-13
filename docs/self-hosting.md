@@ -503,9 +503,12 @@ After a school change, reload the grading page or repeat an interrupted sync aft
 
 Before upgrading an open event, stop roster and score changes, Close Out and mail while replacing processes.
 Drain the old web, worker and chat processes. If upgrading from before registration migration 0020, stop at
-`python web/manage.py migrate registration 0020`. Before continuing to 0021, compare flagged slots
-(`needs_score_review`) against the original roster and grading records. A roster locked at upgrade records
-the assignment then, not who earned earlier scores. Resolve differences before proceeding. Migration 0021
+0020 before starting the new web process, whose entrypoint applies all pending migrations. With the new
+image in Compose, run `docker compose run --rm --entrypoint python web manage.py migrate registration 0020`;
+from a configured checkout, run `python web/manage.py migrate registration 0020`. Before continuing to 0021,
+compare flagged slots (`needs_score_review`) against the original roster and grading records. A roster
+locked at upgrade records the assignment then, not who earned earlier scores. Resolve differences before
+proceeding. Migration 0021
 removes the flag and clears reusable bulk copies for flagged assignments on the open event. Queued and previous
 attempts keep their original copies. Live cards use the locked school assignments.
 

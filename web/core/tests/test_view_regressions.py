@@ -456,7 +456,12 @@ def test_stale_admin_grade_cannot_follow_a_reassigned_slot(admin_site_client, or
 
     assignment.status = "approved"
     assignment.score = 5
+    assignment.evaluator_notes = "Submitted notes"
     assignment.save()
+    assert b"Reload before grading" in admin_site_client.post(page, data).content
+    assignment.refresh_from_db()
+    assert assignment.evaluator_notes == "Submitted notes"
+    data["roster"] = admin_site_client.get(page).context["adminform"].form["roster"].value()
     correction = {**data, "status": "pending", "score": "0", "evaluator_notes": "Clarified"}
     correction.pop("results-0-met")
     assert admin_site_client.post(page, correction).status_code == 302

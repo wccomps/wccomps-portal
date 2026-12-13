@@ -1,8 +1,9 @@
 from django import forms
 from django.contrib import admin
+from django.forms.models import model_to_dict
 from django.http import HttpRequest
 from django.urls import reverse
-from django.utils.crypto import constant_time_compare
+from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils.html import format_html
 from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 from registration.models import Event
@@ -76,33 +77,38 @@ class OrangeCheckAdmin(PortalModelAdmin[OrangeCheck]):
         )
 
 
-def _grading_roster() -> str:
+def _grading_version(assignment: OrangeAssignment) -> str:
     event_id = Event.objects.filter(is_active=True).values_list("pk", flat=True).first()
-    return school_binding(event_id, Team.objects.all())
+    roster = school_binding(event_id, Team.objects.all())
+    state = (roster, assignment.pk, model_to_dict(assignment))
+    return salted_hmac("orange-admin-edit", repr(state), algorithm="sha256").hexdigest()
 
 
 class _AssignmentAdminForm(forms.ModelForm[OrangeAssignment]):
-    roster = forms.CharField(widget=forms.HiddenInput, initial=_grading_roster)
+    roster = forms.CharField(widget=forms.HiddenInput)
+
+    def get_initial_for_field(self, field: forms.Field, field_name: str) -> object:
+        if field_name == "roster":
+            return _grading_version(self.instance)
+        return super().get_initial_for_field(field, field_name)
 
     def clean(self) -> dict[str, object]:
         cleaned = super().clean() or {}
         if not try_school_list_read_lock():
             raise forms.ValidationError(SCHOOL_LIST_BUSY)
-        team = self.instance.team if self.instance.status_info.scored else cleaned.get("team")
-        if not constant_time_compare(cleaned.get("roster", ""), _grading_roster()) or (
-            self.instance.pk and team != self.instance.team
-        ):
-            raise forms.ValidationError("The team or school changed. Reload before grading.")
+        current = (
+            OrangeAssignment.objects.select_for_update().filter(pk=self.instance.pk).first()
+            if self.instance.pk
+            else self.instance
+        )
+        if current is None or not constant_time_compare(cleaned.get("roster", ""), _grading_version(current)):
+            raise forms.ValidationError("The assignment or school changed. Reload before grading.")
+        team = current.team if current.status_info.scored else cleaned.get("team")
+        if current.pk and team != current.team:
+            raise forms.ValidationError("The team changed. Reload before grading.")
         if team and Event.objects.omitted_slots().filter(pk=team.pk).exists():
             field = "team" if "team" in self.fields else None
             self.add_error(field, "This team has no school in the locked event roster.")
-        if (
-            self.instance.pk
-            and not OrangeAssignment.objects.select_for_update()
-            .filter(pk=self.instance.pk, status=self.instance.status)
-            .exists()
-        ):
-            raise forms.ValidationError("The assignment changed. Reload before grading.")
         return cleaned
 
 

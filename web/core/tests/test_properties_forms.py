@@ -29,7 +29,7 @@ from django.urls import reverse
 from django.utils import timezone
 from hypothesis import given
 from hypothesis import strategies as st
-from orange_team.admin import _AssignmentAdminForm, _grading_roster
+from orange_team.admin import _AssignmentAdminForm, _grading_version
 from orange_team.forms import (
     AssignmentRejectForm,
     CriterionForm,
@@ -795,7 +795,7 @@ CASES = [
                 "user": str(w.pending.user_id),
                 "orange_check": str(w.pending.orange_check_id),
                 "score": "0",
-                "roster": _grading_roster(),
+                "roster": _grading_version(w.pending),
             },
         ),
     ),
