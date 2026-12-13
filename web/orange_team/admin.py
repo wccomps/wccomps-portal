@@ -102,7 +102,7 @@ class _AssignmentAdminForm(forms.ModelForm[OrangeAssignment]):
             else self.instance
         )
         if current is None or not constant_time_compare(cleaned.get("roster", ""), _grading_version(current)):
-            raise forms.ValidationError("The assignment or school changed. Reload before grading.")
+            raise forms.ValidationError("The assignment or team roster changed. Reload before saving.")
         team = current.team if current.status_info.scored else cleaned.get("team")
         if current.pk and team != current.team:
             raise forms.ValidationError("The team changed. Reload before grading.")

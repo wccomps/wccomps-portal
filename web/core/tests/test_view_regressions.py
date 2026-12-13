@@ -444,7 +444,7 @@ def test_stale_admin_grade_cannot_follow_a_reassigned_slot(admin_site_client, or
     blue_team.school_revision += 1
     blue_team.save(update_fields=["school_revision"])
     response = admin_site_client.post(page, data)
-    assert b"Reload before grading" in response.content
+    assert b"Reload before saving" in response.content
     result.refresh_from_db()
     assert not result.met
     data["roster"] = admin_site_client.get(page).context["adminform"].form["roster"].value()
@@ -458,7 +458,7 @@ def test_stale_admin_grade_cannot_follow_a_reassigned_slot(admin_site_client, or
     assignment.score = 5
     assignment.evaluator_notes = "Submitted notes"
     assignment.save()
-    assert b"Reload before grading" in admin_site_client.post(page, data).content
+    assert b"Reload before saving" in admin_site_client.post(page, data).content
     assignment.refresh_from_db()
     assert assignment.evaluator_notes == "Submitted notes"
     data["roster"] = admin_site_client.get(page).context["adminform"].form["roster"].value()
