@@ -205,6 +205,10 @@ class DispatchOverview:
     resume_conflict: bool = False
     historical_rows: tuple[DeliveryRow, ...] = ()
 
+    @property
+    def all_rows(self) -> list[DeliveryRow]:
+        return [*self.rows, *self.historical_rows] if self.historical_rows else self.rows
+
 
 @dataclass
 class _EventScores:
@@ -810,7 +814,7 @@ def delivery_action(  # noqa: PLR0913
     scores = _EventScores.read(event) if event.is_active else None
     contacts = _Contacts.read()
     overview = _overview(event, dispatch, _ledger(dispatch), scores, contacts)
-    rows = (*overview.rows, *overview.historical_rows) if settling else overview.rows
+    rows = overview.all_rows if settling else overview.rows
     row = next((row for row in rows if row.team_number == team_number and row.school_id == school_id), None)
     if row is None or not constant_time_compare(token, row.token):
         raise DispatchConflictError(_REFRESH)

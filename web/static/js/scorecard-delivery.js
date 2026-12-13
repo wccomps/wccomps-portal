@@ -151,31 +151,34 @@ document.addEventListener('htmx:beforeSwap', keepScorecardControls);
 document.addEventListener('htmx:afterSwap', (event) => {
     // After an outerHTML swap the request target still holds the old controls.
     const previous = event.detail.target;
-    if (!previous.matches(scorecardOverview) || !event.target.matches(scorecardOverview)) return;
-    for (const input of previous.querySelectorAll(scorecardAddress)) {
-        if (!addressEdited(input) && !('scorecardExtra' in input.dataset)) continue;
-        const oldRow = input.closest('tr');
+    if (!previous.matches(scorecardOverview)) return;
+    for (const form of previous.querySelectorAll('[data-scorecard-team]')) {
+        const oldRow = form.closest('tr');
         const row = document.getElementById(oldRow.id);
         if (!row) continue;
-        const form = oldRow.querySelector('[data-scorecard-team]');
-        if (row.querySelector('[data-scorecard-team] [name="token"]')?.value === form.elements.namedItem('token').value) {
-            const field = document.getElementById(input.id) ?? addScorecardEmail(row.querySelector('[data-scorecard-add]'));
-            field.value = input.value;
-        } else if (addressEdited(input)) {
-            const note = document.createElement('div');
-            note.dataset.staleDraft = form.dataset.teamLabel;
-            note.setAttribute('role', 'status');
-            note.textContent = `Row changed. Unsaved ${input.getAttribute('aria-label')}: ${input.value || '(cleared)'}`;
-            document.getElementById(row.id + '-feedback').append(note);
+        const current = document.getElementById(form.id);
+        const unchanged = current?.elements.namedItem('token').value === form.elements.namedItem('token').value;
+        for (const input of oldRow.querySelectorAll(scorecardAddress)) {
+            if (unchanged && (addressEdited(input) || 'scorecardExtra' in input.dataset)) {
+                const field = document.getElementById(input.id) ?? addScorecardEmail(row.querySelector('[data-scorecard-add]'));
+                field.value = input.value;
+                if (input.id === previous.dataset.focusedEmail) {
+                    field.focus({preventScroll: true});
+                    field.setSelectionRange(input.selectionStart, input.selectionEnd, input.selectionDirection);
+                }
+            } else if (!unchanged && addressEdited(input)) {
+                const note = document.createElement('div');
+                note.dataset.staleDraft = form.dataset.teamLabel;
+                note.setAttribute('role', 'status');
+                note.textContent = `Row changed. Unsaved ${input.getAttribute('aria-label')}: ${input.value || '(cleared)'}`;
+                document.getElementById(row.id + '-feedback').append(note);
+            }
         }
     }
     refreshAddressControls();
     for (const open of previous.querySelectorAll('details[data-scorecard-passive][open]')) {
         const detail = document.getElementById(open.id);
         if (detail) detail.open = true;
-    }
-    if (previous.dataset.focusedEmail && document.activeElement === document.body) {
-        document.getElementById(previous.dataset.focusedEmail)?.focus({preventScroll: true});
     }
 });
 

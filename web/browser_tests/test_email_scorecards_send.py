@@ -542,7 +542,8 @@ def test_conflicting_inline_address_can_be_repaired_without_sending(delivery_pag
     assert info.contact_email == registered_address
 
 
-def test_poll_preserves_inline_draft_and_another_teams_progress_does_not_stale_its_send(delivery_page):
+@pytest.mark.parametrize("editing_extra", [False, True])
+def test_poll_preserves_inline_draft_and_another_teams_progress_does_not_stale_its_send(delivery_page, editing_extra):
     page, origin, event, info = delivery_page
     team = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
     school = School.for_name("Other Example School")
@@ -566,7 +567,10 @@ def test_poll_preserves_inline_draft_and_another_teams_progress_does_not_stale_i
     other_row.get_by_role("button", name="Add Email", exact=True).click()
     extra = _email_field(other_row, 3, team_number=2)
     extra.fill("extra@example.edu")
-    page.get_by_role("heading", name="Distribution Status").click()
+    edited = extra if editing_extra else draft
+    edited.focus()
+    edited.press("Home")
+    edited.press("Shift+ArrowRight")
 
     attempt = ScorecardAttempt.objects.get(address=info.contact_email)
     with transaction.atomic():
@@ -583,10 +587,14 @@ def test_poll_preserves_inline_draft_and_another_teams_progress_does_not_stale_i
     assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
     expect(draft).to_have_value("draft@example.edu")
     expect(extra).to_have_value("extra@example.edu")
+    expect(edited).to_be_focused()
+    edited.press("m")
+    changed = "mxtra@example.edu" if editing_extra else "mraft@example.edu"
+    expect(edited).to_have_value(changed)
     expect(contact).to_contain_text("SMTP started")
     expect(contact).to_contain_text("Relay acknowledgement unavailable")
     _decline_discard(page, contact.get_by_role("button", name="Record Accepted", exact=True))
-    expect(draft).to_have_value("draft@example.edu")
+    expect(edited).to_have_value(changed)
     draft.fill(other_address)
     extra.fill("")
     contact.get_by_role("button", name="Record Accepted", exact=True).click()

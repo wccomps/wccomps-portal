@@ -82,7 +82,7 @@ def _dispatch_context(overview: DispatchOverview) -> dict[str, object]:
         attention += issues
     return {
         "overview": overview,
-        "delivery_rows": [*overview.rows, *overview.historical_rows] if overview.historical_rows else overview.rows,
+        "delivery_rows": overview.all_rows,
         "address_count": addresses,
         "sent_count": sent,
         "attention_count": attention,
