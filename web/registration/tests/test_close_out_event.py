@@ -81,7 +81,8 @@ def test_locked_roster_is_enough_for_live_scorecards_and_close_out(event):
     event.save(update_fields=["roster_state"])
     assignments = set(event.team_assignments.values_list("school_id", "team__team_number"))
     assert dispatch_overview().rows[0].can_send_team
-    assert close_reviewed_event(event, "gold").results == 2
+    preview = close_out_capture(event).preview(event)
+    assert close_out_event(event, "gold", preview=preview, roster_reviewed=False).results == 2
     assert set(event.results.values_list("school_id", "team_number")) == assignments
 
 

@@ -9,6 +9,7 @@ from html import unescape
 import pytest
 from django.core.exceptions import ValidationError
 from django.db import OperationalError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
 from django.template.loader import render_to_string
 from django.utils import timezone
 from django.utils.html import strip_tags
@@ -136,6 +137,31 @@ def _settle(status: ScorecardAttempt.Status, address: str | None = None) -> Scor
     attempt.started_at = attempt.finished_at = timezone.now()
     attempt.save(update_fields=["status", "started_at", "finished_at"])
     return attempt
+
+
+@pytest.mark.parametrize("flagged", [True, False])
+def test_upgrade_keeps_prior_attempts_and_recaptures_only_flagged_bulk_copies(event, flagged):
+    assert _bulk(event, dispatch_overview().roster_token) == 1
+    first = _settle(ScorecardAttempt.Status.ACCEPTED)
+    ServiceScore.objects.update(service_points=250)
+    SchoolInfo.objects.update(secondary_email=SECONDARY)
+
+    latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
+    try:
+        apps = MigrationExecutor(connection).migrate([("registration", "0020_review_score_owners")]).apps
+        assignments = apps.get_model("registration", "EventTeamAssignment").objects
+        assignments.filter(event_id=event.pk).update(needs_score_review=flagged)
+    finally:
+        MigrationExecutor(connection).migrate(latest)
+
+    assert _bulk(event, dispatch_overview().roster_token) == 1
+    second = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
+    assert second.address == SECONDARY
+    assert f"Total Score: {250 if flagged else 400}.00" in second.payload.text_body
+    original = ScorecardAttempt.objects.get(pk=first.pk)
+    assert original.status == ScorecardAttempt.Status.ACCEPTED
+    assert original.payload_id == first.payload_id
+    assert "Total Score: 400.00" in original.payload.text_body
 
 
 @pytest.mark.parametrize("roster_state", LOCKED_ROSTER_STATES)

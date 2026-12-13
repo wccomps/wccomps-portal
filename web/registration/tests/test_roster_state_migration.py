@@ -100,26 +100,10 @@ def test_roster_lock_rolls_back_until_scored_slots_have_event_assignments():
             prestart_score_evidence=False
         )
         events.filter(pk=event.pk).update(roster_state="frozen")
-        targets = [("registration", "0020_review_score_owners"), ("scoring", "0055_scorecard_attempt_message_id")]
-        apps = MigrationExecutor(connection).migrate(targets).apps
+        MigrationExecutor(connection).migrate([("registration", "0020_review_score_owners")])
         assert set(assignments.filter(needs_score_review=True).values_list("pk", flat=True)) == {
             pending[n].pk for n in (26, 27, 28)
         }
-
-        dispatch = apps.get_model("scoring", "ScorecardDispatch").objects.get(event_id=event.pk)
-        deliveries = apps.get_model("scoring", "ScorecardDelivery").objects
-        payloads = apps.get_model("scoring", "ScorecardPayload").objects
-        for n in (26, 29):
-            delivery = deliveries.create(
-                dispatch_id=dispatch.pk, school_id=pending[n].school_id, team_id=pending[n].team_id, team_number=n
-            )
-            delivery.payload_id = payloads.create(delivery_id=delivery.pk, text_body=f"Card {n}").pk
-            delivery.save(update_fields=["payload"])
-        current = MigrationExecutor(connection).migrate([("registration", "0021_remove_school_verification")]).apps
-        assert deliveries.get(team_number=26).payload_id is None
-        assert deliveries.get(team_number=29).payload.text_body == "Card 29"
-        assert payloads.get(delivery__team_number=26).text_body == "Card 26"
-        assert current.get_model("registration", "EventTeamAssignment").objects.filter(event_id=event.pk).count() == 9
     finally:
         if event is not None:
             Event.objects.filter(pk=event.pk).update(is_active=False)

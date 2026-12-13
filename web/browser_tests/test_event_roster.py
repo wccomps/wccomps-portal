@@ -17,7 +17,7 @@ from .conftest import create_session_context
 pytestmark = [pytest.mark.browser, pytest.mark.django_db(transaction=True)]
 
 
-def test_gold_can_correct_a_contact_but_not_replace_the_started_events_school(live_server, pw_browser):
+def test_gold_can_correct_a_contact_but_not_replace_the_school_on_a_legacy_roster(live_server, pw_browser):
     operator = role_user("gold_team")
     season = Season.objects.create(name="Example season", year=2026, is_active=True)
     event = Event.objects.create(

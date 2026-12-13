@@ -1,14 +1,19 @@
-from django.db import migrations
+from django.db import migrations, models
 
 
 def retire_flagged_copies(apps, schema_editor):
-    # As with the former confirmation, refresh only the copy reused by bulk mail, never an attempt.
+    # Clear the bulk-mail pointer without changing payloads referenced by existing attempts.
     db = schema_editor.connection.alias
     assignments = apps.get_model("registration", "EventTeamAssignment").objects.using(db)
     deliveries = apps.get_model("scoring", "ScorecardDelivery").objects.using(db)
-    flagged = assignments.filter(event__is_active=True, needs_score_review=True)
-    for event, school, slot in flagged.values_list("event_id", "school_id", "team__team_number"):
-        deliveries.filter(dispatch__event_id=event, school_id=school, team_number=slot).update(payload=None)
+    flagged = assignments.filter(
+        event__is_active=True,
+        needs_score_review=True,
+        event__scorecard_dispatch=models.OuterRef("dispatch_id"),
+        school_id=models.OuterRef("school_id"),
+        team__team_number=models.OuterRef("team_number"),
+    )
+    deliveries.filter(models.Exists(flagged)).update(payload=None)
 
 
 class Migration(migrations.Migration):
