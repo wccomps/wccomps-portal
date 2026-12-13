@@ -23,7 +23,7 @@ from team.models import Team
 
 def _lock_check(check: OrangeCheck) -> None:
     """Hold the check row for the transaction: the one point auto-assign and a rubric edit order on."""
-    list(OrangeCheck.objects.select_for_update().filter(pk=check.pk).values_list("pk", flat=True))
+    check.refresh_from_db(from_queryset=OrangeCheck.objects.select_for_update(), fields=["max_points"])
 
 
 def auto_assign_check(
@@ -105,6 +105,10 @@ class _ScoringRoster:
             return problem
         if not (approved := assignment.status_info.moves.get("approve")):
             return "Only submitted assignments can be approved."
+        if OrangeTeamScore.objects.filter(
+            orange_check_id=assignment.orange_check_id, team_id=assignment.team_id, independent_adjustment=False
+        ).exists():
+            return "An earlier score exists for this team and check. Reconcile it in admin before approving."
         assignment.status = approved
         assignment.reviewed_by = approver
         assignment.reviewed_at = timezone.now()

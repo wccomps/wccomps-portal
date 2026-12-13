@@ -148,12 +148,10 @@ class PacketAdmin(PortalModelAdmin[Packet]):
         count = 0
         for packet in queryset.filter(status="draft"):
             try:
-                lines = service.distribute_packet(packet)
+                service.distribute_packet(packet)
             except ValueError as e:
                 self.message_user(request, f"{packet.title}: {e}", level=messages.ERROR)
                 continue
-            for _line in lines:
-                pass
             count += 1
 
         self.message_user(

@@ -238,7 +238,12 @@ class OrangeTeamScoreAdmin(PortalModelAdmin[OrangeTeamScore]):
     ]
     list_filter = ["created_at"]
     search_fields = ["team__team_name", "description"]
-    readonly_fields = ["created_at", "updated_at"]
+
+    def get_readonly_fields(self, request: HttpRequest, obj: OrangeTeamScore | None = None) -> tuple[str, ...]:
+        fields = ("created_at", "updated_at")
+        if obj and not obj.independent_adjustment:
+            return fields
+        return (*fields, "independent_adjustment")
 
     def save_model(
         self, request: HttpRequest, obj: OrangeTeamScore, form: ModelForm[OrangeTeamScore], change: bool

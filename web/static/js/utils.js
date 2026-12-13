@@ -80,7 +80,10 @@ async function wcStream(url, data, onProgress) {
         }
     };
     if (response.body) {
-        for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        while (true) {
+            const {value: chunk, done} = await reader.read();
+            if (done) break;
             const lines = (buffer + chunk).split('\n');
             buffer = lines.pop();
             for (const line of lines) handleLine(line);
@@ -176,7 +179,6 @@ function actionMixin(url) {
                 const message = result.success ? result.message : (result.error || result.message || 'Action failed');
                 this.message = message;
                 this.messageType = result.success ? 'success' : 'error';
-                // A failure stays until the next action: it says what didn't happen.
                 if (result.success) {
                     if (reloadDelay) setTimeout(() => location.reload(), reloadDelay);
                     toastTimeout = setTimeout(() => {

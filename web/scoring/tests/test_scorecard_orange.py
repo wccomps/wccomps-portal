@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -72,10 +73,18 @@ def test_admin_rename_updates_live_approval_labels_but_not_authored_or_frozen_la
     check = OrangeCheck.objects.create(title="Phone support", description="Test", max_points=12)
     volunteer = User.objects.create_user(username="volunteer")
     when = timezone.now()
-    check.assignments.create(
-        team=team, user=volunteer, status="approved", score=8, reviewed_by=admin_user, reviewed_at=when
+    award = check.assignments.create(
+        team=team,
+        user=volunteer,
+        status="approved",
+        score=8,
+        submitted_at=when,
+        reviewed_by=admin_user,
+        reviewed_at=when,
     )
     custom = _orange(team, "Check: Phone support", 1)
+    OrangeAssignment.objects.filter(pk=award.pk).update(created_at=when - timedelta(days=7))
+    OrangeTeamScore.objects.filter(pk=custom.pk).update(created_at=when - timedelta(days=2))
     custom.orange_check = check
     custom.save(update_fields=["orange_check"])
     frozen = serialize_scorecard(_scorecard_context(7))
@@ -116,6 +125,9 @@ def test_admin_rename_updates_live_approval_labels_but_not_authored_or_frozen_la
 
     volunteer.delete()
     assert _scorecard_context(7)["orange_total"] == 9
+    review = client.get(reverse("scoring:review_orange"), {"status": "approved", "sort": "-submitted_at"})
+    assert [row["source"] for row in review.context["page_obj"]] == ["assignment", "adjustment"]
+    assert b"by None" not in review.content
 
 
 def test_historical_approval_without_a_counting_record_stays_unscored(gold_team_user):

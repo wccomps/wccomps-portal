@@ -86,6 +86,13 @@ class _AssignmentAdminForm(forms.ModelForm[OrangeAssignment]):
             raise forms.ValidationError("The team or school changed. Reload before grading.")
         if team and Event.objects.omitted_slots().filter(pk=team.pk).exists():
             self.add_error("team", "This team has no school in the locked event roster.")
+        if (
+            self.instance.pk
+            and not OrangeAssignment.objects.select_for_update()
+            .filter(pk=self.instance.pk, status=self.instance.status)
+            .exists()
+        ):
+            raise forms.ValidationError("The assignment changed. Reload before grading.")
         return cleaned
 
 
@@ -98,9 +105,13 @@ class OrangeAssignmentAdmin(PortalModelAdmin[OrangeAssignment]):
     inlines = [OrangeAssignmentResultInline]
 
     def get_readonly_fields(self, request: HttpRequest, obj: OrangeAssignment | None = None) -> tuple[str, ...]:
-        if obj and obj.uses_historical_score:
-            return ("orange_check", "status", "score")
-        return ("orange_check",) if obj else ()
+        fields = ("status", "submitted_at", "reviewed_at", "reviewed_by")
+        return (*fields, "orange_check") if obj else fields
+
+    def has_change_permission(self, request: HttpRequest, obj: OrangeAssignment | None = None) -> bool:
+        if obj and obj.status_info.scored:
+            return False
+        return super().has_change_permission(request, obj)
 
 
 @admin.register(OrangeFollowUp)

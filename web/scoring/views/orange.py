@@ -57,10 +57,10 @@ def review_orange(request: HttpRequest) -> HttpResponse:
             adjustments = adjustments.filter(orange_check_id=check_id)
             published = published.filter(orange_check_id=check_id)
 
-    sort_by = requested_sort(request, ("created_at", "team__team_number", "points_awarded"), "-created_at")
-    order = sort_by.replace("team__team_number", "team_number") or "-created_at"
+    sort_by = requested_sort(request, ("submitted_at", "team__team_number", "points_awarded"), "-submitted_at")
+    order = sort_by.replace("team__team_number", "team_number") or "-submitted_at"
     rows = orange_score_rows(adjustments, published, search=filters["search"]).order_by(
-        order, "-created_at", "source", "id"
+        order, "-submitted_at", "source", "id"
     )
     page_obj = Paginator(rows, 50).get_page(request.GET.get("page"))
 

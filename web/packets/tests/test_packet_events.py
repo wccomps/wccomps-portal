@@ -98,10 +98,11 @@ def test_distribute_packet_stamps_the_open_event(current_event):
     packet.send_via_email = False
     packet.save()
 
-    list(PacketDistributionService().distribute_packet(packet))
+    PacketDistributionService().distribute_packet(packet)
 
     packet.refresh_from_db()
     assert packet.event == current_event
+    assert packet.status == "completed"
 
 
 def test_distribute_packet_with_no_open_event_is_refused():

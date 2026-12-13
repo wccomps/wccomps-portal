@@ -232,7 +232,6 @@ class QueueProcessor[P: TaskPayload](ABC):
     async def _process_batch(self, tasks: list[QueuedTask]) -> None:
         for task in tasks:
             await self._process_task(task)
-            beat()
 
     def _payload(self, task: QueuedTask) -> P:
         payload = task.typed_payload()
@@ -252,6 +251,7 @@ class QueueProcessor[P: TaskPayload](ABC):
             if task.task_type in self.RECOVERABLE_CLAIMS:
                 self._interrupted_claims.add(task.pk)
             raise
+        beat()
 
     async def _run_claimed_task(self, task: QueuedTask) -> None:
         try:

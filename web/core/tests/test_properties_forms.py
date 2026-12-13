@@ -794,7 +794,6 @@ CASES = [
                 "team": str(w.pending.team_id),
                 "user": str(w.pending.user_id),
                 "orange_check": str(w.pending.orange_check_id),
-                "status": "pending",
                 "score": "0",
                 "roster": _grading_roster(),
             },

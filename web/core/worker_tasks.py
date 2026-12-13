@@ -71,7 +71,6 @@ class WorkerQueueProcessor(QueueProcessor[WorkerTask]):
         async def send(task: QueuedTask) -> None:
             async with slots:
                 await self._process_task(task)
-                beat()
 
         for scorecards, group in groupby(tasks, key=lambda task: task.task_type == SendScorecardTeam.task_type):
             if scorecards:
@@ -83,7 +82,6 @@ class WorkerQueueProcessor(QueueProcessor[WorkerTask]):
             else:
                 for task in group:
                     await self._process_task(task)
-                    beat()
 
     async def dispatch(self, payload: WorkerTask, task: QueuedTask) -> Mapping[str, object] | None:
         match payload:

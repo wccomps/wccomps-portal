@@ -107,7 +107,7 @@ def _fetch_incidents() -> list[IncidentReport]:
     )
 
 
-def _fetch_orange_adjustments() -> list[OrangeScoreRow]:
+def _fetch_orange_scores() -> list[OrangeScoreRow]:
     return list(
         orange_score_rows(OrangeTeamScore.objects.all(), OrangeAssignment.objects.published()).order_by(
             "-created_at", "source", "id"
@@ -285,7 +285,7 @@ DATASETS: dict[str, ExportableDataset] = {
             Column("Created At", "created_at", lambda b: b["created_at"].isoformat()),
             Column("Source", "source", lambda b: b["source"]),
         ],
-        _fetch_orange_adjustments,
+        _fetch_orange_scores,
     ),
     "inject_grades": _INJECT_GRADES,
     "final_scores": FINAL_SCORES,

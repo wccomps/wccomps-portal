@@ -22,6 +22,7 @@ class OrangeScoreRow(TypedDict):
     approved_by_name: str | None
     approved_at: datetime | None
     submitted_by_name: str | None
+    submitted_at: datetime | None
     created_at: datetime
 
 
@@ -41,6 +42,7 @@ def orange_score_rows(
         source=Value("adjustment", output_field=CharField()),
         approved_by_name=F("approved_by__username"),
         submitted_by_name=F("submitted_by__username"),
+        submitted_at=F("created_at"),
     )
     published = assignments.order_by().annotate(
         **details,

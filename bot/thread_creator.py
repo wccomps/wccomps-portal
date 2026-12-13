@@ -52,11 +52,7 @@ async def ticket_thread(bot: discord.Client, ticket: Ticket) -> discord.Thread |
 
 
 async def ensure_ticket_thread(bot: discord.Client, guild: discord.Guild, ticket: Ticket) -> discord.Thread | None:
-    """Find or create the ticket's thread from the serial Discord queue. Closed tickets get no new thread.
-
-    If the message ID isn't stored, add the team and assignee and post or adopt the ticket message.
-    Needs ``ticket.team``.
-    """
+    """Call only from the serial Discord queue, with ``ticket.team`` loaded."""
     thread = await ticket_thread(bot, ticket)
     if ticket.status not in LIVE_STATUSES:
         return thread

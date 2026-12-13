@@ -89,7 +89,10 @@ def begin_distribution(packet: Packet) -> list[PacketDistribution]:
         packet.event = event
         packet.save(update_fields=["event", "updated_at"])
     packet.mark_as_distributing()
-    return _create_distributions_for_teams(packet)
+    distributions = _create_distributions_for_teams(packet)
+    if not distributions or not packet.send_via_email:
+        packet.complete_if_done()
+    return distributions
 
 
 @transaction.atomic
@@ -117,9 +120,11 @@ def team_packet_url() -> str:
 
 
 class PacketDistributionService:
-    def distribute_packet(self, packet: Packet) -> Iterator[str]:
-        """Start distribution synchronously so admin can report refusals before sending."""
-        return self._stream_distribution(packet, begin_distribution(packet))
+    def distribute_packet(self, packet: Packet) -> None:
+        distributions = begin_distribution(packet)
+        if packet.send_via_email:
+            for dist in distributions:
+                self._send_one(dist)
 
     def _team_password(self, team: Team) -> str:
         """The team account's password for this competition, setting a new one in Authentik on first use.
@@ -246,7 +251,7 @@ class PacketDistributionService:
         logger.info(f"Sent test email for packet {packet.id} (team {team.team_number}) to {email}")
 
     def _send_one(self, dist: PacketDistribution) -> str | None:
-        """Send one email and record any failure. The worker owns its database connection."""
+        """Record each failure without interrupting the rest of the distribution."""
         try:
             self.send_packet_email(dist)
         except Exception as e:
@@ -254,8 +259,6 @@ class PacketDistributionService:
             logger.error(f"Failed to send packet email to team {dist.team.team_number}: {error}")
             dist.mark_as_failed(error)
             return error
-        finally:
-            close_old_connections()
         return None
 
     def _stream_parallel_send(self, distributions: list[PacketDistribution]) -> Generator[str, None, tuple[int, int]]:
@@ -265,8 +268,14 @@ class PacketDistributionService:
         failed = 0
         _ = distributions[0].packet.file_data  # load deferred bytes once before worker threads share the packet
 
+        def send(dist: PacketDistribution) -> str | None:
+            try:
+                return self._send_one(dist)
+            finally:
+                close_old_connections()
+
         with ThreadPoolExecutor(max_workers=10) as executor:
-            futures = {executor.submit(self._send_one, dist): dist for dist in distributions}
+            futures = {executor.submit(send, dist): dist for dist in distributions}
             for future in as_completed(futures):
                 dist = futures[future]
                 if (error := future.result()) is None:
@@ -279,19 +288,15 @@ class PacketDistributionService:
 
     def stream_distribute_packet(self, packet: Packet) -> Iterator[str]:
         try:
-            lines = self.distribute_packet(packet)
+            distributions = begin_distribution(packet)
         except ValueError as e:
             yield ndjson_done(str(e), success=False)
             return
 
-        yield from lines
-
-    def _stream_distribution(self, packet: Packet, distributions: list[PacketDistribution]) -> Iterator[str]:
         if distributions and packet.send_via_email:
             sent, failed = yield from self._stream_parallel_send(distributions)
             message = f"Sent {sent}, failed {failed}" if failed else f"Distributed to {sent} teams"
         else:
-            packet.complete_if_done()
             failed = 0
             message = f"Distributed to {len(distributions)} teams" if distributions else "No teams to distribute to"
         yield ndjson_done(message, failed == 0)

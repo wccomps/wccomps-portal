@@ -128,6 +128,7 @@ def test_the_readiness_results_are_a_standard_table_with_result_badges(live_serv
 def test_readiness_shows_a_summary_only_after_a_complete_stream(live_server, pw_browser, tail, error):
     context = create_session_context(pw_browser, live_server, role_user("gold_team"))
     page = context.new_page()
+    page.add_init_script("delete ReadableStream.prototype[Symbol.asyncIterator]")
     try:
         page.route("**" + reverse("admin_competition_apps"), lambda route: route.fulfill(json={"apps": []}))
         page.route(

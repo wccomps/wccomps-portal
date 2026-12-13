@@ -17,6 +17,7 @@ from scoring.views.leaderboard import _scorecard_context
 
 from orange_team.forms import extract_criteria
 from orange_team.models import OrangeAssignment, OrangeAssignmentResult, OrangeCheck, OrangeCheckCriterion
+from orange_team.services import update_check_criteria
 from team.models import Team
 
 pytestmark = pytest.mark.django_db
@@ -197,6 +198,17 @@ def test_rubric_edit_checks_linked_manual_scores(client, gold_team_user, current
         assert response.status_code == 200
         assert b"Team 02 has no school in the locked event roster." in response.content
         assert (check.title, score.description, score.max_points) == ("Phones", "Custom text", 5)
+
+
+def test_edit_compares_the_limit_to_the_locked_check(gold_team_user):
+    stale = OrangeCheck.objects.create(title="Phones", max_points=20)
+    OrangeCheck.objects.filter(pk=stale.pk).update(max_points=30)
+    team = Team.objects.create(team_number=4, team_name="Team 04")
+    award = stale.assignments.create(team=team, user=gold_team_user, status="approved", score=25)
+
+    assert update_check_criteria(stale, [], {"max_points": 20}) is None
+    award.refresh_from_db()
+    assert award.score == _scorecard_context(4)["orange_total"] == 20
 
 
 def test_historical_approval_prevents_only_grading_changes(client, gold_team_user, graded_check):

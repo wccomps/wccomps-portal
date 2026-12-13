@@ -134,16 +134,18 @@ async def test_the_dashboard_beats_only_after_a_successful_pass(work_fails, beat
     assert beats == ([] if work_fails else ["dashboard"])
 
 
-def _queue(monkeypatch, pending: list[object], handle, *, bot=None) -> object:
+def _queue(monkeypatch, pending: list[str], handle, *, bot=None) -> object:
     from bot import discord_queue
     from core import task_queue
 
     processor = discord_queue.DiscordQueueProcessor(_open_bot() if bot is None else bot)
     monkeypatch.setattr(task_queue, "recycle_db_connection", AsyncMock())
     monkeypatch.setattr(processor, "recover_stranded", AsyncMock())
-    monkeypatch.setattr(processor, "_process_task", handle)
+    monkeypatch.setattr(processor, "_run_claimed_task", handle)
+    claimed = MagicMock(aupdate=AsyncMock(return_value=1))
+    monkeypatch.setattr(task_queue.QueuedTask.objects, "filter", lambda **kwargs: claimed)
 
-    batches = iter([pending])
+    batches = iter([[task_queue.QueuedTask(pk=i, task_type=name) for i, name in enumerate(pending, 1)]])
     monkeypatch.setattr(
         task_queue,
         "sync_to_async",

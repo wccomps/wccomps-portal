@@ -32,7 +32,7 @@
                                     current_sort="{{ sort_by }}">
                         Points
                     </c-table_header>
-                    <c-table_header sort_field="created_at"
+                    <c-table_header sort_field="submitted_at"
                                     current_sort="{{ sort_by }}">
                         Submitted
                     </c-table_header>
@@ -74,8 +74,14 @@
                         {% endif %}
                     </td>
                     <td>
-                        {{ check.created_at|timesince }} ago
-                        <div class="text-sm text-muted">by {{ check.submitted_by_name }}</div>
+                        {% if check.submitted_at %}
+                            {{ check.submitted_at|timesince }} ago
+                        {% else %}
+                            Not recorded
+                        {% endif %}
+                        {% if check.submitted_by_name %}
+                            <div class="text-sm text-muted">by {{ check.submitted_by_name }}</div>
+                        {% endif %}
                     </td>
                     <td>
                         {% if check.is_approved %}

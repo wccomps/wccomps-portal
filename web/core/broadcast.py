@@ -51,7 +51,7 @@ async def target_teams(target: AllTeams | Teams) -> tuple[list[Team], list[int]]
 
 
 class BroadcastState(TypedDict, total=False):
-    """Recipients reached and those refused for good; refusal keys are strings for JSON."""
+    """Recipients sent or queued, and permanent refusals keyed as strings for JSON."""
 
     reached: list[int]
     refused: dict[str, str]

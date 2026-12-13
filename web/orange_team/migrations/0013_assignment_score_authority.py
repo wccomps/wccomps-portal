@@ -5,8 +5,7 @@ from django.db.migrations.exceptions import IrreversibleError
 
 
 def keep_historical_scores(apps, schema_editor):
-    # Existing approvals might have a copied, edited, missing or unapproved score row. None of
-    # those cases can safely be inferred from a check/team match. Keep their existing scoring inputs.
+    # A check/team match cannot distinguish a copied score from an independent adjustment.
     assignments = apps.get_model("orange_team", "OrangeAssignment")
     assignments.objects.using(schema_editor.connection.alias).filter(status="approved").update(uses_historical_score=True)
 
@@ -24,7 +23,10 @@ def refuse_if_assignments_are_publishing(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-    dependencies = [("orange_team", "0012_orangeassignmentresult_points_awarded_and_more")]
+    dependencies = [
+        ("orange_team", "0012_orangeassignmentresult_points_awarded_and_more"),
+        ("scoring", "0056_orange_adjustment_origin"),
+    ]
 
     operations = [
         migrations.AddField(

@@ -608,6 +608,9 @@ class OrangeTeamScore(Approvable):
         related_name="orange_scores",
         help_text="Orange check this score was created from",
     )
+    independent_adjustment = models.BooleanField(
+        default=True, help_text="Confirm this score is separate from a new assignment for this team and check."
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

@@ -432,7 +432,7 @@ def test_stale_admin_grade_cannot_follow_a_reassigned_slot(admin_site_client, or
     data = {
         "orange_check": check.pk,
         "team": blue_team.pk,
-        "status": "pending",
+        "status": "approved",
         "user": orange_team_user.pk,
         "results-TOTAL_FORMS": "1",
         "results-INITIAL_FORMS": "1",
@@ -451,6 +451,15 @@ def test_stale_admin_grade_cannot_follow_a_reassigned_slot(admin_site_client, or
     assert admin_site_client.post(page, data).status_code == 302
     result.refresh_from_db()
     assert result.met
+    assignment.refresh_from_db()
+    assert assignment.status == "pending"
+
+    assignment.status = "approved"
+    assignment.score = 5
+    assignment.save()
+    assert admin_site_client.post(page, {**data, "status": "pending", "score": "0"}).status_code == 403
+    assignment.refresh_from_db()
+    assert (assignment.status, assignment.score) == ("approved", 5)
 
 
 def test_django_still_fails_on_a_text_prefill_for_a_date(admin_user: User) -> None:
