@@ -26,6 +26,7 @@ def test_failed_test_email_shows_a_red_message_that_stays(live_server, pw_browse
     page = context.new_page()
 
     try:
+        page.clock.install()
         with patch(
             "packets.services.PacketDistributionService.send_test_packet_email",
             side_effect=Exception("(535, b'Authentication Failed')"),
@@ -38,7 +39,7 @@ def test_failed_test_email_shows_a_red_message_that_stays(live_server, pw_browse
             alert = page.locator("[role=alert]", has_text="Authentication Failed")
             alert.wait_for()
             assert "alert--error" in (alert.get_attribute("class") or "")
-            page.wait_for_timeout(6000)
+            page.clock.run_for(6000)
             assert alert.is_visible(), "a failure must stay on screen past the 5s auto-clear"
     finally:
         context.close()

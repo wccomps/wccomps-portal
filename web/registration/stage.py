@@ -158,7 +158,9 @@ def _teams_with_evidence(sources: tuple[_EvidenceSource, ...]) -> QuerySet[Team]
 
 def scored_teams() -> QuerySet[Team]:
     """Teams whose live score rows must be covered by Close Out."""
-    return _teams_with_evidence(_score_sources(OuterRef("pk")))
+    return _teams_with_evidence(
+        (*_score_sources(OuterRef("pk")), (OrangeAssignment.objects.published().filter(team=OuterRef("pk")), ()))
+    )
 
 
 def teams_with_scoring_evidence() -> QuerySet[Team]:

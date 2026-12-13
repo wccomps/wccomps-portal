@@ -132,9 +132,7 @@ def _invite(ticket: Ticket, assignee: User, discord_id: int | None) -> None:
         link = DiscordLink.objects.filter(user=assignee, is_active=True).first()
         discord_id = link.discord_id if link else None
     if discord_id:
-        QueuedTask.enqueue(
-            AddUserToThread(ticket_id=ticket.id, discord_id=discord_id, thread_id=ticket.discord_thread_id)
-        )
+        QueuedTask.enqueue(AddUserToThread(ticket_id=ticket.id, discord_id=discord_id))
 
 
 def _give(

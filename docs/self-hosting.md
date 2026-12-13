@@ -35,6 +35,11 @@ tasks its backend left half done (`recover_stranded` in `web/core/task_queue.py`
 first is still running and run it twice, and the worker's timer and sync loops would run twice too. Web can have
 several replicas.
 
+**Upgrading Orange grading:** Drain older processes before applying Orange migration 0013. Earlier approvals
+keep their recorded scores and descriptions. You can still edit labels, but not change the scoring rules for
+checks with those approvals. New approvals count directly from the assignment. Don't roll back to older
+readers: they would omit those scores. In exports, use the source and ID together to identify a score.
+
 ### With Docker Compose
 
 `docker-compose.yml` runs Postgres, web and the worker; the chat process is under the `chat` profile.
@@ -61,19 +66,26 @@ uses, so a flaw in the code that reads Discord and Zulip messages can't reach th
 
 ### Without Docker
 
-With Python 3.14 and [uv](https://docs.astral.sh/uv/), from the repository root, with the settings in the environment
-(the settings read the environment; nothing loads `.env` itself):
+Install Python 3.14 and [uv](https://docs.astral.sh/uv/), then run `uv sync --no-dev` from the repository root.
+In **each terminal**, start at the repository root and load the same environment (the app doesn't load `.env`):
 
 ```bash
-uv sync --no-dev
 set -a; . ./.env; set +a
 export PYTHONPATH="$PWD/web" BOT_HEARTBEAT_DIR="$PWD/run/heartbeat"
+```
+
+Prepare the database and static files, then start web:
+
+```bash
 (cd web && uv run python manage.py prepare_database && uv run python manage.py collectstatic --noinput)
 (cd web && uv run gunicorn portal.wsgi:application)   # web/gunicorn.conf.py binds 0.0.0.0:8000
-uv run python -m worker                               # in another shell
-uv run python -m chat                                 # in another shell
-uv run python -m core.health worker                   # exits 0 while the worker's heartbeats are fresh
 ```
+
+In separate terminals, after loading the environment above:
+
+- Start the worker with `uv run python -m worker`.
+- Start `uv run python -m chat` only if Discord or Zulip is configured.
+- To check the worker, run `uv run python -m core.health worker`. It exits 0 while the worker's heartbeats are fresh.
 
 WeasyPrint (scorecard PDFs) needs Pango, Cairo and GDK-Pixbuf from the system; the `Dockerfile` lists the Debian
 packages.
@@ -444,7 +456,7 @@ address and network access required by the relay. The relay must support SMTP AU
 `EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` on the worker. If the relay restricts senders by IP, check the
 worker's egress.
 
-**Scorecard delivery**
+#### Scorecard delivery
 
 Gold can queue eligible scorecards and resume paused deliveries from Scorecard Delivery. Upgrading does not queue
 new mail or resume paused deliveries; already queued mail can still go out. The old `SCORECARD_DELIVERY_ENABLED=false`
@@ -494,7 +506,8 @@ and send the current card to every filled email field (up to ten), including ear
 Close Out prevents new sends. Queued jobs can finish and Gold can still resume paused attempts.
 
 On **Scorecard Delivery**, unresolved or paused requests can take priority over newer activity for the same
-mailbox. Counts describe the status shown, not lifetime deliveries. Editing an address affects only scorecard delivery.
+mailbox. Counts cover only enabled addresses on the current roster, not inactive addresses or historical rows.
+Editing an address affects only scorecard delivery.
 **Accepted** means the relay acknowledged the message,
 not that it arrived in an inbox. If a send is interrupted after submission may have started, check the relay's
 records before reconciling it. Match the Message-ID when available; if the outcome is unclear, leave it unknown.

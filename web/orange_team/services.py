@@ -109,18 +109,6 @@ class _ScoringRoster:
         assignment.reviewed_by = approver
         assignment.reviewed_at = timezone.now()
         assignment.save(update_fields=["status", "reviewed_by", "reviewed_at"])
-        OrangeTeamScore.objects.update_or_create(
-            orange_check=assignment.orange_check,
-            team_id=assignment.team_id,
-            defaults={
-                "submitted_by": assignment.user,
-                "description": f"Check: {assignment.orange_check.title}",
-                "points_awarded": assignment.score or 0,
-                "is_approved": True,
-                "approved_by": approver,
-                "approved_at": assignment.reviewed_at,
-            },
-        )
         return None
 
     def approve_manual(self, item: OrangeTeamScore, approver: User) -> str | None:
@@ -166,10 +154,17 @@ def update_check_criteria(
         if blocked:
             return f"Team {blocked.team_number:02d} has no school in the locked event roster."
 
+        existing = {c.pk: c for c in check.criteria.select_for_update()}
+        grading_changed = {c.pk: (c.points, c.criterion_type) for c in existing.values()} != {
+            c["id"]: (c["points"], c["criterion_type"]) for c in criteria
+        } or (not criteria and fields.get("max_points", check.max_points) != check.max_points)
+        if grading_changed and any(assignment.uses_historical_score for assignment in assignments):
+            # No reliable way to tell a copied historical score from a linked adjustment.
+            return "Cannot change how this check is scored because it has historically approved scores."
+
         for name, value in fields.items():
             setattr(check, name, value)
         check.save(update_fields=fields)
-        existing = {c.pk: c for c in check.criteria.select_for_update()}
         posted_ids = {c["id"] for c in criteria if c["id"] in existing}
         check.criteria.exclude(pk__in=posted_ids).delete()
         for c in criteria:
@@ -183,27 +178,20 @@ def update_check_criteria(
             retained = criterion.pk is not None
             criterion.save()
             if retained:
-                criterion.reconcile_results()
+                if grading_changed:
+                    criterion.reconcile_results()
                 continue
             OrangeAssignmentResult.objects.bulk_create(
                 OrangeAssignmentResult(assignment=a, criterion=criterion) for a in assignments
             )
 
-        has_criteria = check.criteria.exists()
-        for assignment in assignments:
-            if not assignment.status_info.unstarted:
-                if has_criteria:
-                    assignment.score = assignment.calculate_score()
-                    assignment.save(update_fields=["score"])
-                elif assignment.score is not None and assignment.score > check.max_score:
-                    assignment.score = check.max_score
-                    assignment.save(update_fields=["score"])
-                if assignment.status == "approved":
-                    OrangeTeamScore.objects.filter(
-                        orange_check=check,
-                        team_id=assignment.team_id,
-                    ).update(
-                        points_awarded=assignment.score or 0,
-                    )
-        OrangeTeamScore.objects.filter(orange_check=check).update(description=f"Check: {check.title}")
+        if grading_changed:
+            for assignment in assignments:
+                if not assignment.status_info.unstarted:
+                    if criteria:
+                        assignment.score = assignment.calculate_score()
+                        assignment.save(update_fields=["score"])
+                    elif assignment.score is not None and assignment.score > check.max_points:
+                        assignment.score = check.max_points
+                        assignment.save(update_fields=["score"])
     return None

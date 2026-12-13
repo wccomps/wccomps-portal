@@ -15,6 +15,7 @@ from django.contrib.auth.models import User
 from django.db import OperationalError, connection
 from django.urls import reverse
 from django.utils import timezone
+from orange_team.models import OrangeCheck
 from packets.models import Packet
 from scoring.export import DATASETS
 from scoring.models import InjectScore, OrangeTeamScore, QuotientMetadataCache, RedTeamScore, ServiceScore
@@ -290,11 +291,17 @@ def test_a_close_out_while_a_start_or_stop_runs_is_refused(event):
     _assert_nothing_written(event)
 
 
-def test_a_finding_for_an_unassigned_team_does_not_silently_close_a_frozen_event(event):
+@pytest.mark.parametrize("category", ["red", "orange"])
+def test_a_score_for_an_unassigned_team_does_not_silently_close_a_frozen_event(event, category):
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.FROZEN)
     unlisted = Team.objects.create(team_number=3, team_name="Team 03", is_active=True)
-    finding = RedTeamScore.objects.create(points_per_team=Decimal(10), submitted_by=User.objects.create_user("red"))
-    finding.affected_teams.add(unlisted)
+    grader = User.objects.create_user("grader")
+    if category == "orange":
+        check = OrangeCheck.objects.create(title="Synthetic check", max_points=10)
+        check.assignments.create(team=unlisted, user=grader, status="approved", score=0)
+    else:
+        finding = RedTeamScore.objects.create(points_per_team=Decimal(10), submitted_by=grader)
+        finding.affected_teams.add(unlisted)
 
     with pytest.raises(CloseOutError, match="Team 3 has scores but no school.*reconcile the unmatched scores"):
         close_reviewed_event(event, "gold")

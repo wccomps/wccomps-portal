@@ -1,11 +1,12 @@
-"""Who a broadcast goes to: parsed from BroadcastMessage.target, at the portal's form and again by each chat backend,
-which sends to target_teams; and queueing one, from the portal or the /competition broadcast command."""
+"""Resolve broadcast targets, track recipient delivery across retries, and queue broadcasts."""
 
 from dataclasses import dataclass
+from typing import TypedDict
 
 from core.authentik_utils import parse_team_range
 from core.models import AuditLog, QueuedTask
 from core.queued_tasks import BroadcastMessage
+from core.task_queue import TaskProgress
 from team.models import Team
 
 
@@ -47,6 +48,33 @@ async def target_teams(target: AllTeams | Teams) -> tuple[list[Team], list[int]]
         case Teams(numbers):
             by_number = {t.team_number: t async for t in Team.objects.filter(team_number__in=numbers)}
             return [by_number[n] for n in sorted(by_number)], [n for n in numbers if n not in by_number]
+
+
+class BroadcastState(TypedDict, total=False):
+    """Recipients reached and those refused for good; refusal keys are strings for JSON."""
+
+    reached: list[int]
+    refused: dict[str, str]
+
+
+class BroadcastProgress[S: BroadcastState]:
+    """Remember which recipients a retry can skip, in the same save as any backend-specific state."""
+
+    def __init__(self, progress: TaskProgress[S]) -> None:
+        self._progress = progress
+        self.reached = progress.state.setdefault("reached", [])
+        self.refused = progress.state.setdefault("refused", {})
+
+    def settled(self, number: int) -> bool:
+        return number in self.reached or str(number) in self.refused
+
+    async def reach(self, number: int) -> None:
+        self.reached.append(number)
+        await self._progress.saved()
+
+    async def refuse(self, number: int, reason: str) -> None:
+        self.refused[str(number)] = reason
+        await self._progress.saved()
 
 
 def queue_broadcast(target: str, message: str, sender: str) -> None:

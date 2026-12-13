@@ -170,29 +170,14 @@ def packet_action(request: HttpRequest, packet_id: int) -> HttpResponseBase:
     action = form.cleaned_data["action"]
     service = PacketDistributionService()
 
-    if action == "distribute":
-        return StreamingHttpResponse(
-            run_detached(service.stream_distribute_packet(packet)),
-            content_type="application/x-ndjson",
-        )
-
-    if action == "resend_failed":
-        return StreamingHttpResponse(
-            run_detached(service.stream_resend_failed(packet)),
-            content_type="application/x-ndjson",
-        )
-
-    if action == "resend_pending":
-        return StreamingHttpResponse(
-            run_detached(service.stream_retry_pending(packet)),
-            content_type="application/x-ndjson",
-        )
-
-    if action == "send_new_teams":
-        return StreamingHttpResponse(
-            run_detached(service.stream_send_to_new_teams(packet)),
-            content_type="application/x-ndjson",
-        )
+    bulk_actions = {
+        "distribute": service.stream_distribute_packet(packet),
+        "resend_failed": service.stream_resend(packet, "failed"),
+        "resend_pending": service.stream_resend(packet, "pending"),
+        "send_new_teams": service.stream_send_to_new_teams(packet),
+    }
+    if stream := bulk_actions.get(action):
+        return StreamingHttpResponse(run_detached(stream), content_type="application/x-ndjson")
 
     if action == "cancel":
         # A sent packet reached the teams; cancelling it would let the school list be cleared under it

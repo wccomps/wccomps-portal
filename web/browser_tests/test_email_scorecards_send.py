@@ -641,6 +641,7 @@ def test_team_and_event_sends_keep_their_scope_and_refuse_stale_submissions(deli
     if legacy:
         Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.LEGACY)
         legacy_bulk_receipt(event, 2, 0, "old-receipt")
+        ScorecardDispatch.objects.create(event=event, legacy=True)
     if not load_utils:
         page.route("**/utils.js*", lambda route: route.abort())
 
@@ -707,6 +708,7 @@ def test_team_and_event_sends_keep_their_scope_and_refuse_stale_submissions(deli
         bulk_before, question, bulk_after = questions
         for bulk in (bulk_before, bulk_after):
             assert "previous delivery records are skipped" in bulk
+            assert ("could receive a second copy" in bulk) == legacy
             assert info.contact_email not in bulk
             assert other_info.contact_email not in bulk
         assert info.contact_email in question

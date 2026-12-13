@@ -144,16 +144,17 @@ class PacketAdmin(PortalModelAdmin[Packet]):
     def distribute_now(self, request: HttpRequest, queryset: QuerySet[Packet]) -> None:
         from .services import PacketDistributionService
 
+        service = PacketDistributionService()
         count = 0
-        for packet in queryset:
-            if packet.status == "draft":
-                service = PacketDistributionService()
-                try:
-                    service.distribute_packet(packet)
-                except ValueError as e:
-                    self.message_user(request, f"{packet.title}: {e}", level=messages.ERROR)
-                    continue
-                count += 1
+        for packet in queryset.filter(status="draft"):
+            try:
+                lines = service.distribute_packet(packet)
+            except ValueError as e:
+                self.message_user(request, f"{packet.title}: {e}", level=messages.ERROR)
+                continue
+            for _line in lines:
+                pass
+            count += 1
 
         self.message_user(
             request,
@@ -315,11 +316,12 @@ class PacketDistributionAdmin(PortalModelAdmin[PacketDistribution]):
             chosen.setdefault(dist.packet, []).append(dist.pk)
         if not chosen:
             self.message_user(request, "None of the selected emails failed.", level=messages.WARNING)
+        service = PacketDistributionService()
         for packet, dist_ids in chosen.items():
             if refusal := check_resendable(packet):
                 self.message_user(request, f"{packet.title}: {refusal}", level=messages.ERROR)
                 continue
-            start_detached(PacketDistributionService().stream_resend_failed(packet, only=dist_ids))
+            start_detached(service.stream_resend(packet, "failed", only=dist_ids))
             self.message_user(
                 request,
                 f"{packet.title}: resending {len(dist_ids)} failed email(s) in the background. "

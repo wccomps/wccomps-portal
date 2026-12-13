@@ -1,7 +1,6 @@
-"""A ticket's thread: an open or claimed ticket gets one, with its ticket message, team and assignee, after a
-failed send, a lost or cleared thread ID, or a race between two tasks."""
+"""A ticket's thread: an open or claimed ticket gets one, with its ticket message, team and assignee, even after
+a failed send or a lost or cleared thread ID."""
 
-import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -164,33 +163,30 @@ async def test_a_ticket_resolved_before_its_thread_task_runs_gets_no_thread(tick
     chat.create_thread.assert_not_awaited()
 
 
-@pytest.mark.parametrize("winner_stored_its_message", [False, True])
-async def test_a_thread_made_by_another_task_meanwhile_wins(ticket: Ticket, winner_stored_its_message: bool) -> None:
-    """Two tasks made a thread at once: the one stored first is the ticket's, the other is deleted, and the winner's
-    ticket message is used, not posted again."""
-    from bot.thread_creator import ensure_ticket_thread
+async def test_a_ticket_message_sent_before_an_interruption_is_adopted_on_retry(ticket: Ticket) -> None:
+    from bot.discord_queue import DiscordQueueProcessor
 
     ticket = await threadless(ticket)
     guild, chat = chat_guild(ticket)
-    stored = recording_thread(2492, pinned_text=ticket_message(ticket.ticket_number))
-    extra = recording_thread(2491)
+    thread = recording_thread(2492)
+    chat.create_thread = AsyncMock(return_value=thread)
+    send = thread.send
 
-    async def create_thread(**_kwargs: Any) -> MagicMock:
-        message_id = 249299 if winner_stored_its_message else None
-        await Ticket.objects.filter(pk=ticket.pk).aupdate(
-            discord_thread_id=stored.id, discord_ticket_message_id=message_id
-        )
-        return extra
+    async def send_then_lose_response(*args: Any, **kwargs: Any) -> None:
+        await send(*args, **kwargs)
+        raise TimeoutError("Discord accepted the message but the bot didn't get the response")
 
-    chat.create_thread = AsyncMock(side_effect=create_thread)
+    thread.send = AsyncMock(side_effect=send_then_lose_response)
+    task = await QueuedTask.objects.acreate(
+        task_type="ticket_created_web", ticket=ticket, payload={"ticket_id": ticket.id}
+    )
 
-    thread = await ensure_ticket_thread(bot_with(stored, extra), guild, ticket)
+    with patch("bot.discord_queue.competition_guild", return_value=guild):
+        await run_twice(DiscordQueueProcessor(bot_with(thread)), task)
 
-    assert thread is stored
-    extra.delete.assert_awaited_once()
-    assert stored.texts == [] and extra.texts == []
+    assert len(ticket_messages(thread)) == 1
     await ticket.arefresh_from_db()
-    assert (ticket.discord_thread_id, ticket.discord_ticket_message_id) == (stored.id, 249299)
+    assert (ticket.discord_thread_id, ticket.discord_ticket_message_id) == (thread.id, thread.messages[0].id)
 
 
 async def test_a_thread_from_before_the_message_id_was_stored_keeps_its_message(ticket: Ticket) -> None:
@@ -391,58 +387,6 @@ async def test_a_team_account_assignee_is_not_pulled_into_the_thread(ticket: Tic
     await ensure_ticket_thread(bot_with(), guild, ticket)
 
     thread.add_user.assert_not_awaited()
-
-
-async def test_a_lost_race_finds_the_winners_message_on_a_second_look(ticket: Ticket) -> None:
-    """The winner stored its message while this task looked through the thread; it must not post another."""
-    from bot.thread_creator import ensure_ticket_thread
-
-    ticket = await threadless(ticket)
-    guild, chat = chat_guild(ticket)
-    stored, extra = recording_thread(2486), recording_thread(2485)
-
-    async def create_thread(**_kwargs: Any) -> MagicMock:
-        await Ticket.objects.filter(pk=ticket.pk).aupdate(discord_thread_id=stored.id)
-        return extra
-
-    async def winner_posts(**_kwargs: Any) -> Any:
-        await Ticket.objects.filter(pk=ticket.pk).aupdate(discord_ticket_message_id=248699)
-        return
-        yield
-
-    chat.create_thread = AsyncMock(side_effect=create_thread)
-    stored.pins = MagicMock(side_effect=winner_posts)
-
-    await ensure_ticket_thread(bot_with(stored, extra), guild, ticket)
-
-    assert stored.texts == []
-
-
-async def test_a_lost_race_waits_for_a_slow_winners_message(ticket: Ticket, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The winner is still posting its message when this task finds the thread empty; it waits rather than post."""
-    from bot import thread_creator
-
-    monkeypatch.setattr(thread_creator, "RACE_POLL_SECONDS", 0.05)
-    ticket = await threadless(ticket)
-    guild, chat = chat_guild(ticket)
-    stored, extra = recording_thread(2484), recording_thread(2483)
-
-    async def winner_posts_later() -> None:
-        await asyncio.sleep(0.2)
-        await Ticket.objects.filter(pk=ticket.pk).aupdate(discord_ticket_message_id=248499)
-
-    async def create_thread(**_kwargs: Any) -> MagicMock:
-        await Ticket.objects.filter(pk=ticket.pk).aupdate(discord_thread_id=stored.id)
-        background.append(asyncio.create_task(winner_posts_later()))
-        return extra
-
-    background: list[asyncio.Task[None]] = []
-    chat.create_thread = AsyncMock(side_effect=create_thread)
-
-    await thread_creator.ensure_ticket_thread(bot_with(stored, extra), guild, ticket)
-    await asyncio.gather(*background)
-
-    assert stored.texts == [] and extra.texts == []
 
 
 async def test_a_new_thread_is_private_and_its_members_cant_invite(ticket: Ticket) -> None:

@@ -25,11 +25,13 @@ def _team_with_school(number=1):
 def test_orange_scorecard_list_breaks_ties_by_pk():
     team = _team_with_school()
     OrangeTeamScore.objects.create(team=team, description="Same", points_awarded=Decimal(5), is_approved=True)
+    OrangeTeamScore.objects.create(team=team, description="Same", points_awarded=Decimal(1), is_approved=True)
+    OrangeTeamScore.objects.create(team=team, description="Earlier", points_awarded=Decimal(3), is_approved=True)
     standings = compute_standings()
 
     context = build_scorecard_context(standings[0], standings)
 
-    assert context["orange_scores"].query.order_by == ("description", "pk")
+    assert [row["points_awarded"] for row in context["orange_scores"]] == [3, 5, 1]
 
 
 def test_red_scorecard_list_breaks_ties_by_pk():

@@ -37,6 +37,7 @@ from .scorecard import ScorecardPeerContext, build_peer_context, build_scorecard
 from .scorecard_pdf import render_scorecard_html
 from .snapshot import context_from_snapshot, read_frozen_scorecard, serialize_scorecard
 
+ADDRESS_LIMIT = 10
 Status = ScorecardAttempt.Status
 Reconciliation = ScorecardAttempt.Reconciliation
 _SETTLEMENTS = {
@@ -347,13 +348,43 @@ def _current_addresses(defaults: dict[str, str], stored: Iterable[ScorecardRecip
     return addresses
 
 
-def current_delivery_address_keys(deliveries: Iterable[ScorecardDelivery]) -> Iterator[tuple[int, str]]:
-    """Effective address keys for coverage of an open event, including unattempted defaults."""
+@dataclass
+class _DestinationHistory:
+    latest: ScorecardAttempt
+    accepted: ScorecardAttempt | None = None
+    unresolved: bool = False
+
+
+def _destination_history(recipients: Iterable[ScorecardRecipient]) -> dict[str, _DestinationHistory]:
+    """Group attempts within one school delivery, including old spellings of the same SMTP destination."""
+    history: dict[str, _DestinationHistory] = {}
+    for recipient in recipients:
+        for attempt in recipient.attempts.all():
+            key = scorecard_address_key(attempt.address)
+            entry = history.get(key)
+            if entry is None:
+                history[key] = entry = _DestinationHistory(attempt)
+            elif attempt.pk > entry.latest.pk:
+                entry.latest = attempt
+            status = attempt.reconciliation or attempt.status
+            if status == Status.ACCEPTED and (entry.accepted is None or attempt.pk > entry.accepted.pk):
+                entry.accepted = attempt
+            elif status == Status.UNKNOWN:
+                entry.unresolved = True
+    return history
+
+
+def current_delivery_history(
+    deliveries: Iterable[ScorecardDelivery],
+) -> Iterator[tuple[int, list[_DestinationHistory | None]]]:
+    """Coverage for each school's current destinations, including defaults with no attempts."""
     by_team = dict(_school_contacts())
     for delivery in deliveries:
         school_id, defaults = by_team.get(delivery.team_id, (None, {}))
-        for key in _current_addresses(defaults if school_id == delivery.school_id else {}, delivery.recipients.all()):
-            yield delivery.pk, key
+        recipients = delivery.recipients.all()
+        addresses = _current_addresses(defaults if school_id == delivery.school_id else {}, recipients)
+        history = _destination_history(recipients)
+        yield delivery.school_id, [history.get(scorecard_address_key(address)) for address in addresses.values()]
 
 
 def legacy_delivered_recipients() -> QuerySet[ScorecardRecipient]:
@@ -373,10 +404,10 @@ def _recipient_rows(  # noqa: PLR0913
     contacts: _Contacts,
 ) -> tuple[list[RecipientRow], set[str]]:
     recipients: list[tuple[int | None, str, str, bool, bool, list[ScorecardAttempt]]] = []
-    latest_by_address: dict[str, ScorecardAttempt] = {}
     earlier_addresses: set[str] = set()
-    unresolved_addresses = set()
     stored = cast("_RecipientsWithEvidence", delivery.recipients.all()) if delivery else ()
+    history = _destination_history(stored)
+    unresolved_addresses = {key for key, entry in history.items() if entry.unresolved}
     addresses = _current_addresses(defaults, stored) if live else {}
     # Try replacements in the gaps left by defaults before the editor compacts the row.
     replacements = iter(key for key in addresses if key not in defaults)
@@ -393,13 +424,6 @@ def _recipient_rows(  # noqa: PLR0913
             earlier_addresses.add(scorecard_address_key(recipient.address))
         if not attempts and not recipient.has_earlier_receipt and recipient.enabled and not enabled:
             continue
-        for attempt in attempts:
-            attempt_key = scorecard_address_key(attempt.address)
-            if attempt.status == Status.UNKNOWN and not attempt.reconciliation:
-                unresolved_addresses.add(attempt_key)
-            previous = latest_by_address.get(attempt_key)
-            if previous is None or attempt.pk > previous.pk:
-                latest_by_address[attempt_key] = attempt
         recipients.append((recipient.pk, current or recipient.address, key, enabled, recipient.bulk_eligible, attempts))
     recipients.extend((None, address, key, True, True, []) for key, address in addresses.items())
 
@@ -410,7 +434,8 @@ def _recipient_rows(  # noqa: PLR0913
         own_latest = attempts[0] if attempts else None
         needs_review = bool(own_latest and own_latest.status == Status.UNKNOWN and not own_latest.reconciliation)
         held = bool(own_latest and own_latest.status == Status.PAUSED)
-        latest = own_latest if held or needs_review else latest_by_address.get(wire_key)
+        entry = history.get(wire_key)
+        latest = own_latest if held or needs_review else entry.latest if entry else None
         legacy_delivered = wire_key in earlier_addresses
         legacy_untracked = legacy and not legacy_delivered and latest is None
         conflict = contacts.conflicts(key, school_id)
@@ -866,6 +891,8 @@ def _submitted_addresses(
                 "This address conflicts with another school's contact. Correct it before sending."
             )
         submitted[key] = address
+        if len(submitted) > ADDRESS_LIMIT:
+            raise ValidationError(f"Use at most {ADDRESS_LIMIT} email addresses per team.")
 
     if sending:
         if not submitted:

@@ -747,6 +747,29 @@ def test_team_action_refuses_malformed_forms_without_sending_or_saving(client, r
     assert _team_fields(_team_row(client.get(url).content, info), action)["addresses"] == reviewed["addresses"]
 
 
+@pytest.mark.parametrize("action", ["save_team", "send_team"])
+def test_clear_one_address_when_a_new_default_puts_the_team_over_the_limit(client, roster, action):
+    event, (info, _, _) = roster
+    url = _event_url(event)
+    fields = _team_fields(_team_row(client.get(url).content, info), "save_team")
+    overrides = [f"contact{n}@example.edu" for n in range(10)]
+    _team_post(client, event, info, {**fields, "address_count": "10", "addresses": overrides})
+    SchoolInfo.objects.filter(pk=info.pk).update(contact_email="new@example.edu")
+    reviewed = _team_fields(_team_row(client.get(url).content, info), action)
+    assert set(reviewed["addresses"]) == {*overrides, "new@example.edu"}
+    _assert_refused(_team_post(client, event, info, reviewed), f"{url}#{_team_fragment(info)}", reason="at most 10")
+    assert not ScorecardAttempt.objects.exists()
+
+    reviewed["addresses"][reviewed["addresses"].index(overrides[0])] = ""
+    _team_post(client, event, info, reviewed)
+    expected = {*overrides[1:], "new@example.edu"}
+    if action == "send_team":
+        assert set(ScorecardAttempt.objects.values_list("address", flat=True)) == expected
+    else:
+        assert set(_team_fields(_team_row(client.get(url).content, info))["addresses"]) == expected
+        assert not ScorecardAttempt.objects.exists()
+
+
 def test_team_send_refuses_truncating_a_saved_extra_address(client, roster):
     event, (info, _, _) = roster
     url = _event_url(event)

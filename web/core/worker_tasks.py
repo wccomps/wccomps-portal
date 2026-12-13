@@ -16,7 +16,7 @@ from registration.stage import event_stage
 from scoring.dispatch_worker import ScorecardSender
 from scoring.quotient_sync import sync_quotient_metadata
 
-from core.heartbeat import QUEUE_WORKER
+from core.heartbeat import QUEUE_WORKER, beat
 from core.models import AuditLog, QueuedTask
 from core.nextcloud import NextcloudManager, nextcloud_configured
 from core.queued_tasks import (
@@ -52,7 +52,7 @@ class WorkerQueueProcessor(QueueProcessor[WorkerTask]):
 
     @cached_property
     def scorecards(self) -> ScorecardSender:
-        return ScorecardSender(self.on_pass)
+        return ScorecardSender()
 
     async def recover_stranded(self) -> None:
         await super().recover_stranded()
@@ -66,13 +66,12 @@ class WorkerQueueProcessor(QueueProcessor[WorkerTask]):
             self.scorecards.task_failed(task.pk)
 
     async def _process_batch(self, tasks: list[QueuedTask]) -> None:
-        self.on_pass()
         slots = asyncio.Semaphore(settings.SCORECARD_SEND_CONCURRENCY)
 
         async def send(task: QueuedTask) -> None:
             async with slots:
                 await self._process_task(task)
-                self.on_pass()
+                beat()
 
         for scorecards, group in groupby(tasks, key=lambda task: task.task_type == SendScorecardTeam.task_type):
             if scorecards:
@@ -84,7 +83,7 @@ class WorkerQueueProcessor(QueueProcessor[WorkerTask]):
             else:
                 for task in group:
                     await self._process_task(task)
-                    self.on_pass()
+                    beat()
 
     async def dispatch(self, payload: WorkerTask, task: QueuedTask) -> Mapping[str, object] | None:
         match payload:
@@ -171,7 +170,7 @@ class WorkerQueueProcessor(QueueProcessor[WorkerTask]):
                     state["deleted"] = state.get("deleted", 0) + 1
                 state["deleted_through"] = number
                 await progress.saved()
-                self.on_pass()
+                beat()
             if payload.open_event_id is not None:
                 for number, active in teams:
                     if active and number > state.get("provisioned_through", -1):
@@ -179,7 +178,7 @@ class WorkerQueueProcessor(QueueProcessor[WorkerTask]):
                         state["provisioned"] = state.get("provisioned", 0) + 1
                         state["provisioned_through"] = number
                         await progress.saved()
-                        self.on_pass()
+                        beat()
         return ""
 
     async def _reset_nextcloud_team(self, payload: ResetNextcloudTeam) -> None:

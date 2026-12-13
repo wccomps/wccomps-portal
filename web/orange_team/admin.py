@@ -1,6 +1,9 @@
 from django import forms
 from django.contrib import admin
+from django.http import HttpRequest
+from django.urls import reverse
 from django.utils.crypto import constant_time_compare
+from django.utils.html import format_html
 from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 from registration.models import Event
 from scoring.school_binding import school_binding
@@ -21,6 +24,19 @@ class OrangeCheckCriterionInline(PortalTabularInline[OrangeCheckCriterion, Orang
     model = OrangeCheckCriterion
     extra = 1
 
+    def get_readonly_fields(self, request: HttpRequest, obj: OrangeCheck | None = None) -> tuple[str, ...]:
+        return ("points", "criterion_type") if _has_grading_work(obj) else ()
+
+    def has_add_permission(self, request: HttpRequest, obj: OrangeCheck | None = None) -> bool:
+        return not _has_grading_work(obj) and super().has_add_permission(request, obj)
+
+    def has_delete_permission(self, request: HttpRequest, obj: OrangeCheck | None = None) -> bool:
+        return not _has_grading_work(obj) and super().has_delete_permission(request, obj)
+
+
+def _has_grading_work(check: OrangeCheck | None) -> bool:
+    return bool(check and check.assignments.with_grading_work().exists())
+
 
 class OrangeAssignmentResultInline(PortalTabularInline[OrangeAssignmentResult, OrangeAssignment]):
     model = OrangeAssignmentResult
@@ -39,6 +55,16 @@ class OrangeCheckAdmin(PortalModelAdmin[OrangeCheck]):
     list_display = ("title", "scheduled_at", "created_by", "created_at")
     search_fields = ("title",)
     inlines = [OrangeCheckCriterionInline]
+
+    def get_readonly_fields(self, request: HttpRequest, obj: OrangeCheck | None = None) -> tuple[str, ...]:
+        return ("max_points", "rubric_editor") if _has_grading_work(obj) else ()
+
+    @admin.display(description="Scoring rubric")
+    def rubric_editor(self, obj: OrangeCheck) -> str:
+        return format_html(
+            '<a href="{}">Edit the rubric in the Orange Team portal</a>',
+            reverse("orange_team:check_edit", args=[obj.pk]),
+        )
 
 
 def _grading_roster() -> str:
@@ -70,6 +96,11 @@ class OrangeAssignmentAdmin(PortalModelAdmin[OrangeAssignment]):
     list_filter = ("status",)
     search_fields = ("user__username", "team__team_name")
     inlines = [OrangeAssignmentResultInline]
+
+    def get_readonly_fields(self, request: HttpRequest, obj: OrangeAssignment | None = None) -> tuple[str, ...]:
+        if obj and obj.uses_historical_score:
+            return ("orange_check", "status", "score")
+        return ("orange_check",) if obj else ()
 
 
 @admin.register(OrangeFollowUp)

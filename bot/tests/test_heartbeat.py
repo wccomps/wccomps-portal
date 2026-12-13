@@ -74,13 +74,25 @@ def test_chat_health_module_exit_codes(hb_dir, discord_only):
     assert fresh.returncode == 0, fresh.stdout + fresh.stderr
 
 
-def test_a_closed_bot_stops_its_loops_beating(hb_dir):
+async def test_a_closed_bot_stops_its_queue_beating(hb_dir, monkeypatch):
     bot = _open_bot()
     bot.is_closed.return_value = True
 
-    heartbeat.record("queue-discord", lambda: not bot.is_closed())
+    polled = asyncio.Event()
 
-    assert not (hb_dir / "queue-discord").exists()
+    async def handle(_task: object) -> None:
+        polled.set()
+        await asyncio.Future()
+
+    processor = _queue(monkeypatch, ["pending"], handle, bot=bot)
+    processor.start()
+    try:
+        await asyncio.wait_for(polled.wait(), 5)
+        assert not (hb_dir / heartbeat.QUEUE_DISCORD).exists()
+    finally:
+        processor.stop()
+        with pytest.raises(asyncio.CancelledError):
+            await processor.task
 
 
 @pytest.fixture
@@ -98,26 +110,35 @@ async def test_the_dashboard_beats_only_after_a_successful_pass(work_fails, beat
     dashboard = unified_dashboard.UnifiedDashboard(_open_bot())
     dashboard.bot.wait_until_ready = AsyncMock()
 
+    passed = asyncio.Event()
+
     async def work() -> None:
-        dashboard.running = False
         if work_fails:
             raise RuntimeError("db down")
 
+    async def cadence(_seconds: float) -> None:
+        passed.set()
+        await asyncio.Future()
+
     monkeypatch.setattr(unified_dashboard, "recycle_db_connection", AsyncMock())
     monkeypatch.setattr(dashboard, "_pass", work)
-    monkeypatch.setattr(unified_dashboard.asyncio, "sleep", AsyncMock())
-    dashboard.running = True
-
-    await dashboard._dashboard_loop()
+    monkeypatch.setattr(unified_dashboard.asyncio, "sleep", cadence)
+    dashboard.start()
+    try:
+        await asyncio.wait_for(passed.wait(), 5)
+    finally:
+        dashboard.stop()
+        with pytest.raises(asyncio.CancelledError):
+            await dashboard.task
 
     assert beats == ([] if work_fails else ["dashboard"])
 
 
-def _queue(monkeypatch, pending: list[object], handle) -> object:
+def _queue(monkeypatch, pending: list[object], handle, *, bot=None) -> object:
     from bot import discord_queue
     from core import task_queue
 
-    processor = discord_queue.DiscordQueueProcessor(_open_bot())
+    processor = discord_queue.DiscordQueueProcessor(_open_bot() if bot is None else bot)
     monkeypatch.setattr(task_queue, "recycle_db_connection", AsyncMock())
     monkeypatch.setattr(processor, "recover_stranded", AsyncMock())
     monkeypatch.setattr(processor, "_process_task", handle)

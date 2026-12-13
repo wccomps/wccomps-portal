@@ -55,8 +55,8 @@ async function wcPost(url, data = {}) {
     return response.json();
 }
 
-/** POST and read NDJSON stream. Calls onProgress(msg) per line, onDone(msg) for {done:true}. */
-async function wcStream(url, data, onProgress, onDone) {
+/** POST and read NDJSON to EOF, reporting progress and returning the terminal message. */
+async function wcStream(url, data, onProgress) {
     const response = await fetch(url, {
         method: 'POST',
         // Asking for JSON gets a refusal's reason as JSON on any browser (core.errors.wants_json_error)
@@ -68,37 +68,27 @@ async function wcStream(url, data, onProgress, onDone) {
         const refusal = await response.json().catch(() => ({}));
         throw new Error(refusal.error || 'the server answered ' + response.status);
     }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
     let buffer = '';
-    let sawDone = false;
+    let terminal;
     const handleLine = (line) => {
         if (!line.trim()) return;
         const msg = JSON.parse(line);
         if (msg.done) {
-            sawDone = true;
-            onDone(msg);
+            terminal = msg;
         } else {
             onProgress(msg);
         }
     };
-    while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
-            buffer += decoder.decode();
-            handleLine(buffer);
-            break;
-        }
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop();
-        for (const line of lines) {
-            handleLine(line);
+    if (response.body) {
+        for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+            const lines = (buffer + chunk).split('\n');
+            buffer = lines.pop();
+            for (const line of lines) handleLine(line);
         }
     }
-    if (!sawDone) {
-        throw new Error('Stream ended unexpectedly');
-    }
+    handleLine(buffer);
+    if (!terminal) throw new Error('Stream ended unexpectedly');
+    return terminal;
 }
 
 /** Keeps a ToggleButtonSelect(Multiple)'s buttons and hidden select in step; each click fires the select's change. */
@@ -163,6 +153,7 @@ function progressMixin() {
  * @param {string} url: the POST endpoint; a call can name another with { url }.
  */
 function actionMixin(url) {
+    let toastTimeout;
     return compose(toastMixin(), {
         loading: false,
 
@@ -172,23 +163,34 @@ function actionMixin(url) {
 
         // Posts the action and shows its message; returns the response, or null if the request failed. A success
         // reloads the page (so it shows what is stored now) unless reload is false: a result to keep on screen.
-        async doAction(action, data = {}, { reload = true, url: target = url } = {}) {
+        doAction(action, data = {}, { reload = true, url: target = url } = {}) {
+            return this.runAction(() => wcPost(target, { action, ...data }), reload ? 1500 : 0);
+        },
+
+        async runAction(request, reloadDelay) {
             this.loading = true;
+            clearTimeout(toastTimeout);
             this.message = '';
-            let result = null;
             try {
-                result = await wcPost(target, { action, ...data });
-                this.message = result.success ? result.message : (result.error || result.message || 'Action failed');
+                const result = await request();
+                const message = result.success ? result.message : (result.error || result.message || 'Action failed');
+                this.message = message;
                 this.messageType = result.success ? 'success' : 'error';
-                if (result.success && reload) setTimeout(() => location.reload(), 1500);
+                // A failure stays until the next action: it says what didn't happen.
+                if (result.success) {
+                    if (reloadDelay) setTimeout(() => location.reload(), reloadDelay);
+                    toastTimeout = setTimeout(() => {
+                        if (this.messageType === 'success' && this.message === message) this.message = '';
+                    }, 5000);
+                }
+                return result;
             } catch (e) {
                 this.message = 'Request failed: ' + e.message;
                 this.messageType = 'error';
+                return null;
+            } finally {
+                this.loading = false;
             }
-            this.loading = false;
-            // A failure stays until the next action: it says what didn't happen
-            if (this.messageType === 'success') setTimeout(() => { this.message = ''; }, 5000);
-            return result;
         },
     });
 }
@@ -211,41 +213,21 @@ function streamMixin(url) {
         // request failed. A success reloads the page unless reload is false, as with doAction.
         async doStreamAction(action, extraData = {}, { reload = true } = {}) {
             this.streamAction = action;
-            this.loading = true;
-            this.message = '';
             this.progressStep = 'Starting...';
             this.progressCurrent = 0;
             this.progressTotal = 1;
             this.progressFailed = 0;
-            let done = null;
-
-            try {
-                await wcStream(
-                    url,
-                    { action, ...extraData },
-                    (msg) => {
-                        this.progressStep = msg.step;
-                        this.progressCurrent = msg.current;
-                        this.progressTotal = msg.total;
-                        if (!msg.ok) this.progressFailed++;
-                    },
-                    (msg) => {
-                        done = msg;
-                        this.message = msg.message;
-                        this.messageType = msg.success ? 'success' : 'error';
-                        if (msg.success && reload) setTimeout(() => location.reload(), 2000);
-                    },
-                );
-            } catch (e) {
-                this.message = 'Request failed: ' + e.message;
-                this.messageType = 'error';
-            }
-
-            this.loading = false;
+            const result = await this.runAction(
+                () => wcStream(url, { action, ...extraData }, (msg) => {
+                    this.progressStep = msg.step;
+                    this.progressCurrent = msg.current;
+                    this.progressTotal = msg.total;
+                    if (!msg.ok) this.progressFailed++;
+                }),
+                reload ? 2000 : 0,
+            );
             if (!this.message) this.progressTotal = 0;
-            // A failure stays until the next action: it says what didn't happen
-            if (this.messageType === 'success') setTimeout(() => { this.message = ''; }, 5000);
-            return done;
+            return result;
         },
     });
 }

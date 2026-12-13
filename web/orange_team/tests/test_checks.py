@@ -312,11 +312,14 @@ class TestCheckDelete:
         assignment = OrangeAssignment.objects.create(
             orange_check=check, user=user, team=team, score=5, status="submitted"
         )
+        OrangeTeamScore.objects.create(
+            orange_check=check, team=team, description="Linked adjustment", points_awarded=2, is_approved=True
+        )
 
         client = Client()
         client.force_login(User.objects.get(username="gold1"))
         client.post(f"/orange-team/assignments/{assignment.pk}/approve/")
-        assert OrangeTeamScore.objects.filter(orange_check=check, team=team).exists()
+        assert OrangeAssignment.objects.published().filter(pk=assignment.pk).exists()
         response = client.post(f"/orange-team/checks/{check.pk}/delete/")
 
         assert response.status_code == 302

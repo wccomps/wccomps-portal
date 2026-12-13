@@ -26,6 +26,7 @@ from django.db.models import Q, QuerySet
 from django.utils import timezone
 from registration.locks import school_list_lock
 
+from core.heartbeat import beat
 from core.task_queue import lock_running_task
 from scoring.dispatch import address_conflicts_with_other_schools, scorecard_wire_address
 from scoring.models import ScorecardAttempt, ScorecardDelivery, ScorecardDispatch, ScorecardPayload
@@ -362,9 +363,8 @@ async def _io[**P, R](func: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -
 class ScorecardSender:
     """The sole worker's sender; serialize the first SMTP login for each dispatch revision."""
 
-    def __init__(self, on_progress: Callable[[], None]) -> None:
+    def __init__(self) -> None:
         self._gates: dict[int, _LoginGate] = {}
-        self._on_progress = on_progress
 
     @staticmethod
     @sync_to_async
@@ -395,7 +395,8 @@ class ScorecardSender:
         context = copy_context()
 
         def progress() -> None:
-            loop.call_soon_threadsafe(self._on_progress, context=context)
+            # SMTP runs on executor threads; write the queue heartbeat on the event loop in its bound context.
+            loop.call_soon_threadsafe(beat, context=context)
 
         relay = await _io(_open_connection, progress)
         if isinstance(relay, _Outcome):
@@ -415,13 +416,13 @@ class ScorecardSender:
         job = await _load_job(card_id, task_id)
         if job is None:
             return
-        self._on_progress()
+        beat()
         try:
             pdf = await _io(render_pdf, job.payload.pdf_html)
         except Exception:
             await _render_failed(job)
             return
-        self._on_progress()
+        beat()
         gate = self._gates.setdefault(job.dispatch_id, _LoginGate())
         relay = None
         try:
@@ -447,7 +448,7 @@ class ScorecardSender:
                         continue
                     outcome = await _io(_send_body, relay.smtp, data)
                     await _finish(job, attempt, Status.SENDING, outcome)
-                self._on_progress()
+                beat()
                 if outcome.status != Status.ACCEPTED:
                     relay.smtp.close()
                     relay = None

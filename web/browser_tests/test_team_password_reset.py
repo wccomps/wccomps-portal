@@ -24,6 +24,7 @@ def test_reset_password_shows_the_new_password_without_reloading(live_server, pw
     page.on("dialog", lambda dialog: dialog.accept())
 
     try:
+        page.clock.install()
         with patch(
             "core.admin_views.teams.reset_team_credentials",
             return_value=Changed("New-Pass-9!", sessions_found=0, followup=SignedOut(0)),
@@ -32,7 +33,7 @@ def test_reset_password_shows_the_new_password_without_reloading(live_server, pw
             with page.expect_response(lambda r: r.url.endswith("/action/")):
                 page.get_by_role("button", name="Reset Password").click()
             page.get_by_text("New-Pass-9!").wait_for()
-            page.wait_for_timeout(4000)
+            page.clock.run_for(6000)
             assert page.get_by_text("New-Pass-9!").is_visible(), (
                 "the password must stay up (Reset Team reloads after 3s)"
             )
@@ -56,6 +57,7 @@ def test_reset_team_keeps_the_password_up_and_hides_the_unlinked_members(live_se
     page.on("dialog", lambda dialog: dialog.accept())
 
     try:
+        page.clock.install()
         with patch(
             "core.admin_views.teams.reset_team",
             return_value=TeamReset(Changed("Team-Pass-7!", sessions_found=0, followup=SignedOut(1)), True),
@@ -65,7 +67,7 @@ def test_reset_team_keeps_the_password_up_and_hides_the_unlinked_members(live_se
             with page.expect_response(lambda r: r.url.endswith("/action/")):
                 page.get_by_role("button", name="Reset Team").click()
             page.get_by_text("Team-Pass-7!").wait_for()
-            page.wait_for_timeout(4000)
+            page.clock.run_for(6000)
             assert page.get_by_text("Team-Pass-7!").is_visible(), (
                 "Reset Team used to reload after 3s, wiping the password"
             )
@@ -152,6 +154,7 @@ def test_competition_reset_passwords_keeps_the_csv_and_its_download(live_server,
     page.on("dialog", lambda dialog: dialog.accept())
 
     try:
+        page.clock.install()
         with (
             patch("core.authentik_utils.AuthentikManager"),
             patch(
@@ -166,7 +169,7 @@ def test_competition_reset_passwords_keeps_the_csv_and_its_download(live_server,
                 page.get_by_role("button", name="Reset Passwords").click()
             csv = page.locator("textarea[readonly]")
             csv.wait_for()
-            page.wait_for_timeout(4000)
+            page.clock.run_for(6000)
             assert "Csv-Pass-3!" in csv.input_value(), "the CSV must stay up"
             with page.expect_download() as download:
                 page.get_by_role("button", name="Download CSV").click()
@@ -191,6 +194,7 @@ def test_competition_reset_passwords_partial_failure_keeps_the_error_and_the_csv
     page.on("dialog", lambda dialog: dialog.accept())
 
     try:
+        page.clock.install()
         with (
             patch("core.authentik_utils.AuthentikManager"),
             patch(
@@ -204,7 +208,7 @@ def test_competition_reset_passwords_partial_failure_keeps_the_error_and_the_csv
                 page.get_by_role("button", name="Reset Passwords").click()
             csv = page.locator("textarea[readonly]")
             csv.wait_for()
-            page.wait_for_timeout(6000)
+            page.clock.run_for(6000)
             assert "Csv-Pass-3!" in csv.input_value()
             assert page.get_by_text("team04: User team04 not found").is_visible(), "the failure must not fade"
     finally:

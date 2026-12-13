@@ -7,17 +7,25 @@ doesn't exist is reported and not retried."""
 import logging
 from collections.abc import Mapping
 from datetime import datetime
-from typing import TypedDict, assert_never
+from typing import assert_never
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
 
 from chat.zulip.client import ZulipClient, ZulipError
-from chat.zulip.markup import fit, quiet, to_zulip, zulip_time
+from chat.zulip.markup import quiet, to_zulip, zulip_time
 from chat.zulip.naming import team_broadcast_stream, team_stream, ticket_topic
-from core.broadcast import AllTeams, Announcements, Teams, parse_broadcast_target, target_teams
+from core.broadcast import (
+    AllTeams,
+    Announcements,
+    BroadcastProgress,
+    BroadcastState,
+    Teams,
+    parse_broadcast_target,
+    target_teams,
+)
 from core.chat_notices import Card, Field, category_name, status_card, ticket_fields, ticket_update
-from core.heartbeat import QUEUE_ZULIP, beat, beat_for
+from core.heartbeat import QUEUE_ZULIP, beat
 from core.models import CompetitionConfig, QueuedTask
 from core.queued_tasks import (
     BroadcastMessage,
@@ -31,7 +39,7 @@ from core.queued_tasks import (
 )
 from core.task_backends import TaskBackend
 from core.task_queue import QueueProcessor, StepsState, TaskProgress, _target
-from core.utils import announcement, split_message
+from core.utils import announcement, fit, split_message
 from ticketing.models import Ticket, TicketComment
 from ticketing.utils import relay_parts, ticket_url
 
@@ -45,21 +53,12 @@ STATUS_TOPIC = "competition status"
 MISSING_STREAMS = "No Zulip stream for teams {teams}. Create the streams, then send it again to those teams."
 
 
-class BroadcastState(TypedDict, total=False):
-    """A broadcast's progress: the team numbers reached, and those refused for good (the number as a string, JSON's
-    key) with why."""
-
-    reached: list[int]
-    refused: dict[str, str]
-
-
 class ZulipQueueProcessor(QueueProcessor[ChatNotice]):
     backend = TaskBackend.ZULIP
     heartbeat_name = QUEUE_ZULIP
 
     def __init__(self, client: ZulipClient) -> None:
-        # on_start binds the loop's task to the heartbeat, so beat() in a broadcast advances it too
-        super().__init__(on_start=beat_for, on_pass=beat)
+        super().__init__()
         self.client = client
 
     async def report(self, message: str) -> None:
@@ -168,12 +167,11 @@ class ZulipQueueProcessor(QueueProcessor[ChatNotice]):
             case AllTeams() | Teams():
                 teams, not_found = await target_teams(target)
 
-        state = progress.state
-        reached, refused = state.setdefault("reached", []), state.setdefault("refused", {})
+        recipients_done = BroadcastProgress(progress)
         content = announcement(payload.sender, quiet(payload.message))
         for team in teams:
             number = team.team_number
-            if number in reached or str(number) in refused:
+            if recipients_done.settled(number):
                 continue
             # A cancelled start scrubs and fails its broadcast: the teams not reached yet get nothing
             if not await progress.still_running():
@@ -182,13 +180,12 @@ class ZulipQueueProcessor(QueueProcessor[ChatNotice]):
                 topic = settings.ZULIP_TEAM_BROADCAST_TOPIC.format(number=number)
                 await self._send(team_broadcast_stream(number), topic, content)
             except PermanentTaskError as e:
-                refused[str(number)] = str(e)
+                await recipients_done.refuse(number, str(e))
             else:
-                reached.append(number)
-            await progress.saved()
+                await recipients_done.reach(number)
             beat()
 
-        missing = sorted(int(number) for number in refused)
+        missing = sorted(int(number) for number in recipients_done.refused)
         problems = []
         if not_found:
             problems.append(f"Not found: {', '.join(f'Team {number:02d}' for number in not_found)}")
@@ -198,7 +195,7 @@ class ZulipQueueProcessor(QueueProcessor[ChatNotice]):
         if problems:
             notice = "\n".join([f"Broadcast from {payload.sender} to {payload.target}:", *problems])
             await self._send_ops(notice, TaskProgress.in_memory(StepsState()))
-        return {"delivered": list(reached), "missing": missing, "not_found": not_found}
+        return {"delivered": recipients_done.reached.copy(), "missing": missing, "not_found": not_found}
 
 
 def _field_lines(fields: list[Field]) -> list[str]:

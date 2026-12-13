@@ -198,11 +198,14 @@ def test_retry_pending_shows_for_sent_packets_with_pending_teams(current_event, 
     assert "1 pending" in content
 
 
-def test_retry_pending_sends_a_completed_packets_pending_teams(current_event):
+def test_retry_pending_sends_a_completed_packets_pending_teams(current_event, gold_team_user):
     packet = _packet(current_event)
     PacketDistribution.objects.create(packet=packet, team=_team_with_school(1), email_status="pending")
 
-    result = _done(list(PacketDistributionService().stream_retry_pending(packet)))
+    client = Client()
+    client.force_login(gold_team_user)
+    response = client.post(reverse("packet_action", args=[packet.pk]), {"action": "resend_pending"})
+    result = _done(b"".join(response.streaming_content).splitlines())
 
     assert result["success"] is True
     assert [message.to for message in mail.outbox] == [["team1@example.edu"]]

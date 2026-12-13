@@ -213,20 +213,6 @@ class PacketDistributionServiceTestCase(TestCase):
 
         mock_email_class.return_value.send.assert_not_called()
 
-    @patch("packets.services.PacketDistributionService.send_packet_email")
-    def test_distribute_packet(self, mock_send_email):
-        """Test distributing packet."""
-        result = self.service.distribute_packet(self.packet)
-
-        # Verify distributions created
-        self.assertEqual(result["created"], 3)
-        self.assertEqual(PacketDistribution.objects.count(), 3)
-
-        # Verify packet marked as distributing then completed
-        self.packet.refresh_from_db()
-        self.assertEqual(self.packet.status, "completed")
-        self.assertIsNotNone(self.packet.actual_distribution_time)
-
 
 class PacketCompletesItselfTestCase(TestCase):
     """The last successful send completes the packet, whoever is (or isn't) watching the stream."""

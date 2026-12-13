@@ -1,0 +1,24 @@
+{# Keep the PDF free of the portal's module and table scroll wrappers. #}
+<c-vars title="" id="" aria_label="" print_layout="false" />
+{% if print_layout == "true" %}
+    <h2>{{ title }}</h2>
+    {% if headers %}
+        <table id="{{ id }}" aria-label="{{ aria_label }}">
+            <thead>{{ headers }}</thead>
+            <tbody>{{ slot }}</tbody>
+        </table>
+    {% else %}
+        {{ slot }}
+    {% endif %}
+{% else %}
+    <c-module :title="title">
+        {% if headers %}
+            <c-table :id="id" :aria_label="aria_label">
+                <c-slot name="headers">{{ headers }}</c-slot>
+                {{ slot }}
+            </c-table>
+        {% else %}
+            {{ slot }}
+        {% endif %}
+    </c-module>
+{% endif %}

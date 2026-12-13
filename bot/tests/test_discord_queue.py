@@ -1,5 +1,7 @@
 """Tests for Discord queue processing and retry logic."""
 
+import asyncio
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -12,6 +14,7 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
 
 from bot.discord_queue import DiscordQueueProcessor, PermanentTaskError
+from core import heartbeat
 from core.models import QueuedTask
 from core.queued_tasks import PostTicketUpdate, SyncMemberRoles, SyncRoles
 from team.models import Team
@@ -514,17 +517,32 @@ class TestDiscordQueueOrdering:
         await QueuedTask.objects.all().adelete()
         for i in range(3):
             await QueuedTask.objects.acreate(task_type="log_to_channel", payload={"message": f"Slow {i}"})
+        mock_bot_with_guild.is_closed.return_value = False
         beats: list[int] = []
         handled: list[str] = []
+        batch_done = asyncio.Event()
 
         async def slow(bot: Any, message: str) -> None:
             handled.append(message)
 
+        def record(name: str, alive: Callable[[], bool]) -> None:
+            if name == heartbeat.QUEUE_DISCORD and alive():
+                beats.append(len(handled))
+                if len(beats) == 4:
+                    batch_done.set()
+
         with (
             patch("bot.discord_queue.log_to_ops_channel", side_effect=slow),
-            patch.object(processor, "on_pass", side_effect=lambda: beats.append(len(handled))),
+            patch("core.heartbeat.record", side_effect=record),
         ):
-            await processor.process_pending()
+            processor.start()
+            assert processor.task is not None
+            try:
+                await asyncio.wait_for(batch_done.wait(), 5)
+            finally:
+                processor.stop()
+                with pytest.raises(asyncio.CancelledError):
+                    await processor.task
 
         assert beats == [0, 1, 2, 3]
 

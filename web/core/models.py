@@ -41,7 +41,7 @@ class UserGroupsQuerySet(models.QuerySet["UserGroups"]):
 
 class UserGroups(models.Model):
     """
-    Stores Authentik groups for a user. Refreshed on every login and by the bot every 5 minutes.
+    Stores Authentik groups for a user. Refreshed on every login and by the worker every 5 minutes.
 
     This is the single source of truth for user permissions. A disabled account keeps its groups (they decide its
     team's Discord roles) but holds no permission_groups.

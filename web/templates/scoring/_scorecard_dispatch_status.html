@@ -59,7 +59,7 @@
                                       formaction="{% url 'scoring:queue_scorecard_delivery' %}"
                                       variant="primary"
                                       aria-describedby="scorecard-bulk-draft"
-                                      data-question="Send scorecards to eligible school contacts? Edited addresses and addresses with previous delivery records are skipped.">
+                                      data-question="Send scorecards to eligible school contacts? Edited addresses and addresses with previous delivery records are skipped.{% if overview.dispatch.legacy %} Contacts with unrecorded mail could receive a second copy.{% endif %}">
                                 Send Scorecards
                             </c-button>
                         </c-form>

@@ -297,12 +297,9 @@ queue Zulip fills with the messages in the streams the bot is subscribed to, so 
    Third-party actions are pinned to commit SHAs and base images to digests (`web/core/tests/test_python_pin.py`), and
    the image runs as uid 1001, not root (`Dockerfile`). Each web container migrates under a Postgres advisory lock, so
    replicas take turns (`web/core/management/commands/prepare_database.py` `Command.handle`).
-   Before mixing sender versions, block POSTs to the bulk, resume and team mail routes, including the team
-   `address/` action (`web/scoring/urls.py`) and both retired `team/<number>/scorecard/email/send/` and
-   `team/<number>/school/<school_id>/scorecard/email/send/` paths under `/scoring/`.
-   Drain requests already accepted by the old web replicas, then wait for detached sends before migrating or
-   retiring those replicas. A route hold does not stop queued or in-flight work; drain or reconcile it before
-   rolling back the worker. Reopen only after migration and replacement.
+   Keep scorecard mail submissions blocked across sender upgrades and rollbacks until old sends are accounted
+   for and only the intended web and worker versions are serving. A route hold does not stop queued or in-flight
+   work. Follow the [scorecard delivery cutover checklist](docs/self-hosting.md#scorecard-delivery).
 4. A separate private GitOps repository pins that tag; production changes only when a person merges the tag bump there.
    Production secrets live there (a chat backend's credentials, `DISCORD_BOT_TOKEN` or the `ZULIP_*` settings, among
    them), never in this repository. Its configmap also sets the group names, team accounts,

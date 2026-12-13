@@ -17,6 +17,7 @@ from core.auth_utils import require_permission
 from .. import export
 from ..calculator import compute_standings, get_leaderboard
 from ..dispatch import (
+    ADDRESS_LIMIT,
     DispatchConflictError,
     DispatchOverview,
     delivery_action,
@@ -77,7 +78,7 @@ def _dispatch_context(overview: DispatchOverview) -> dict[str, object]:
         "address_count": addresses,
         "sent_count": sent,
         "attention_count": attention,
-        "address_limit": ScorecardDeliveryActionForm.address_limit,
+        "address_limit": ADDRESS_LIMIT,
         "can_queue": any(row.bulk_recipients for row in overview.rows),
         "dispatch_form": ScorecardDispatchForm() if overview.live else None,
     }
