@@ -42,6 +42,15 @@ class OrangeAssignmentResultInline(PortalTabularInline[OrangeAssignmentResult, O
     model = OrangeAssignmentResult
     extra = 0
 
+    def has_add_permission(self, request: HttpRequest, obj: OrangeAssignment | None = None) -> bool:
+        return not (obj and obj.status_info.scored) and super().has_add_permission(request, obj)
+
+    def has_change_permission(self, request: HttpRequest, obj: OrangeAssignment | None = None) -> bool:
+        return not (obj and obj.status_info.scored) and super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request: HttpRequest, obj: OrangeAssignment | None = None) -> bool:
+        return not (obj and obj.status_info.scored) and super().has_delete_permission(request, obj)
+
 
 @admin.register(OrangeCheckIn)
 class OrangeCheckInAdmin(PortalModelAdmin[OrangeCheckIn]):
@@ -79,13 +88,14 @@ class _AssignmentAdminForm(forms.ModelForm[OrangeAssignment]):
         cleaned = super().clean() or {}
         if not try_school_list_read_lock():
             raise forms.ValidationError(SCHOOL_LIST_BUSY)
-        team = cleaned.get("team")
+        team = self.instance.team if self.instance.status_info.scored else cleaned.get("team")
         if not constant_time_compare(cleaned.get("roster", ""), _grading_roster()) or (
             self.instance.pk and team != self.instance.team
         ):
             raise forms.ValidationError("The team or school changed. Reload before grading.")
         if team and Event.objects.omitted_slots().filter(pk=team.pk).exists():
-            self.add_error("team", "This team has no school in the locked event roster.")
+            field = "team" if "team" in self.fields else None
+            self.add_error(field, "This team has no school in the locked event roster.")
         if (
             self.instance.pk
             and not OrangeAssignment.objects.select_for_update()
@@ -106,12 +116,17 @@ class OrangeAssignmentAdmin(PortalModelAdmin[OrangeAssignment]):
 
     def get_readonly_fields(self, request: HttpRequest, obj: OrangeAssignment | None = None) -> tuple[str, ...]:
         fields = ("status", "submitted_at", "reviewed_at", "reviewed_by")
+        if obj and obj.status_info.scored:
+            return (*fields, "orange_check", "team", "user", "score")
         return (*fields, "orange_check") if obj else fields
 
-    def has_change_permission(self, request: HttpRequest, obj: OrangeAssignment | None = None) -> bool:
-        if obj and obj.status_info.scored:
-            return False
-        return super().has_change_permission(request, obj)
+    def save_model(
+        self, request: HttpRequest, obj: OrangeAssignment, form: forms.ModelForm[OrangeAssignment], change: bool
+    ) -> None:
+        if obj.status_info.scored:
+            obj.save(update_fields=["notes", "evaluator_notes"])
+        else:
+            super().save_model(request, obj, form, change)
 
 
 @admin.register(OrangeFollowUp)

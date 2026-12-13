@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 from django.contrib.auth.models import User
+from django.contrib.messages import get_messages
 from django.core import mail
 from django.test import Client
 from django.urls import reverse
@@ -94,6 +95,8 @@ def test_distributing_from_admin_records_delivery_and_completion(staff_client, c
         )
 
     assert response.status_code == 302
+    warnings = [str(message) for message in get_messages(response.wsgi_request) if message.tags == "warning"]
+    assert warnings == ([f"{packet.title}: 1 email(s) failed."] if missing_address else [])
     packet.refresh_from_db()
     unselected.refresh_from_db()
     assert packet.event == current_event

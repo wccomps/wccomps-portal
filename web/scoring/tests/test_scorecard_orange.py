@@ -130,6 +130,18 @@ def test_admin_rename_updates_live_approval_labels_but_not_authored_or_frozen_la
     assert b"by None" not in review.content
 
 
+@pytest.mark.parametrize("sort", ["-submitted_at", "submitted_at"])
+def test_undated_awards_follow_dated_scores(client, gold_team_user, sort):
+    team = Team.objects.create(team_number=7, team_name="Team 07")
+    check = OrangeCheck.objects.create(title="Phone support", max_points=12)
+    check.assignments.create(team=team, user=gold_team_user, status="approved", score=4)
+    _orange(team, "Separate adjustment", 1)
+    client.force_login(gold_team_user)
+    review = client.get(reverse("scoring:review_orange"), {"status": "approved", "sort": sort})
+    assert [row["source"] for row in review.context["page_obj"]] == ["adjustment", "assignment"]
+    assert b"Not recorded" in review.content
+
+
 def test_historical_approval_without_a_counting_record_stays_unscored(gold_team_user):
     check = OrangeCheck.objects.create(title="Legacy check", max_points=12)
     team = Team.objects.create(team_number=7, team_name="Team 07")

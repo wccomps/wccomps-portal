@@ -38,9 +38,9 @@ several replicas.
 ### Upgrading Orange grading
 
 Drain older processes before applying scoring migration 0056 and Orange migration 0013. Earlier approvals keep
-their recorded scores and descriptions. You can still edit labels, but not change the scoring rules for checks
-with those approvals. New approvals count directly from the assignment. In the Scoring export's `orange_checks`
-dataset, use the source and ID together to identify a score.
+their recorded scores and descriptions. On checks that still have an assignment approved before the upgrade,
+you can edit labels but not scoring rules. Newly approved assignments count directly toward scores. In the
+Scoring export's `orange_checks` dataset, use the source and ID together to identify a score.
 
 If an earlier score for the same team and check blocks approval, compare the original grading records first.
 Keep the existing award if it already covers that work. Only for a separate adjustment, check **Independent
@@ -502,7 +502,8 @@ its original school in School Info. Add schools and automatic assignment skip sl
 After a school change, reload the grading page or repeat an interrupted sync after verifying the assignments.
 
 Before upgrading an open event, stop roster and score changes, Close Out and mail while replacing processes.
-Drain the old web, worker and chat processes. Before registration migration 0021, compare any flagged slots
+Drain the old web, worker and chat processes. If upgrading from before registration migration 0020, stop at
+`python web/manage.py migrate registration 0020`. Before continuing to 0021, compare flagged slots
 (`needs_score_review`) against the original roster and grading records. A roster locked at upgrade records
 the assignment then, not who earned earlier scores. Resolve differences before proceeding. Migration 0021
 removes the flag and clears reusable bulk copies for flagged assignments on the open event. Queued and previous

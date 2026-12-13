@@ -457,9 +457,13 @@ def test_stale_admin_grade_cannot_follow_a_reassigned_slot(admin_site_client, or
     assignment.status = "approved"
     assignment.score = 5
     assignment.save()
-    assert admin_site_client.post(page, {**data, "status": "pending", "score": "0"}).status_code == 403
+    correction = {**data, "status": "pending", "score": "0", "evaluator_notes": "Clarified"}
+    correction.pop("results-0-met")
+    assert admin_site_client.post(page, correction).status_code == 302
     assignment.refresh_from_db()
-    assert (assignment.status, assignment.score) == ("approved", 5)
+    result.refresh_from_db()
+    assert result.met
+    assert (assignment.status, assignment.score, assignment.evaluator_notes) == ("approved", 5, "Clarified")
 
 
 def test_django_still_fails_on_a_text_prefill_for_a_date(admin_user: User) -> None:

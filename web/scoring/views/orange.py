@@ -3,7 +3,7 @@ from typing import cast
 from django.contrib import messages
 from django.contrib.auth.models import User
 from django.core.paginator import Paginator
-from django.db.models import Q, QuerySet
+from django.db.models import F, Q, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_http_methods
@@ -59,9 +59,10 @@ def review_orange(request: HttpRequest) -> HttpResponse:
 
     sort_by = requested_sort(request, ("submitted_at", "team__team_number", "points_awarded"), "-submitted_at")
     order = sort_by.replace("team__team_number", "team_number") or "-submitted_at"
-    rows = orange_score_rows(adjustments, published, search=filters["search"]).order_by(
-        order, "-submitted_at", "source", "id"
-    )
+    submitted = F("submitted_at")
+    date_order = submitted.asc(nulls_last=True) if order == "submitted_at" else submitted.desc(nulls_last=True)
+    ordering = (date_order,) if order.lstrip("-") == "submitted_at" else (order, date_order)
+    rows = orange_score_rows(adjustments, published, search=filters["search"]).order_by(*ordering, "source", "id")
     page_obj = Paginator(rows, 50).get_page(request.GET.get("page"))
 
     context = {

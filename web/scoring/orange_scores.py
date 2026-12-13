@@ -29,7 +29,7 @@ class OrangeScoreRow(TypedDict):
 def orange_score_rows(
     adjustments: QuerySet[OrangeTeamScore], assignments: QuerySet[OrangeAssignment], *, search: str = ""
 ) -> QuerySet[OrangeTeamScore, OrangeScoreRow]:
-    """Project independent score records and published assignments into one read-only list."""
+    """Project separately stored scores and published assignments into one read-only list."""
     checks = OrangeCheck.objects.with_max_score().filter(pk=OuterRef("orange_check_id"))
     details = {
         "check_title": F("orange_check__title"),

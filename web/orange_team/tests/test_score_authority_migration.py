@@ -2,6 +2,7 @@ import pytest
 from django.db import connection
 from django.db.migrations.exceptions import IrreversibleError
 from django.db.migrations.executor import MigrationExecutor
+from django.urls import reverse
 from django.utils import timezone
 from scoring.models import OrangeTeamScore
 from scoring.views.leaderboard import _scorecard_context
@@ -17,7 +18,7 @@ AFTER = [("orange_team", "0013_assignment_score_authority")]
 
 
 @pytest.mark.django_db(transaction=True)
-def test_cutover_keeps_historical_scores_without_assuming_where_they_came_from(client, gold_team_user):
+def test_cutover_keeps_historical_scores_without_assuming_where_they_came_from(client, gold_team_user, admin_user):
     check = OrangeCheck.objects.create(title="Phone test", max_points=20)
     team = Team.objects.create(team_number=1, team_name="Team 01")
     pending_team = Team.objects.create(team_number=2, team_name="Team 02")
@@ -66,8 +67,22 @@ def test_cutover_keeps_historical_scores_without_assuming_where_they_came_from(c
         assert _scorecard_context(3)["orange_total"] == 6
         orphan.refresh_from_db()
         assert not orphan.independent_adjustment
-        orphan.independent_adjustment = True
-        orphan.save(update_fields=["independent_adjustment"])
+        client.force_login(admin_user)
+        change = reverse("admin:scoring_orangeteamscore_change", args=[orphan.pk])
+        data = {
+            "description": orphan.description,
+            "points_awarded": "6",
+            "is_approved": "on",
+            "team": team.pk,
+            "orange_check": "",
+        }
+        assert client.post(change, data).status_code == 302
+        orphan.refresh_from_db()
+        assert (orphan.team, orphan.orange_check, orphan.independent_adjustment) == (orphan_team, check, False)
+        assert client.post(change, {**data, "independent_adjustment": "on"}).status_code == 302
+        orphan.refresh_from_db()
+        assert orphan.independent_adjustment and orphan.submitted_by is None
+        client.force_login(grader)
         assert client.post(url).status_code == 302
         assert _scorecard_context(3)["orange_total"] == 11
 
