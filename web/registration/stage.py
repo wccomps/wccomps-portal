@@ -169,7 +169,7 @@ def freeze_roster(event: Event) -> str:
     earlier = _teams_with_evidence(play)
     if earlier.exclude(pk__in=assignments.values("team_id")).exists():
         return (
-            "Some teams with scores or pending scoring have no school in this event. "
+            "Some teams with scoring or incident activity have no school in this event. "
             "Reconcile those slots before starting."
         )
     if not event.results.exists():

@@ -525,7 +525,7 @@ CASES = [
     FormCase(
         CloseOutForm,
         hints=lambda w: {
-            "confirm": YOLO,
+            "confirm": st.one_of(YOLO, st.sampled_from(("schools verified", " SCHOOLS VERIFIED "))),
             "open_event": st.sampled_from(("", str(w.open_event.pk))),
             "preview": st.one_of(st.just(""), st.text(alphabet="0123456789abcdef", min_size=64, max_size=64)),
             **NEW_EVENT_HINTS(w),

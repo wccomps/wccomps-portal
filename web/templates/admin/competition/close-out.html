@@ -81,6 +81,12 @@
         <template x-if="closeOutPreview">
             <div>
                 <h3 x-text="closeOutHeading"></h3>
+                <template x-if="closeOutRosterConfirmation">
+                    <p>
+                        The roster was not locked. Before closing out, verify that each live scorecard belongs to the
+                        school and team slot shown below.
+                    </p>
+                </template>
                 <ul>
                     <template x-for="label in closeOutSelected">
                         <li x-text="label"></li>

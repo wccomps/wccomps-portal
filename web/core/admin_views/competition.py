@@ -257,10 +257,12 @@ def _action_reset_passwords(request: HttpRequest, authentik_username: str) -> Js
     return JsonResponse({"success": result.complete, "message": result.summary(), "csv": csv_content})
 
 
-def _stream_close_out(target: Event | NewEvent, authentik_username: str, preview: str) -> Iterator[str]:
+def _stream_close_out(
+    target: Event | NewEvent, authentik_username: str, preview: str, roster_reviewed: bool
+) -> Iterator[str]:
     yield _progress("Closing out: freezing the results, then clearing the live data", 1, 1)
     try:
-        outcome = close_out_event(target, authentik_username, preview=preview)
+        outcome = close_out_event(target, authentik_username, preview=preview, roster_reviewed=roster_reviewed)
     except CloseOutError as e:
         yield ndjson_done(str(e), success=False)
         return
@@ -310,6 +312,9 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
             "event": str(stage.event.pk) if stage.event else "",
             "preview": preview,
             "selected": selected,
+            "roster_confirmation": (
+                CloseOutForm.ROSTER_CONFIRMATION if capture and capture.requires_roster_review else ""
+            ),
             "heading": "Saved school scorecards" if capture and capture.saved else "Current official school scorecards",
         }
     )
@@ -340,7 +345,14 @@ def _action_close_out_event(request: HttpRequest, authentik_username: str) -> St
             iter([ndjson_done(form.first_error(), success=False)]), content_type="application/x-ndjson"
         )
     return StreamingHttpResponse(
-        run_detached(_stream_close_out(form.target(), authentik_username, form.cleaned_data["preview"])),
+        run_detached(
+            _stream_close_out(
+                form.target(),
+                authentik_username,
+                form.cleaned_data["preview"],
+                form.cleaned_data["confirm"] == CloseOutForm.ROSTER_CONFIRMATION,
+            )
+        ),
         content_type="application/x-ndjson",
     )
 

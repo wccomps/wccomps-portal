@@ -10,6 +10,7 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.db import OperationalError, connection, transaction
 from django.template.loader import render_to_string
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import strip_tags
 from orange_team.models import OrangeCheck, OrangeCheckCriterion
@@ -136,6 +137,24 @@ def _settle(status: ScorecardAttempt.Status, address: str | None = None) -> Scor
     attempt.started_at = attempt.finished_at = timezone.now()
     attempt.save(update_fields=["status", "started_at", "finished_at"])
     return attempt
+
+
+def test_verifying_a_school_does_not_reuse_a_pre_review_card(event, client, gold_team_user):
+    assert _bulk(event, dispatch_overview().roster_token) == 1
+    first = _settle(ScorecardAttempt.Status.ACCEPTED)
+    event.team_assignments.update(needs_score_review=True)
+    ServiceScore.objects.update(service_points=Decimal("250"))
+    SchoolInfo.objects.update(secondary_email=SECONDARY)
+    assert not _row().bulk_recipients
+
+    client.force_login(gold_team_user)
+    roster = reverse("registration_event_detail", args=[event.pk])
+    client.post(roster, {"score_review": client.get(roster).context["score_review"]})
+    assert _bulk(event, dispatch_overview().roster_token) == 1
+    second = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
+    assert second.address == SECONDARY
+    assert "Total Score: 250.00" in second.payload.text_body
+    assert "Total Score: 400.00" in ScorecardAttempt.objects.get(pk=first.pk).payload.text_body
 
 
 @pytest.mark.parametrize("roster_state", LOCKED_ROSTER_STATES)

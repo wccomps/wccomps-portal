@@ -47,8 +47,8 @@ from orange_team.models import (
     scores_total_problem,
 )
 from orange_team.services import (
+    LockedScoringRoster,
     approve_assignment,
-    assignment_grading_problem,
     auto_assign_check,
     rebalance_unstarted,
     update_check_criteria,
@@ -516,14 +516,16 @@ def assignment_save(request: HttpRequest, assignment_id: int) -> HttpResponse:
     with transaction.atomic():
         if not try_school_list_read_lock():
             raise BadRequest(SCHOOL_LIST_BUSY)
-        assignment, moved = _locked_for(OrangeAssignment.objects.filter(user=user), "save", assignment_id)
+        assignment, moved = _locked_for(
+            OrangeAssignment.objects.filter(user=user).select_related("team"), "save", assignment_id
+        )
         posted = _criterion_result(request.body)
         if posted is None:
             raise BadRequest("Invalid data")
         criterion_id, met, points = posted
         if not moved:
             raise BadRequest("Assignment already submitted")
-        if problem := assignment_grading_problem(assignment):
+        if problem := LockedScoringRoster().problem(assignment.team):
             raise BadRequest(problem)
         result = get_object_or_404(
             OrangeAssignmentResult.objects.select_related("criterion"),
@@ -548,11 +550,13 @@ def assignment_submit(request: HttpRequest, assignment_id: int) -> HttpResponse:
     if not try_school_list_read_lock():
         messages.error(request, SCHOOL_LIST_BUSY)
         return redirect("orange_team:dashboard")
-    assignment, moved = _locked_for(OrangeAssignment.objects.filter(user=user), "submit", assignment_id)
+    assignment, moved = _locked_for(
+        OrangeAssignment.objects.filter(user=user).select_related("team"), "submit", assignment_id
+    )
     if not moved:
         messages.error(request, "Assignment already submitted.")
         return redirect("orange_team:dashboard")
-    if problem := assignment_grading_problem(assignment):
+    if problem := LockedScoringRoster().problem(assignment.team):
         messages.error(request, problem)
         return redirect("orange_team:dashboard")
 
@@ -672,7 +676,7 @@ def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse
             messages.error(request, "Only submitted assignments can be approved.")
             return redirect("orange_team:review_queue")
 
-        if problem := approve_assignment(assignment, user):
+        if problem := approve_assignment(assignment, user, LockedScoringRoster()):
             messages.error(request, problem)
             return redirect("orange_team:review_queue")
 
@@ -691,6 +695,7 @@ def assignment_bulk_approve(request: HttpRequest) -> HttpResponse:
     if not try_school_list_read_lock():
         messages.error(request, SCHOOL_LIST_BUSY)
         return redirect("orange_team:review_queue")
+    roster = LockedScoringRoster()
     return bulk_approve(
         request,
         field_name="assignment_ids",
@@ -699,7 +704,7 @@ def assignment_bulk_approve(request: HttpRequest) -> HttpResponse:
         .order_by("pk"),
         redirect_url="orange_team:review_queue",
         item_label="assignment",
-        on_item=lambda assignment: approve_assignment(assignment, user),
+        on_item=lambda assignment: approve_assignment(assignment, user, roster),
     )
 
 

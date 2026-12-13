@@ -3,8 +3,11 @@ from typing import Protocol
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
 from django.db.models import Count, JSONField, QuerySet
+from django.forms import ModelForm
 from django.http import HttpRequest, HttpResponse
 from django.utils.html import format_html
+from orange_team.services import LockedScoringRoster
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 
 from core.admin import PortalModelAdmin, PortalTabularInline
 from core.services.competition import run_lock
@@ -237,6 +240,16 @@ class OrangeTeamScoreAdmin(PortalModelAdmin[OrangeTeamScore]):
     list_filter = ["created_at"]
     search_fields = ["team__team_name", "description"]
     readonly_fields = ["created_at", "updated_at"]
+
+    def save_model(
+        self, request: HttpRequest, obj: OrangeTeamScore, form: ModelForm[OrangeTeamScore], change: bool
+    ) -> None:
+        # Django's change form transaction holds the roster lock through the save.
+        if not try_school_list_read_lock():
+            raise PermissionDenied(SCHOOL_LIST_BUSY)
+        if problem := LockedScoringRoster().problem(obj.team):
+            raise PermissionDenied(problem)
+        super().save_model(request, obj, form, change)
 
     @admin.display(description="Description")
     def description_short(self, obj: OrangeTeamScore) -> str:

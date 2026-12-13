@@ -104,12 +104,20 @@ class CloseOutForm(TypedConfirmForm, NewEventFields):
     """What the page showed: the open event (its id), or with none open the event Close Out records the scores at
     in the active season the page showed; and the typed confirmation."""
 
+    ROSTER_CONFIRMATION = "schools verified"
+
     open_event = forms.ModelChoiceField(
         queryset=Event.objects.all(),
         required=False,
         error_messages={"invalid_choice": "That event no longer exists. Reload the page."},
     )
     preview = forms.RegexField(r"\A[0-9a-f]{64}\Z", required=False)
+
+    def clean_confirm(self) -> str:
+        typed: str = self.cleaned_data["confirm"]
+        if typed.lower() == self.ROSTER_CONFIRMATION:
+            return self.ROSTER_CONFIRMATION
+        return super().clean_confirm()
 
     def clean(self) -> dict[str, object]:
         data = super().clean() or {}

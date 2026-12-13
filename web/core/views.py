@@ -415,7 +415,9 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
             form.add_error(None, str(changed))
             return page(form)
         if result.reset_credentials:
-            _report_new_school(request, team, school_name, result.unlinked, result.signed_out, authentik_username)
+            _report_new_school(
+                request, team, result.info.school_name, result.unlinked, result.signed_out, authentik_username
+            )
 
         logger.info(f"School info updated for Team {team_number} by {authentik_username}")
 

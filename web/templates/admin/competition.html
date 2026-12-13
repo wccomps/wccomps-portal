@@ -259,10 +259,10 @@
     </div>
     <script src="{% static 'js/competition.js' %}"></script>
     <script>
-// Asks for the typed word under the message: the word as typed, or null. The server checks it again.
-function typedConfirm(message) {
-    const response = prompt(message + '\n\nType "yolo" to confirm:');
-    return response && response.toLowerCase() === 'yolo' ? response : null;
+// Asks for the typed confirmation under the message; the server checks it again.
+function typedConfirm(message, phrase = 'yolo') {
+    const response = prompt(message + `\n\nType "${phrase}" to confirm:`);
+    return response && response.toLowerCase() === phrase ? response : null;
 }
 
 document.addEventListener('alpine:init', () => {
@@ -283,6 +283,7 @@ document.addEventListener('alpine:init', () => {
         closeOutWarnings: [],
         closeOutPreview: '',
         closeOutSelected: [],
+        closeOutRosterConfirmation: '',
         closeOutHeading: '',
         closeOutRefusal: '',
 
@@ -325,6 +326,7 @@ document.addEventListener('alpine:init', () => {
                     this.closeOutWarnings = result.warnings;
                     this.closeOutPreview = result.preview;
                     this.closeOutSelected = result.selected;
+                    this.closeOutRosterConfirmation = result.roster_confirmation;
                     this.closeOutHeading = result.heading;
                     if (this.closeOutPreview && this.message === this.closeOutRefusal) {
                         this.message = '';
@@ -341,10 +343,15 @@ document.addEventListener('alpine:init', () => {
 
         async closeOutEvent() {
             if (this.closeOutBlocked) return;
+            const review = this.closeOutRosterConfirmation
+                ? 'The roster was not locked. Confirm that each live scorecard belongs to the school and team slot shown.\n\n'
+                : '';
             const typed = typedConfirm('CLOSE OUT THE EVENT?\n\n' +
+                review +
                 'This archives the reviewed results and roster, then clears the live data and closes the event.\n' +
                 'If configured when cleanup runs, Nextcloud can delete team accounts and files. ' +
-                'Preserve required files separately before confirming. This cannot be undone.');
+                'Preserve required files separately before confirming. This cannot be undone.',
+                this.closeOutRosterConfirmation || 'yolo');
             if (typed) {
                 const preview = this.closeOutPreview;
                 this.closeOutPreview = '';

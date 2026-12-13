@@ -211,10 +211,13 @@ def test_auth_pause_poll_keeps_advisory_and_shows_stale_address_draft_separately
     expect(stale_draft).to_be_visible()
     expect(email).to_have_value(replacement)
     expect(advisory).to_be_focused()
+    email.focus()
     with transaction.atomic():
         ScorecardDispatch.objects.filter(event=event).update(paused_at=timezone.now(), revision=1)
         ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
     expect(page.get_by_role("button", name="Resume Delivery")).to_be_visible()
+    expect(other_row.get_by_role("link", name="Team 02", exact=True)).to_be_focused()
+    page.keyboard.type("continued")
     expect(advisory).to_have_value("Include the corrected scoring window.")
     expect(stale_draft).to_be_visible()
     expect(email).to_have_value(replacement)

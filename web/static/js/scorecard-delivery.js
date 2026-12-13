@@ -153,7 +153,8 @@ function rememberRegions(root) {
 }
 
 function replaceRegion(current, next) {
-    const focused = current.contains(document.activeElement) && document.activeElement.id;
+    const active = document.activeElement;
+    const focused = current.contains(active) && (active.matches(scorecardAddress) ? `${current.id}-heading` : active.id);
     const open = new Set(Array.from(current.querySelectorAll('details[open]'), detail => detail.id));
     for (const detail of next.querySelectorAll('details')) detail.open = open.has(detail.id);
     current.replaceWith(next);

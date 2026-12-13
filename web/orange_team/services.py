@@ -129,24 +129,32 @@ def update_check_criteria(check: OrangeCheck, criteria: list[CriterionInput]) ->
         OrangeTeamScore.objects.filter(orange_check=check).update(description=f"Check: {check.title}")
 
 
-def assignment_grading_problem(assignment: OrangeAssignment) -> str | None:
-    """Check membership under the school-list lock before grading or approving an assignment."""
-    if (
-        Event.objects.with_locked_roster()
-        .filter(is_active=True)
-        .exclude(team_assignments__team_id=assignment.team_id)
-        .exists()
-    ):
-        return f"Team {assignment.team.team_number:02d} has no school in the locked event roster."
-    return None
+class LockedScoringRoster:
+    """Read the active locked roster once while the caller holds the school-list lock through the write."""
+
+    def __init__(self) -> None:
+        # The left join yields no rows for setup/no active event, but a NULL row for a locked, empty roster.
+        self._team_ids: set[int | None] = set(
+            Event.objects.with_locked_roster()
+            .filter(is_active=True)
+            .order_by()
+            .values_list("team_assignments__team_id", flat=True)
+            .iterator()
+        )
+
+    def problem(self, team: Team) -> str | None:
+        if self._team_ids and team.pk not in self._team_ids:
+            return f"Team {team.team_number:02d} has no school in the locked event roster."
+        return None
 
 
 def approve_assignment(
     assignment: OrangeAssignment,
     approver: User,
+    roster: LockedScoringRoster,
 ) -> str | None:
     """Approve a locked assignment while holding the school-list lock, or return the roster refusal."""
-    if problem := assignment_grading_problem(assignment):
+    if problem := roster.problem(assignment.team):
         return problem
     assignment.status = "approved"
     assignment.reviewed_by = approver

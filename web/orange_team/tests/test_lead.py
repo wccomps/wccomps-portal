@@ -92,7 +92,7 @@ def test_approval_refuses_submitted_work_for_an_omitted_slot(
     current_event.roster_state = Event.RosterState.FROZEN
     current_event.save(update_fields=["roster_state"])
     omitted = Team.objects.create(team_number=1, team_name="T1", is_active=False)
-    included = Team.objects.create(team_number=2, team_name="T2")
+    included = Team.objects.create(team_number=2, team_name="T2", is_active=False)
     current_event.team_assignments.create(team=included, school=School.for_name("Example School"))
     check = OrangeCheck.objects.create(title="Test", description="Desc", max_points=10)
     stale, valid = (

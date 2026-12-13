@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from email.errors import HeaderParseError
 from email.headerregistry import Address
+from enum import Enum
 from functools import cached_property, partial
 from itertools import chain
 from typing import TypedDict, cast
@@ -117,8 +118,14 @@ class RecipientRow:
         return self.address_conflict or self.effective_status in {Status.FAILED, Status.UNKNOWN, Status.PAUSED}
 
 
-_CardSource = Standing | EventResult | str | None
-_VERIFY_SCHOOL = "Verify the school for this team on the event roster before using live scores."
+class CardProblem(Enum):
+    WRONG_SLOT = "This school's saved scorecard is for a different team number."
+    NO_RESULT = "This school has no recorded final scorecard."
+    NOT_STARTED = "Live scorecard mail is not available before Start."
+    REVIEW = "Verify the school for this team on the event roster before using live scores."
+
+
+_CardSource = Standing | EventResult | CardProblem | None
 
 
 @dataclass(frozen=True)
@@ -141,7 +148,7 @@ class DeliveryRow:
 
     @property
     def needs_score_review(self) -> bool:
-        return self.new_delivery_blocker == _VERIFY_SCHOOL
+        return self.available and self.source is CardProblem.REVIEW
 
     @property
     def current_saved(self) -> bool:
@@ -231,14 +238,14 @@ class _EventScores:
         saved = self.saved.get(assignment.school_id)
         if saved is not None:
             if saved.team_number != assignment.team.team_number:
-                return "This school's saved scorecard is for a different team number."
+                return CardProblem.WRONG_SLOT
             return saved
         if self.saved or event.is_finalized:
-            return "This school has no recorded final scorecard."
+            return CardProblem.NO_RESULT
         if not event.roster_is_locked:
-            return "Live scorecard mail is not available before Start."
+            return CardProblem.NOT_STARTED
         if assignment.needs_score_review:
-            return _VERIFY_SCHOOL
+            return CardProblem.REVIEW
         return self.live.get(assignment.team_id)
 
     @cached_property
@@ -480,12 +487,11 @@ def _delivery_row(  # noqa: PLR0913
             defaults = contact_addresses
         available = assignment.team.is_active and contact_school == school_id
     ranked = isinstance(source, (Standing, EventResult)) and source.rank is not None
-    source_error = source if isinstance(source, str) else ""
     new_delivery_blocker = ""
     if not available:
         new_delivery_blocker = "This school is unavailable for new delivery."
-    elif source_error:
-        new_delivery_blocker = source_error
+    elif isinstance(source, CardProblem):
+        new_delivery_blocker = source.value
     elif not ranked:
         new_delivery_blocker = "This team is not ranked."
     working = team_number in busy_teams
@@ -513,7 +519,7 @@ def _delivery_row(  # noqa: PLR0913
             working,
             ranked,
             source.pk if isinstance(source, EventResult) else None,
-            source_error,
+            source.name if isinstance(source, CardProblem) else None,
             sorted(r.address_key for r in bulk_recipients),
             [
                 (

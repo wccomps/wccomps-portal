@@ -135,7 +135,7 @@ def _ready(job: _Job, attempt: ScorecardAttempt) -> bool:
 
 @sync_to_async
 @transaction.atomic(durable=True)
-def _begin_body(job: _Job, attempt: ScorecardAttempt) -> ScorecardAttempt.Status | None:
+def _begin_body(job: _Job, attempt: ScorecardAttempt, message_id: str) -> ScorecardAttempt.Status | None:
     # SMTP has answered 354 but has no body yet. Commit the contact check and submission marker before sending bytes.
     school_list_lock()
     dispatch = _lock_dispatch(job.dispatch_id, job.progress)
@@ -149,7 +149,7 @@ def _begin_body(job: _Job, attempt: ScorecardAttempt) -> ScorecardAttempt.Status
             finished_at=timezone.now(),
         )
         return Status.FAILED if failed else None
-    started = current.update(status=Status.SENDING, started_at=timezone.now(), message_id=attempt.message_id, detail="")
+    started = current.update(status=Status.SENDING, started_at=timezone.now(), message_id=message_id, detail="")
     return Status.SENDING if started else None
 
 
@@ -320,18 +320,17 @@ def _refusal(code: int) -> _Outcome:
     return _AUTH if code in (530, 534, 535) else _NOT_ACCEPTED
 
 
-def _prepare_submission(relay: _Relay, job: _Job, attempt: ScorecardAttempt, pdf: bytes) -> bytes | _Outcome:
+def _prepare_submission(relay: _Relay, job: _Job, address: str, pdf: bytes) -> tuple[bytes, str] | _Outcome:
     smtp = relay.smtp
     try:
         payload = job.payload
-        recipient = scorecard_wire_address(attempt.address)
+        recipient = scorecard_wire_address(address)
         message = mail.EmailMultiAlternatives(
             subject=payload.subject, body=payload.text_body, from_email=relay.sender, to=[recipient]
         )
         message.attach_alternative(payload.html_body, "text/html")
         message.attach(f"team-{job.team_number:02d}-scorecard.pdf", pdf, "application/pdf")
         mime = message.message(policy=policy.SMTP)
-        attempt.message_id = str(mime["Message-ID"])
         data = re.sub(rb"(?m)^\.", b"..", mime.as_bytes())
         data += b".\r\n" if data.endswith(b"\r\n") else b"\r\n.\r\n"
         code, _ = smtp.mail(relay.envelope_sender)
@@ -341,7 +340,7 @@ def _prepare_submission(relay: _Relay, job: _Job, attempt: ScorecardAttempt, pdf
         if code not in (250, 251):
             return _refusal(code)
         code, _ = smtp.docmd("DATA")
-        return data if code == 354 else _refusal(code)
+        return (data, str(mime["Message-ID"])) if code == 354 else _refusal(code)
     except Exception:
         return _NOT_ACCEPTED
 
@@ -443,12 +442,13 @@ class ScorecardSender:
                         continue
                 if not await _ready(job, attempt):
                     break
-                data = await _io(_prepare_submission, relay, job, attempt, pdf)
-                if isinstance(data, _Outcome):
-                    await _finish(job, attempt, Status.QUEUED, data)
-                    outcome = data
+                prepared = await _io(_prepare_submission, relay, job, attempt.address, pdf)
+                if isinstance(prepared, _Outcome):
+                    await _finish(job, attempt, Status.QUEUED, prepared)
+                    outcome = prepared
                 else:
-                    decision = await _begin_body(job, attempt)
+                    data, message_id = prepared
+                    decision = await _begin_body(job, attempt, message_id)
                     if decision is None:
                         break
                     if decision == Status.FAILED:

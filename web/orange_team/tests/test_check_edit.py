@@ -59,13 +59,14 @@ def test_edit_keeps_results_adds_new_and_drops_removed(gold_team_user, graded_ch
 def test_edit_recomputes_started_scores(gold_team_user, graded_check):
     from scoring.models import OrangeTeamScore
 
-    from orange_team.services import approve_assignment
-
     check, keep, drop = graded_check
     assignment = OrangeAssignment.objects.get(orange_check=check)
     assignment.score = assignment.calculate_score()
+    assignment.status = "submitted"
     assignment.save()
-    approve_assignment(assignment, gold_team_user)
+    client = Client()
+    client.force_login(gold_team_user)
+    client.post(f"/orange-team/assignments/{assignment.pk}/approve/")
     score = OrangeTeamScore.objects.get(orange_check=check, team=assignment.team)
     assert (assignment.score, int(score.points_awarded)) == (8, 8)
 
@@ -85,8 +86,6 @@ def test_edit_recomputes_started_scores(gold_team_user, graded_check):
     in_prog.save()
     assert in_prog.score == 5
 
-    client = Client()
-    client.force_login(gold_team_user)
     response = client.post(
         f"/orange-team/checks/{check.pk}/edit/",
         {

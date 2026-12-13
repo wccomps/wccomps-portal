@@ -308,7 +308,7 @@ def test_legacy_start_keeps_refusing_an_active_unassigned_slot_until_deactivatio
 
 @pytest.mark.parametrize("saved_team_number", [1, 3])
 def test_start_keeps_official_results_school_and_slot_bound(authentik, config, open_event, saved_team_number):
-    from scoring.dispatch import dispatch_overview
+    from scoring.dispatch import CardProblem, dispatch_overview
 
     school = open_event.team_assignments.get(team__team_number=1).school
     open_event.results.create(school=school, team_number=saved_team_number, total_score=5, scorecard={})
@@ -322,10 +322,10 @@ def test_start_keeps_official_results_school_and_slot_bound(authentik, config, o
     if saved_team_number == 1:
         assert saved.current_saved
     else:
-        assert saved.source == "This school's saved scorecard is for a different team number."
+        assert saved.source is CardProblem.WRONG_SLOT
         assert not saved.can_send_team
     for row in (omitted, same_slot):
-        assert row.source == "This school has no recorded final scorecard."
+        assert row.source is CardProblem.NO_RESULT
         assert not row.can_send_team
 
 
@@ -412,7 +412,7 @@ def test_approved_zero_ticket_from_old_school_charged_after_start_cannot_enter_a
     replacement, other, _ = dispatch_overview().rows
     assert replacement.school_name == "Replacement School"
     assert not replacement.can_send_team
-    assert replacement.source == "Verify the school for this team on the event roster before using live scores."
+    assert replacement.needs_score_review
     assert not other.new_delivery_blocker
 
 

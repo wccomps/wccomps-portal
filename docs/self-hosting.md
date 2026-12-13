@@ -475,10 +475,16 @@ Before upgrading an open event, stop roster and score changes, Close Out and mai
 If the event page flags team numbers, Gold must check those schools against the original competition roster
 before using live scores for mail or Close Out. Confirm only if all flagged assignments match. If any do not,
 keep the event open for reconciliation. Saved school cards do not require this step.
+Verification discards the bulk sender's reusable copy for each verified school and slot. It does not replace
+copies already queued or sent.
+
+If you close live results without a locked roster, check every school and team number in the Close Out preview
+against the competition roster. Type **schools verified** only if they match. Otherwise leave the event open
+and correct the assignments first.
 
 On an open event with a locked roster, **Send Scorecards** queues eligible school contacts without an attempt or
 earlier delivery receipt. It skips edited addresses. An address may receive another copy if earlier mail went unrecorded.
-Bulk delivery reuses the first captured copy for a school. New captures use saved school results if any exist;
+Bulk delivery reuses the school's first capture since verification. New captures use saved school results if any exist;
 otherwise they use ranked live standings for eligible slots.
 Edit the email fields in a team's row and save without sending, or use **Send** or **Resend** to save the addresses
 and send the current card to every filled email field (up to ten), including earlier recipients.

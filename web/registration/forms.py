@@ -225,7 +225,7 @@ class RejectRegistrationForm(forms.Form):
 
 
 class ScoreReviewForm(forms.Form):
-    score_review = forms.CharField(max_length=64, strip=False, widget=forms.HiddenInput)
+    score_review = forms.CharField(max_length=64, strip=False)
 
     def confirms(self, expected: str) -> bool:
         return bool(expected) and self.is_valid() and constant_time_compare(expected, self.cleaned_data["score_review"])

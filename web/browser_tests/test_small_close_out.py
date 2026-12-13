@@ -136,6 +136,7 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
         legacy_bulk_receipt(event, 2, 1, "synthetic-mail-record")
         Team.objects.filter(team_number=1).update(is_active=False)
     else:
+        Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.FROZEN)
         originals = []
         legacy = None
     expected = (
@@ -160,6 +161,7 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
         expect(
             page.get_by_text("Saved school scorecards" if saved else "Current official school scorecards")
         ).to_be_visible()
+        expect(page.get_by_text("The roster was not locked.", exact=False)).to_have_count(0)
         expect(page.get_by_text("School 41 (Team 41): No official card")).to_be_visible()
         if saved:
             expect(page.get_by_text("School 1 (Team 1): Rank", exact=False)).to_be_visible()

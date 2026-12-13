@@ -225,7 +225,6 @@ def set_team_school(
     change: SchoolChange = SchoolChange.NEW_SCHOOL,
     shown_school: tuple[int, str] | None | Literal[False] = False,
 ) -> SchoolChangeResult:
-    """Apply one roster change. School Info supplies the chosen change and the school its page showed."""
     school_list_lock()
     info = SchoolInfo.objects.filter(team=team).select_related("school").first()
     reviewed = shown_school is not False
@@ -878,7 +877,9 @@ CHANGED_WHILE_CLOSING_OUT = "Something changed while closing out; nothing was ch
 CLOSE_OUT_DURING_RUN = "A competition start or stop is running. Close out when it finishes."
 
 
-def close_out_event(target: Event | NewEvent, actor: str, *, preview: str) -> CloseOutOutcome:
+def close_out_event(
+    target: Event | NewEvent, actor: str, *, preview: str, roster_reviewed: bool = False
+) -> CloseOutOutcome:
     """Close out the event (see _close_out). As the outermost transaction it runs at REPEATABLE READ, so the results
     it freezes, the archive and the rows it deletes are one snapshot: a score changed meanwhile makes it refuse with
     CHANGED_WHILE_CLOSING_OUT, writing nothing, and rows created after its snapshot stay as live data. It must be the
@@ -889,7 +890,7 @@ def close_out_event(target: Event | NewEvent, actor: str, *, preview: str) -> Cl
         if not no_run:
             raise CloseOutError(CLOSE_OUT_DURING_RUN)
         with scorecard_snapshot():
-            return _close_out(target, actor, preview)
+            return _close_out(target, actor, preview, roster_reviewed)
 
 
 @contextmanager
@@ -904,7 +905,7 @@ def _refusing_conflicts() -> Iterator[None]:
 
 
 @transaction.atomic
-def _close_out(target: Event | NewEvent, actor: str, preview: str) -> CloseOutOutcome:
+def _close_out(target: Event | NewEvent, actor: str, preview: str, roster_reviewed: bool) -> CloseOutOutcome:
     """Freeze the event's results and export archive, then delete the live data, close the event, reset the schedule,
     start message, Quotient box list and queued announcements, and queue the Discord teardown, all committed together.
     target is what the page showed: the open event, or with none open the new event to record the scores at. The
@@ -913,6 +914,10 @@ def _close_out(target: Event | NewEvent, actor: str, preview: str) -> CloseOutOu
         capture = close_out_capture(stage.event)
         if not constant_time_compare(preview, capture.preview(stage.event)):
             raise CloseOutError("The Close Out preview changed. Refresh and review it before confirming.")
+        if capture.requires_roster_review and not roster_reviewed:
+            raise CloseOutError(
+                "Verify the school and team slot for each live scorecard, then use the roster confirmation."
+            )
         event = _locked_target(target, stage)
         if stage.event is None:
             assignment_ids = dict(event.team_assignments.values_list("team_id", "pk"))
@@ -1038,8 +1043,13 @@ class CloseOutRosterRow(TypedDict):
 @dataclass(frozen=True)
 class CloseOutCapture:
     saved: bool
+    roster_unlocked: bool
     roster: list[CloseOutRosterRow]
     cards: dict[int, tuple[FinalScore, dict[str, object]]]
+
+    @property
+    def requires_roster_review(self) -> bool:
+        return self.roster_unlocked and not self.saved and bool(self.cards)
 
     def preview(self, event: Event | None, warnings: list[CloseOutWarning] | None = None) -> str:
         if warnings is None:
@@ -1047,6 +1057,7 @@ class CloseOutCapture:
         payload = [
             event.pk if event else None,
             self.saved,
+            self.roster_unlocked,
             self.roster,
             [(school, self.cards[school][1]) for school in sorted(self.cards)],
             [(warning.text, warning.url_name) for warning in warnings],
@@ -1126,7 +1137,7 @@ def close_out_capture(event: Event | None) -> CloseOutCapture:
         }
         for pk, school, name, team, slot, team_name, active in rows
     ]
-    return CloseOutCapture(bool(saved), roster, cards)
+    return CloseOutCapture(bool(saved), event is None or not event.roster_is_locked, roster, cards)
 
 
 def _freeze_results(event: Event, capture: CloseOutCapture) -> int:

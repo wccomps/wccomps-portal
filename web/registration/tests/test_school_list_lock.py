@@ -169,7 +169,7 @@ def test_closing_out_takes_the_lock_before_reading_the_open_event(team):
     preview = close_out_capture(event).preview(event)
 
     with CaptureQueriesContext(connection) as queries:
-        close_out_event(event, "gold", preview=preview)
+        close_out_event(event, "gold", preview=preview, roster_reviewed=True)
 
     _assert_locks_before_reading_the_open_event(queries)
 
@@ -183,7 +183,9 @@ def test_opening_an_event_for_the_current_schools_takes_the_lock(team):
     preview = close_out_capture(None).preview(None)
 
     with CaptureQueriesContext(connection) as queries:
-        close_out_event(new_event("Invitational", date(2026, 10, 3), "invitational"), "gold", preview=preview)
+        close_out_event(
+            new_event("Invitational", date(2026, 10, 3), "invitational"), "gold", preview=preview, roster_reviewed=True
+        )
 
     _assert_locks_before_reading_the_open_event(queries)
 

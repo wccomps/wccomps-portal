@@ -83,7 +83,7 @@ def test_live_card_needs_review_of_the_exact_school_before_mail_or_close_out(eve
     assignment.needs_score_review = True
     assignment.save(update_fields=["needs_score_review"])
     with pytest.raises(CloseOutError, match="Verify"):
-        close_out_event(event, "gold", preview=preview)
+        close_out_event(event, "gold", preview=preview, roster_reviewed=True)
     _assert_nothing_written(event)
     assert not dispatch_overview().rows[0].can_send_team
 
@@ -628,7 +628,7 @@ def test_two_close_outs_at_once_close_it_out_once(event):
 
     def run():
         try:
-            close_out_event(event, "gold", preview=preview)
+            close_out_event(event, "gold", preview=preview, roster_reviewed=True)
         except Exception as e:  # noqa: BLE001
             errors.append(e)
         finally:
