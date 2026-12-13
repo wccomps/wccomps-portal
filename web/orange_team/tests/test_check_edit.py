@@ -117,13 +117,20 @@ def test_edit_recomputes_started_scores(gold_team_user, current_event, graded_ch
     assert OrangeTeamScore.objects.filter(orange_check=check, team=assignment.team).count() == 1
 
 
-@pytest.mark.parametrize("status", ["pending", "in_progress", "approved"])
-def test_rubric_edit_of_unrostered_assignment_is_atomic(client, gold_team_user, current_event, graded_check, status):
+@pytest.mark.parametrize(
+    ("status", "graded"),
+    [("pending", False), ("pending", True), ("in_progress", True), ("approved", True)],
+)
+def test_rubric_edit_of_unrostered_assignment_is_atomic(
+    client, gold_team_user, current_event, graded_check, status, graded
+):
     check, keep, drop = graded_check
     assignment = check.assignments.get()
     assignment.status = status
     assignment.score = None if status == "pending" else 8
     assignment.save(update_fields=["status", "score"])
+    if not graded:
+        assignment.results.update(met=False)
     if status == "approved":
         OrangeTeamScore.objects.create(
             orange_check=check,
@@ -148,7 +155,7 @@ def test_rubric_edit_of_unrostered_assignment_is_atomic(client, gold_team_user, 
 
     check.refresh_from_db()
     assignment.refresh_from_db()
-    if status == "pending":
+    if not graded:
         assert response.status_code == 302
         assert check.title == "Phones (updated)"
         assert list(check.criteria.values_list("pk", "points")) == [(keep.pk, 10)]
@@ -159,7 +166,7 @@ def test_rubric_edit_of_unrostered_assignment_is_atomic(client, gold_team_user, 
         assert check.title == "Phones"
         assert list(check.criteria.values_list("pk", "points")) == [(keep.pk, 5), (drop.pk, 3)]
         assert _results(check) == {"Polite": True, "Fast": True}
-        assert (assignment.status, assignment.score) == (status, 8)
+        assert (assignment.status, assignment.score) == (status, None if status == "pending" else 8)
         if status == "approved":
             assert list(check.orange_scores.values_list("description", "points_awarded")) == [("Check: Phones", 8)]
 

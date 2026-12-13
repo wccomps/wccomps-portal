@@ -144,12 +144,12 @@ def _score_sources(team: OuterRef) -> tuple[_EvidenceSource, ...]:
 def _scoring_evidence_sources(team: OuterRef) -> tuple[_EvidenceSource, ...]:
     return (
         *_score_sources(team),
-        (OrangeAssignment.objects.filter(team=team).exclude(status="pending"), (OrangeAssignmentResult,)),
+        (OrangeAssignment.objects.with_grading_work().filter(team=team), (OrangeAssignmentResult,)),
     )
 
 
 class ScoringEvidenceBusyError(Exception):
-    """A concurrent transaction is writing scoring evidence."""
+    """A conflicting lock prevents locking the scoring evidence."""
 
 
 def _teams_with_evidence(sources: tuple[_EvidenceSource, ...]) -> QuerySet[Team]:
@@ -166,7 +166,9 @@ def teams_with_scoring_evidence() -> QuerySet[Team]:
     return _teams_with_evidence(_scoring_evidence_sources(OuterRef("pk")))
 
 
-def _lock_evidence(sources: tuple[_EvidenceSource, ...]) -> None:
+def lock_scoring_evidence() -> None:
+    """Keep score and grading inputs stable through a roster change."""
+    sources = _scoring_evidence_sources(OuterRef("pk"))
     tables = {model._meta.db_table for rows, related in sources for model in (rows.model, *related)}
     names = ", ".join(connection.ops.quote_name(table) for table in sorted(tables))
     try:
@@ -176,11 +178,6 @@ def _lock_evidence(sources: tuple[_EvidenceSource, ...]) -> None:
         if getattr(exc.__cause__, "pgcode", None) != "55P03":
             raise
         raise ScoringEvidenceBusyError from exc
-
-
-def lock_scoring_evidence() -> None:
-    """Keep score and grading inputs stable through a roster change."""
-    _lock_evidence(_scoring_evidence_sources(OuterRef("pk")))
 
 
 @transaction.atomic

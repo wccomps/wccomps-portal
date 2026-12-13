@@ -208,6 +208,33 @@ def test_started_orange_grading_cannot_pass_to_another_school(event, teams, djan
     assert close_out_problem(event_stage()).startswith("Nothing to close out")
 
 
+@pytest.mark.parametrize("saved", ["zero-score", "met", "zero-points"])
+def test_pending_assignment_with_saved_grading_cannot_change_schools(event, teams, django_user_model, saved):
+    from orange_team.models import OrangeAssignment, OrangeAssignmentResult, OrangeCheck, OrangeCheckCriterion
+
+    from registration.models import EventRosterLockedError
+
+    team = teams[0]
+    _school_on(team, "Original School")
+    check = OrangeCheck.objects.create(title="Check")
+    assignment = OrangeAssignment.objects.create(
+        orange_check=check,
+        team=team,
+        user=django_user_model.objects.create_user(username="grader"),
+        score=0 if saved == "zero-score" else None,
+    )
+    OrangeAssignmentResult.objects.create(
+        assignment=assignment,
+        criterion=OrangeCheckCriterion.objects.create(orange_check=check, label="Test", points=5),
+        met=saved == "met",
+        points_awarded=0 if saved == "zero-points" else None,
+    )
+    with pytest.raises(EventRosterLockedError, match="grading work"):
+        _school_on(team, "Next School")
+    assert event.team_assignments.get().school.name == "Original School"
+    assert _holders() == {1: "Original School"}
+
+
 @pytest.mark.parametrize("status", ["pending", "in_progress"])
 def test_only_started_orange_grading_reserves_an_unassigned_slot(event, teams, django_user_model, status):
     from orange_team.models import OrangeAssignment, OrangeCheck

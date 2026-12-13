@@ -126,11 +126,12 @@ def test_sync_attaches_scores_and_uptimes_to_the_named_team(django_user_model, t
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("change", ["no-event", "same-event", "closed-event"])
+@pytest.mark.parametrize("change", ["no-event", "same-event", "closed-event", "restored-school", "vacated"])
 def test_sync_rejects_a_roster_change_during_fetch(monkeypatch, request, template, change):
     event = None if change == "no-event" else request.getfixturevalue("current_event")
     team = Team.objects.create(team_number=3, team_name="Three")
-    set_team_school(team, "School One", contact_email="coach@example.test")
+    if change != "vacated":
+        set_team_school(team, "School One", contact_email="coach@example.test")
     before = _stored_snapshot()
     fetch_uptimes = client_module.QuotientClient.get_uptimes
 
@@ -141,6 +142,12 @@ def test_sync_rejects_a_roster_change_during_fetch(monkeypatch, request, templat
                 event.close()
             else:
                 set_team_school(team, "School Two", contact_email="coach@example.test")
+                if change == "restored-school":
+                    set_team_school(team, "School One", contact_email="coach@example.test")
+                elif change == "vacated":
+                    from registration.services import remove_team_school
+
+                    remove_team_school(team)
         finally:
             connection.close()
 

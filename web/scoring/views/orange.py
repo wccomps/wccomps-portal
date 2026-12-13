@@ -73,23 +73,16 @@ def review_orange(request: HttpRequest) -> HttpResponse:
 @require_permission("orange_team", error_message="Only Orange Team or Gold Team members can approve checks")
 @require_http_methods(["POST"])
 def bulk_approve_orange_adjustments(request: HttpRequest) -> HttpResponse:
-    with scoring_roster() as team_problem:
-        if team_problem is None:
+    with scoring_roster() as roster:
+        if roster is None:
             messages.error(request, SCHOOL_LIST_BUSY)
             return redirect("scoring:review_orange")
         user = cast(User, request.user)
-
-        def approve(item: OrangeTeamScore) -> str | None:
-            if problem := team_problem(item.team_id):
-                return problem
-            item.approve(user)
-            return None
-
         return bulk_approve(
             request,
             field_name="adjustment_ids",
             queryset=OrangeTeamScore.objects.filter(is_approved=False),
             redirect_url="scoring:review_orange",
             item_label="check",
-            on_item=approve,
+            on_item=lambda item: roster.approve_manual(item, user),
         )

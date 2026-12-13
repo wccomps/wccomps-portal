@@ -471,10 +471,10 @@ processes before migrating. The migration locks any already-open event, even in 
 reconcile scored slots with no assigned school on the previous release. Resume writes and scheduled Starts only
 with roster-aware processes.
 
-Do not reuse a team number that still has scores or Orange grading in progress. If scores have no school,
-check the original roster before assigning the school in School Info. Add schools and automatic assignment
-skip those slots when looking for free team numbers. If the roster changes during grading or service sync,
-reload the grading page or repeat the sync after checking the assignments.
+Do not reuse a team number with scores or Orange grading in progress. For scores without a school, check the
+original roster. Only if the roster is editable and the slot has no tickets or incident reports can you assign
+its original school in School Info. Add schools and automatic assignment skip slots with scoring work.
+After a school change, reload the grading page or repeat an interrupted sync after verifying the assignments.
 
 Before upgrading an open event, stop roster and score changes, Close Out and mail while replacing processes.
 If the event page flags team numbers, Gold must check those schools against the original competition roster

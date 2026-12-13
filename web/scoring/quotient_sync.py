@@ -332,7 +332,7 @@ def sync_service_scores(user: User | None = None) -> ServiceSyncResult:
         if not locked:
             raise ValueError("A competition transition or score sync is in progress.")
         event_id = Event.objects.filter(is_active=True).values_list("pk", flat=True).first()
-        binding = school_binding(event_id, Team.objects.only("team_number", "is_active"))
+        binding = school_binding(event_id, Team.objects.only("team_number", "is_active", "school_revision"))
         client = QuotientClient()
         export_data = client.get_service_export()
         if export_data is None:
@@ -346,26 +346,19 @@ def sync_service_scores(user: User | None = None) -> ServiceSyncResult:
             if not try_school_list_read_lock():
                 raise ValueError(SCHOOL_LIST_BUSY)
             CompetitionConfig.locked()
-            event = Event.objects.filter(is_active=True).first()
-            if (event.pk if event is not None else None) != event_id:
+            if Event.objects.filter(is_active=True).values_list("pk", flat=True).first() != event_id:
                 raise ValueError("The active event changed during score sync.")
             teams = {t.team_number: t for t in Team.objects.select_for_update(no_key=True).order_by("pk")}
             if not constant_time_compare(binding, school_binding(event_id, teams.values())):
                 raise ValueError("The school roster changed during score sync. Sync again.")
-            if event is not None and event.roster_is_locked:
-                assigned = set(event.team_assignments.values_list("team_id", flat=True))
-                unmatched = sorted(
-                    row.team_number
-                    for row in export_data
-                    if row.services and (team := teams.get(row.team_number)) is not None and team.pk not in assigned
+            populated = [row.team_number for row in export_data if row.services and row.team_number in teams]
+            unmatched = Event.objects.omitted_slots().filter(team_number__in=populated)
+            if numbers := ", ".join(f"{n:02d}" for n in unmatched.values_list("team_number", flat=True)):
+                raise ValueError(
+                    f"Quotient exported service checks for unassigned team slots: {numbers}. "
+                    "Reconcile those checks in Quotient with the event roster, then sync again. "
+                    "The previous service scores and maximum were kept."
                 )
-                if unmatched:
-                    numbers = ", ".join(f"{number:02d}" for number in unmatched)
-                    raise ValueError(
-                        f"Quotient exported service checks for unassigned team slots: {numbers}. "
-                        "Reconcile those checks in Quotient with the event roster, then sync again. "
-                        "The previous service scores and maximum were kept."
-                    )
             template = ScoringTemplate.objects.select_for_update().first()
             if template is None:
                 raise ValueError("Open Scoring setup before importing service scores.")

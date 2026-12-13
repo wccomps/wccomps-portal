@@ -9,7 +9,7 @@ from typing import Literal, TypedDict
 
 from django.contrib.auth.models import User
 from django.db import IntegrityError, OperationalError, transaction
-from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models import Exists, F, OuterRef, Q, QuerySet
 from django.utils.crypto import constant_time_compare, salted_hmac
 from packets.models import Packet, packets_sent
 from scoring.calculator import Standing, compute_standings
@@ -92,8 +92,8 @@ class SchoolChangedError(Exception):
 
 
 LINKED_TEAM_REMOVE = (
-    'The team has linked Discord members. To give it to another school, edit it and choose "A different school", '
-    "which unlinks them and resets its password."
+    "The team has linked Discord members. If it has no scores, grading work, tickets or incident reports, "
+    'edit School Info and choose "A different school" to unlink them. Check the account reset before sharing access.'
 )
 
 
@@ -389,7 +389,12 @@ def _require_unscored_slots(team_ids: Iterable[int]) -> None:
         )
 
 
+def _advance_school_revision(team_ids: Iterable[int]) -> None:
+    Team.objects.filter(pk__in=team_ids).update(school_revision=F("school_revision") + 1)
+
+
 def _clean_handover(team: Team) -> None:
+    _advance_school_revision([team.pk])
     QueuedAnnouncement.objects.filter(team=team).delete()
     left = Team.objects.filter(pk=team.pk).filter(
         Q(discord_role_id__isnull=False) | Q(discord_category_id__isnull=False) | Q(channels_need_clearing=True)
@@ -473,6 +478,7 @@ def remove_team_school(team: Team, expected_school_id: int | None = None) -> Non
         raise TeamLinkedError(LINKED_TEAM_REMOVE)
     if current is not None:
         _require_unscored_slots((team.pk,))
+        _advance_school_revision([team.pk])
     _sign_out_team_accounts(accounts)
     SchoolInfo.objects.filter(team=team).delete()
     if event is not None:
@@ -514,6 +520,8 @@ def _clear_school_list(event: Event | None, *, incoming: Mapping[int, str] | Non
         raise TeamLinkedError(LINKED_TEAMS_CLEAR)
     if incoming is None and retiring:
         _require_unscored_slots(retiring)
+    removed = retiring - (incoming or {}).keys()
+    _advance_school_revision(removed)
     for account in {user for matching in accounts.values() for user in matching}:
         sign_out_everywhere(account)
     if incoming is not None:
@@ -718,8 +726,9 @@ def _import_school_list(event: Event | NewEvent, rows: list[SchoolListRow], upda
 
 ADD_NEEDS_OPEN_EVENT = "Add schools needs the open event. Use Replace for an event's first school list."
 ORPHANED_SCORE_ADVICE = (
-    "If a slot has scoring activity but no school, activate it if needed and use School Info to assign only its "
-    "original school."
+    "For a scored slot without a school, first verify the original roster. Only while the roster is editable "
+    "and the slot has no tickets or incident reports, activate it if needed and use School Info to assign only "
+    "its original school."
 )
 
 

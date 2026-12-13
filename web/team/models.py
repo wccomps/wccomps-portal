@@ -108,6 +108,8 @@ class Team(models.Model):
     )
 
     ticket_counter = models.IntegerField(default=0)
+    # A slot can change schools and change back while a grader or a score sync is in flight.
+    school_revision = models.PositiveBigIntegerField(db_default=0, default=0, editable=False)
 
     is_active = models.BooleanField(default=True)
 

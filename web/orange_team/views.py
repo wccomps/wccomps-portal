@@ -47,7 +47,6 @@ from orange_team.models import (
     scores_total_problem,
 )
 from orange_team.services import (
-    approve_assignment,
     auto_assign_check,
     rebalance_unstarted,
     scoring_roster,
@@ -511,17 +510,19 @@ def _criterion_result(body: bytes) -> tuple[int, bool | None, int | None] | None
 @require_POST
 def assignment_save(request: HttpRequest, assignment_id: int) -> HttpResponse:
     user = cast(User, request.user)
-    with scoring_roster() as team_problem:
-        if team_problem is None:
+    with scoring_roster() as roster:
+        if roster is None:
             raise BadRequest(SCHOOL_LIST_BUSY)
-        assignment, moved = _locked_for(OrangeAssignment.objects.filter(user=user), "save", assignment_id)
+        assignment, moved = _locked_for(
+            OrangeAssignment.objects.filter(user=user).select_related("team"), "save", assignment_id
+        )
         posted = _criterion_result(request.body)
         if posted is None:
             raise BadRequest("Invalid data")
         criterion_id, met, points = posted
         if not moved:
             raise BadRequest("Assignment already submitted")
-        if problem := team_problem(assignment.team_id):
+        if problem := roster.grading_problem(assignment.team, request.GET.get("roster", "0")):
             raise BadRequest(problem)
         result = get_object_or_404(
             OrangeAssignmentResult.objects.select_related("criterion"),
@@ -542,8 +543,8 @@ def assignment_save(request: HttpRequest, assignment_id: int) -> HttpResponse:
 @require_POST
 def assignment_submit(request: HttpRequest, assignment_id: int) -> HttpResponse:
     user = cast(User, request.user)
-    with scoring_roster() as team_problem:
-        if team_problem is None:
+    with scoring_roster() as roster:
+        if roster is None:
             messages.error(request, SCHOOL_LIST_BUSY)
             return redirect("orange_team:dashboard")
         assignment, moved = _locked_for(
@@ -552,7 +553,7 @@ def assignment_submit(request: HttpRequest, assignment_id: int) -> HttpResponse:
         if not moved:
             messages.error(request, "Assignment already submitted.")
             return redirect("orange_team:dashboard")
-        if problem := team_problem(assignment.team_id):
+        if problem := roster.grading_problem(assignment.team, request.GET.get("roster", "0")):
             messages.error(request, problem)
             return redirect("orange_team:dashboard")
 
@@ -661,8 +662,8 @@ def followup_dismiss(request: HttpRequest, followup_id: int) -> HttpResponse:
 def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse:
     user = cast(User, request.user)
     # Locked so a double submit or a racing reject can't act on the same submission twice.
-    with scoring_roster() as team_problem:
-        if team_problem is None:
+    with scoring_roster() as roster:
+        if roster is None:
             messages.error(request, SCHOOL_LIST_BUSY)
             return redirect("orange_team:review_queue")
         assignment, moved = _locked_for(
@@ -672,7 +673,7 @@ def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse
             messages.error(request, "Only submitted assignments can be approved.")
             return redirect("orange_team:review_queue")
 
-        if problem := approve_assignment(assignment, user, team_problem):
+        if problem := roster.approve_assignment(assignment, user):
             messages.error(request, problem)
             return redirect("orange_team:review_queue")
 
@@ -687,8 +688,8 @@ def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse
 @require_POST
 def assignment_bulk_approve(request: HttpRequest) -> HttpResponse:
     user = cast(User, request.user)
-    with scoring_roster() as team_problem:
-        if team_problem is None:
+    with scoring_roster() as roster:
+        if roster is None:
             messages.error(request, SCHOOL_LIST_BUSY)
             return redirect("orange_team:review_queue")
         return bulk_approve(
@@ -699,7 +700,7 @@ def assignment_bulk_approve(request: HttpRequest) -> HttpResponse:
             .order_by("pk"),
             redirect_url="orange_team:review_queue",
             item_label="assignment",
-            on_item=lambda assignment: approve_assignment(assignment, user, team_problem),
+            on_item=lambda assignment: roster.approve_assignment(assignment, user),
         )
 
 

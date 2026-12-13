@@ -153,16 +153,9 @@ function rememberRegions(root) {
 }
 
 function replaceRegion(current, next) {
-    const active = document.activeElement;
-    const focused = current.contains(active);
     const open = new Set(Array.from(current.querySelectorAll('details[open]'), detail => detail.id));
     for (const detail of next.querySelectorAll('details')) detail.open = open.has(detail.id);
     current.replaceWith(next);
-    if (!focused) return;
-    const row = next.closest('[data-scorecard-row]');
-    const control = active.id && !active.matches(scorecardAddress) && document.getElementById(active.id);
-    const target = control || (row && document.getElementById(`${row.id}-heading`));
-    target?.focus({preventScroll: true});
 }
 
 function refreshRegion(current, next) {
@@ -173,7 +166,7 @@ function refreshRegion(current, next) {
     }
 }
 
-function retireEditor(row, drafts, replacement) {
+function retireEditor(row, drafts) {
     for (const input of row.querySelectorAll(scorecardAddress)) {
         if (!addressEdited(input)) continue;
         const note = document.createElement('div');
@@ -183,7 +176,6 @@ function retireEditor(row, drafts, replacement) {
         note.textContent = `${input.form.dataset.schoolName}: Row changed. Unsaved ${input.getAttribute('aria-label')}: ${input.value || '(cleared)'}`;
         drafts.append(note);
     }
-    if (!replacement && row.contains(document.activeElement)) drafts.closest('fieldset').focus();
 }
 
 function refreshDistribution(overview, snapshot) {
@@ -218,7 +210,7 @@ function refreshDistribution(overview, snapshot) {
         } else {
             rememberRegions(incoming);
             if (row) {
-                retireEditor(row, drafts, incoming);
+                retireEditor(row, drafts);
                 incoming.querySelector('[data-scorecard-feedback]').replaceWith(row.querySelector('[data-scorecard-feedback]'));
                 replaceRegion(row, incoming);
             }
@@ -240,12 +232,23 @@ document.addEventListener('htmx:beforeSwap', (event) => {
     const snapshot = fragment.content.querySelector(scorecardOverview);
     if (!snapshot) return;
 
+    const active = document.activeElement;
+    const row = active.closest('[data-scorecard-row]');
     refreshRegion(overview.querySelector(scorecardSummary), snapshot.querySelector(scorecardSummary));
     refreshDistribution(overview, snapshot);
     overview.querySelector('[data-scorecard-guidance]').hidden = snapshot.querySelector('[data-scorecard-guidance]').hidden;
     if (!snapshot.querySelector('#scorecard-advisory')) overview.querySelector('#scorecard-advisory')?.remove();
     if (!snapshot.querySelector('[data-scorecard-poll]')) target.remove();
     refreshAddressControls();
+
+    if (active.isConnected) return;
+    const control = active.id && !active.matches(scorecardAddress) && document.getElementById(active.id);
+    if (control && !control.disabled && control.getClientRects().length) {
+        control.focus({preventScroll: true});
+    } else if (row) {
+        const heading = document.getElementById(`${row.id}-heading`);
+        (heading || overview.querySelector('[data-scorecard-drafts]').closest('fieldset')).focus({preventScroll: true});
+    }
 });
 
 const overview = document.querySelector(scorecardOverview);

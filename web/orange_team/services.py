@@ -1,6 +1,7 @@
 import random
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from functools import cached_property
 
 from django.contrib.auth.models import User
 from django.db import transaction
@@ -83,39 +84,84 @@ def rebalance_unstarted(check: OrangeCheck, checked_in_users: list[User]) -> int
     return count
 
 
-@contextmanager
-def scoring_roster() -> Iterator[Callable[[int], str | None] | None]:
-    """Hold the school-list lock for a scoring mutation; yield None if it is busy."""
-    omitted: dict[int, int] | None = None
+class _ScoringRoster:
+    """One roster per locked write or approval batch."""
 
-    def team_problem(team_id: int) -> str | None:
-        nonlocal omitted
-        if omitted is None:
-            omitted = dict(Event.objects.omitted_slots().order_by().values_list("pk", "team_number"))
-        if (team_number := omitted.get(team_id)) is not None:
+    @cached_property
+    def omitted(self) -> dict[int, int]:
+        return dict(Event.objects.omitted_slots().order_by().values_list("pk", "team_number"))
+
+    def problem(self, team_id: int) -> str | None:
+        if (team_number := self.omitted.get(team_id)) is not None:
             return f"Team {team_number:02d} has no school in the locked event roster."
         return None
 
+    def grading_problem(self, team: Team, revision: str) -> str | None:
+        if revision != str(team.school_revision):
+            return "The school for this team changed. Reload and check the assignment before grading."
+        return self.problem(team.pk)
+
+    def approve_assignment(self, assignment: OrangeAssignment, approver: User) -> str | None:
+        if problem := self.problem(assignment.team_id):
+            return problem
+        assignment.status = "approved"
+        assignment.reviewed_by = approver
+        assignment.reviewed_at = timezone.now()
+        assignment.save(update_fields=["status", "reviewed_by", "reviewed_at"])
+        OrangeTeamScore.objects.update_or_create(
+            orange_check=assignment.orange_check,
+            team_id=assignment.team_id,
+            defaults={
+                "submitted_by": assignment.user,
+                "description": f"Check: {assignment.orange_check.title}",
+                "points_awarded": assignment.score or 0,
+                "is_approved": True,
+                "approved_by": approver,
+                "approved_at": assignment.reviewed_at,
+            },
+        )
+        return None
+
+    def approve_manual(self, item: OrangeTeamScore, approver: User) -> str | None:
+        if problem := self.problem(item.team_id):
+            return problem
+        item.approve(approver)
+        return None
+
+
+@contextmanager
+def scoring_roster() -> Iterator[_ScoringRoster | None]:
+    """Hold the school-list lock until the transaction commits; yield None if it is busy."""
     with transaction.atomic():
-        yield team_problem if try_school_list_read_lock() else None
+        yield _ScoringRoster() if try_school_list_read_lock() else None
+
+
+def save_manual_score(item: OrangeTeamScore) -> str | None:
+    with scoring_roster() as roster:
+        if roster is None:
+            return SCHOOL_LIST_BUSY
+        if problem := roster.problem(item.team_id):
+            return problem
+        item.save()
+    return None
 
 
 def update_check_criteria(
     check: OrangeCheck, criteria: list[CriterionInput], fields: Mapping[str, object]
 ) -> str | None:
     """Save a check and its rubric together, preserving grading on criteria that stay."""
-    with scoring_roster() as team_problem:
-        if team_problem is None:
+    with scoring_roster() as roster:
+        if roster is None:
             return SCHOOL_LIST_BUSY
         _lock_check(check)
         assignments = list(check.assignments.select_for_update(of=("self",)).order_by("pk"))
-        for assignment in assignments:
-            if not assignment.status_info.unstarted and (problem := team_problem(assignment.team_id)):
+        for team_id in check.assignments.with_grading_work().order_by().values_list("team_id", flat=True):
+            if problem := roster.problem(team_id):
                 return problem
 
         linked_team_ids = check.orange_scores.order_by().values_list("team_id", flat=True).distinct()
         for team_id in linked_team_ids:
-            if problem := team_problem(team_id):
+            if problem := roster.problem(team_id):
                 return problem
 
         for name, value in fields.items():
@@ -162,31 +208,4 @@ def update_check_criteria(
                         points_awarded=assignment.score or 0,
                     )
         OrangeTeamScore.objects.filter(orange_check=check).update(description=f"Check: {check.title}")
-    return None
-
-
-def approve_assignment(
-    assignment: OrangeAssignment,
-    approver: User,
-    team_problem: Callable[[int], str | None],
-) -> str | None:
-    """Approve a locked assignment while holding the school-list lock, or return the roster refusal."""
-    if problem := team_problem(assignment.team_id):
-        return problem
-    assignment.status = "approved"
-    assignment.reviewed_by = approver
-    assignment.reviewed_at = timezone.now()
-    assignment.save(update_fields=["status", "reviewed_by", "reviewed_at"])
-    OrangeTeamScore.objects.update_or_create(
-        orange_check=assignment.orange_check,
-        team_id=assignment.team_id,
-        defaults={
-            "submitted_by": assignment.user,
-            "description": f"Check: {assignment.orange_check.title}",
-            "points_awarded": assignment.score or 0,
-            "is_approved": True,
-            "approved_by": approver,
-            "approved_at": timezone.now(),
-        },
-    )
     return None

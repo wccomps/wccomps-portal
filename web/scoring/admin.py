@@ -6,8 +6,7 @@ from django.db.models import Count, JSONField, QuerySet
 from django.forms import ModelForm
 from django.http import HttpRequest, HttpResponse
 from django.utils.html import format_html
-from orange_team.services import scoring_roster
-from registration.locks import SCHOOL_LIST_BUSY
+from orange_team.services import save_manual_score
 
 from core.admin import PortalModelAdmin, PortalTabularInline
 from core.services.competition import run_lock
@@ -244,12 +243,8 @@ class OrangeTeamScoreAdmin(PortalModelAdmin[OrangeTeamScore]):
     def save_model(
         self, request: HttpRequest, obj: OrangeTeamScore, form: ModelForm[OrangeTeamScore], change: bool
     ) -> None:
-        with scoring_roster() as team_problem:
-            if team_problem is None:
-                raise PermissionDenied(SCHOOL_LIST_BUSY)
-            if problem := team_problem(obj.team_id):
-                raise PermissionDenied(problem)
-            super().save_model(request, obj, form, change)
+        if problem := save_manual_score(obj):
+            raise PermissionDenied(problem)
 
     @admin.display(description="Description")
     def description_short(self, obj: OrangeTeamScore) -> str:
