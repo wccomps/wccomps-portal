@@ -7,7 +7,7 @@ from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_http_methods
 from orange_team.services import LockedScoringRoster
-from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
+from registration.locks import SCHOOL_LIST_BUSY
 
 from core.auth_utils import require_permission
 from core.utils import bulk_approve, by_approval, by_team, chosen_team, list_filters, optional_int, team_numbers
@@ -75,10 +75,10 @@ def review_orange(request: HttpRequest) -> HttpResponse:
 @transaction.atomic
 @require_http_methods(["POST"])
 def bulk_approve_orange_adjustments(request: HttpRequest) -> HttpResponse:
-    if not try_school_list_read_lock():
+    roster = LockedScoringRoster.try_lock(batch=True)
+    if roster is None:
         messages.error(request, SCHOOL_LIST_BUSY)
         return redirect("scoring:review_orange")
-    roster = LockedScoringRoster()
     user = cast(User, request.user)
 
     def approve(item: OrangeTeamScore) -> str | None:

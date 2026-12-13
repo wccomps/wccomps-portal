@@ -1,5 +1,3 @@
-"""Removing the first rubric row and saving keeps grading on the rows that stay."""
-
 import pytest
 from playwright.sync_api import expect
 

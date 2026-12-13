@@ -1,8 +1,11 @@
 import random
+from functools import cached_property
+from typing import Self
 
 from django.contrib.auth.models import User
 from django.db import transaction
 from django.utils import timezone
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 from registration.models import Event
 from scoring.models import OrangeTeamScore
 
@@ -80,12 +83,23 @@ def rebalance_unstarted(check: OrangeCheck, checked_in_users: list[User]) -> int
     return count
 
 
-def update_check_criteria(check: OrangeCheck, criteria: list[CriterionInput]) -> None:
-    """Apply an edited rubric in place, so grading already done on kept criteria survives."""
+def update_check_criteria(check: OrangeCheck, criteria: list[CriterionInput], **fields: object) -> str | None:
+    """Save a check and its rubric together, preserving grading on criteria that stay."""
     with transaction.atomic():
-        # The check, then its assignments, then criteria and results: auto-assign and autosave lock in this order
+        roster = LockedScoringRoster.try_lock(batch=True)
+        if roster is None:
+            return SCHOOL_LIST_BUSY
+        # The check, then its assignments, then criteria and results: auto-assign and autosave lock in this order.
         _lock_check(check)
-        assignments = list(check.assignments.select_for_update().order_by("pk"))
+        assignments = list(check.assignments.select_related("team").select_for_update(of=("self",)).order_by("pk"))
+        for assignment in assignments:
+            if not assignment.status_info.unstarted and (problem := roster.problem(assignment.team)):
+                return problem
+
+        if fields:
+            for name, value in fields.items():
+                setattr(check, name, value)
+            check.save(update_fields=fields)
         existing = {c.pk: c for c in check.criteria.select_for_update()}
         posted_ids = {c["id"] for c in criteria if c["id"] in existing}
         check.criteria.exclude(pk__in=posted_ids).delete()
@@ -127,23 +141,38 @@ def update_check_criteria(check: OrangeCheck, criteria: list[CriterionInput]) ->
                         points_awarded=assignment.score or 0,
                     )
         OrangeTeamScore.objects.filter(orange_check=check).update(description=f"Check: {check.title}")
+    return None
 
 
 class LockedScoringRoster:
-    """Read the active locked roster once while the caller holds the school-list lock through the write."""
+    """Take the shared school-list lock before checking Orange score writes in the caller's transaction."""
 
-    def __init__(self) -> None:
-        # The left join yields no rows for setup/no active event, but a NULL row for a locked, empty roster.
-        self._team_ids: set[int | None] = set(
-            Event.objects.with_locked_roster()
-            .filter(is_active=True)
+    def __init__(self, *, batch: bool) -> None:
+        self._batch = batch
+
+    @classmethod
+    def try_lock(cls, *, batch: bool = False) -> Self | None:
+        if not try_school_list_read_lock():
+            return None
+        return cls(batch=batch)
+
+    @cached_property
+    def _team_ids(self) -> set[int | None]:
+        # No active locked event yields no rows; a locked but empty roster yields one NULL via the left join.
+        return set(
+            Event.objects.active_with_locked_roster()
             .order_by()
             .values_list("team_assignments__team_id", flat=True)
             .iterator()
         )
 
     def problem(self, team: Team) -> str | None:
-        if self._team_ids and team.pk not in self._team_ids:
+        if self._batch:
+            team_ids = self._team_ids
+            omitted = bool(team_ids) and team.pk not in team_ids
+        else:
+            omitted = Event.objects.active_with_locked_roster().exclude(team_assignments__team_id=team.pk).exists()
+        if omitted:
             return f"Team {team.team_number:02d} has no school in the locked event roster."
         return None
 

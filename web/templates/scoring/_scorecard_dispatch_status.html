@@ -86,7 +86,7 @@
             </details>
         {% endif %}
     </div>
-    <c-fieldset heading="Distribution Status">
+    <c-fieldset heading="Distribution Status" tabindex="-1" aria-label="Distribution Status">
         <div class="px-10" data-scorecard-drafts></div>
         <p data-scorecard-guidance class="text-muted" {% if not overview.live %}hidden{% endif %}>
             Send and Resend use every filled address in the row. Clear a field to remove an address.

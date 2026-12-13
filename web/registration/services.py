@@ -58,7 +58,16 @@ from .models import (
     collapse_whitespace,
     normalize_school_name,
 )
-from .stage import EVENT_CLOSED_OUT, LEFTOVER_DATA_CLEARED, Action, EventStage, Stage, event_stage, scored_teams
+from .stage import (
+    EVENT_CLOSED_OUT,
+    LEFTOVER_DATA_CLEARED,
+    Action,
+    EventStage,
+    Stage,
+    event_stage,
+    lock_scoring_evidence,
+    scored_teams,
+)
 
 
 class PacketsSentError(Exception):
@@ -268,6 +277,8 @@ def set_team_school(
                 f"Team {team.team_number} has tickets or incident reports and cannot be given to another school. "
                 "Choose an unused team, or use Close Out Event or Clear leftover data before reusing this team."
             )
+        if occupants:
+            _require_unscored_slots((team.pk,))
         if reviewed:
             unlinked = len(unlink_teams(Team.objects.filter(pk=team.pk), updated_by, SCHOOL_CHANGED))
         elif DiscordLink.objects.filter(team=team, is_active=True).exists():
@@ -351,6 +362,27 @@ def _with_private_records() -> Q:
     )
 
 
+def _lock_live_scores() -> None:
+    try:
+        lock_scoring_evidence()
+    except OperationalError as exc:
+        if getattr(exc.__cause__, "pgcode", None) != "55P03":
+            raise
+        raise EventRosterLockedError(
+            "Scoring data is being saved. Try the roster change again when it finishes."
+        ) from exc
+
+
+def _require_unscored_slots(team_ids: Iterable[int]) -> None:
+    _lock_live_scores()
+    scored = list(scored_teams().filter(pk__in=team_ids).order_by("team_number").values_list("team_number", flat=True))
+    if scored:
+        raise EventRosterLockedError(
+            f"{_team_list(scored)} cannot change schools or be removed while live scores remain. "
+            "Use Close Out Event to keep the scores, or correct or remove misattributed grades before changing schools."
+        )
+
+
 def _clean_handover(team: Team) -> None:
     QueuedAnnouncement.objects.filter(team=team).delete()
     left = Team.objects.filter(pk=team.pk).filter(
@@ -412,7 +444,7 @@ def remove_team_school(team: Team, expected_school_id: int | None = None) -> Non
 
     PacketsSentError when packets went out for the open event: they reached the team under this school.
     SchoolChangedError when expected_school_id (the school the page showed) is no longer the team's school.
-    EventRosterLockedError after Start or when the event is legacy.
+    EventRosterLockedError if the roster is locked or the slot has live scoring evidence.
     TeamLinkedError while the team has linked Discord members, checked under the team row's lock as a link takes it.
     """
     school_list_lock()
@@ -432,6 +464,8 @@ def remove_team_school(team: Team, expected_school_id: int | None = None) -> Non
     Team.objects.filter(pk=team.pk).lock()
     if DiscordLink.objects.filter(team=team, is_active=True).exists():
         raise TeamLinkedError(LINKED_TEAM_REMOVE)
+    if current is not None:
+        _require_unscored_slots((team.pk,))
     _sign_out_team_accounts(accounts)
     SchoolInfo.objects.filter(team=team).delete()
     if event is not None:
@@ -444,7 +478,7 @@ def clear_school_list() -> int:
 
     Returns how many school info records were deleted; PacketsSentError when packets went out for the open event,
     TeamLinkedError while any team has linked Discord members.
-    EventRosterLockedError while the event's roster is locked.
+    EventRosterLockedError if the roster is locked or an occupied slot has live scoring evidence.
     """
     school_list_lock()
     return _clear_school_list(Event.objects.open())
@@ -471,6 +505,8 @@ def _clear_school_list(event: Event | None, *, incoming: Mapping[int, str] | Non
     Team.objects.all().lock()
     if DiscordLink.objects.filter(team__isnull=False, is_active=True).exists():
         raise TeamLinkedError(LINKED_TEAMS_CLEAR)
+    if incoming is None and (occupied := current.keys() | assigned.keys()):
+        _require_unscored_slots(occupied)
     for account in {user for matching in accounts.values() for user in matching}:
         sign_out_everywhere(account)
     if incoming is not None:
@@ -621,6 +657,10 @@ def _import_school_list(event: Event | NewEvent, rows: list[SchoolListRow], upda
     go ahead.
     """
     school_list_lock()
+    try:
+        _lock_live_scores()
+    except EventRosterLockedError as refused:
+        raise ImportBlockedError(str(refused)) from refused
     if problem := import_problem(event):
         raise ImportBlockedError(problem)
     teams = Team.objects.in_bulk([row.team_number for row in rows], field_name="team_number")
@@ -877,9 +917,7 @@ CHANGED_WHILE_CLOSING_OUT = "Something changed while closing out; nothing was ch
 CLOSE_OUT_DURING_RUN = "A competition start or stop is running. Close out when it finishes."
 
 
-def close_out_event(
-    target: Event | NewEvent, actor: str, *, preview: str, roster_reviewed: bool = False
-) -> CloseOutOutcome:
+def close_out_event(target: Event | NewEvent, actor: str, *, preview: str, roster_reviewed: bool) -> CloseOutOutcome:
     """Close out the event (see _close_out). As the outermost transaction it runs at REPEATABLE READ, so the results
     it freezes, the archive and the rows it deletes are one snapshot: a score changed meanwhile makes it refuse with
     CHANGED_WHILE_CLOSING_OUT, writing nothing, and rows created after its snapshot stay as live data. It must be the
@@ -906,17 +944,14 @@ def _refusing_conflicts() -> Iterator[None]:
 
 @transaction.atomic
 def _close_out(target: Event | NewEvent, actor: str, preview: str, roster_reviewed: bool) -> CloseOutOutcome:
-    """Freeze the event's results and export archive, then delete the live data, close the event, reset the schedule,
-    start message, Quotient box list and queued announcements, and queue the Discord teardown, all committed together.
-    target is what the page showed: the open event, or with none open the new event to record the scores at. The
-    school list stays until the next import replaces it. Under _locked_transition."""
+    """Freeze and archive the reviewed results, then clear the live data atomically; retain the school list."""
     with _locked_transition(lambda stage: _stale_target(target, stage) or close_out_problem(stage)) as (config, stage):
         capture = close_out_capture(stage.event)
         if not constant_time_compare(preview, capture.preview(stage.event)):
             raise CloseOutError("The Close Out preview changed. Refresh and review it before confirming.")
         if capture.requires_roster_review and not roster_reviewed:
             raise CloseOutError(
-                "Verify the school and team slot for each live scorecard, then use the roster confirmation."
+                "Verify that live scores belong to each listed school and team, then use the roster confirmation."
             )
         event = _locked_target(target, stage)
         if stage.event is None:
@@ -990,21 +1025,24 @@ class TeamFix:
     team_number: int
     activate: bool  # Inactive: Activate Team on its Teams page first
     enter_school: bool  # No school: enter it on its School Info page
-    remove_school: bool  # Its school can be removed instead: no packets went out for the event
+    remove_school: bool  # The unscored slot's school can be removed instead.
 
 
 def _unfreezable(event: Event | None) -> tuple[str, list[TeamFix]]:
     """Require an original school for scored teams; no-event recovery still requires an active school list."""
     school_by_team = _school_by_team(event)
-    listed = Team.objects.filter(pk__in=school_by_team).order_by("team_number")
-    if event is None and (inactive := [team.team_number for team in listed if not team.is_active]):
+    listed_inactive = Team.objects.filter(pk__in=school_by_team, is_active=False).order_by("team_number")
+    if event is None and (inactive := list(listed_inactive.values_list("team_number", flat=True))):
+        scored = set(scored_teams().filter(team_number__in=inactive).values_list("team_number", flat=True))
         one = len(inactive) == 1
         problem = (
             f"{_team_list(inactive)} {'is' if one else 'are'} inactive but {'holds' if one else 'hold'} a school on "
             f"the list: activate {'it' if one else 'them'} with Activate Team on {'its' if one else 'their'} Teams "
-            f"page first, or remove {'its school' if one else 'their schools'}."
+            "page first."
         )
-        return problem, [TeamFix(n, True, False, True) for n in inactive[:SHOWN]]
+        if len(scored) < len(inactive):
+            problem += " Only a school on a slot without live scores can be removed instead."
+        return problem, [TeamFix(n, True, False, n not in scored) for n in inactive[:SHOWN]]
     unlisted = list(scored_teams().exclude(pk__in=school_by_team).order_by("team_number"))
     if not unlisted:
         return "", []

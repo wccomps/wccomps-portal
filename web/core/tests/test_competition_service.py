@@ -412,7 +412,7 @@ def test_approved_zero_ticket_from_old_school_charged_after_start_cannot_enter_a
     replacement, other, _ = dispatch_overview().rows
     assert replacement.school_name == "Replacement School"
     assert not replacement.can_send_team
-    assert replacement.needs_score_review
+    assert replacement.can_verify_school
     assert not other.new_delivery_blocker
 
 

@@ -169,7 +169,7 @@ function refreshRegion(current, next) {
     }
 }
 
-function retainStaleDraft(row, drafts) {
+function retireEditor(row, drafts, replacement) {
     for (const input of row.querySelectorAll(scorecardAddress)) {
         if (!addressEdited(input)) continue;
         const note = document.createElement('div');
@@ -179,6 +179,7 @@ function retainStaleDraft(row, drafts) {
         note.textContent = `${input.form.dataset.schoolName}: Row changed. Unsaved ${input.getAttribute('aria-label')}: ${input.value || '(cleared)'}`;
         drafts.append(note);
     }
+    if (!replacement && row.contains(document.activeElement)) drafts.closest('fieldset').focus();
 }
 
 function refreshDistribution(overview, snapshot) {
@@ -189,7 +190,7 @@ function refreshDistribution(overview, snapshot) {
     const drafts = overview.querySelector('[data-scorecard-drafts]');
     if (!body || !nextBody) {
         if (current.innerHTML !== next.innerHTML) {
-            for (const row of body?.rows ?? []) retainStaleDraft(row, drafts);
+            for (const row of body?.rows ?? []) retireEditor(row, drafts);
             rememberRegions(next);
             current.replaceWith(next);
         }
@@ -201,7 +202,7 @@ function refreshDistribution(overview, snapshot) {
     const nextIds = new Set(nextRows.map(row => row.id));
     for (const [id, row] of rows) {
         if (!nextIds.has(id)) {
-            retainStaleDraft(row, drafts);
+            retireEditor(row, drafts);
             row.remove();
         }
     }
@@ -213,7 +214,7 @@ function refreshDistribution(overview, snapshot) {
         } else {
             rememberRegions(incoming);
             if (row) {
-                retainStaleDraft(row, drafts);
+                retireEditor(row, drafts, incoming);
                 incoming.querySelector('[data-scorecard-feedback]').replaceWith(row.querySelector('[data-scorecard-feedback]'));
                 replaceRegion(row, incoming);
             }

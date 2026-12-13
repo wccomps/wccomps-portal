@@ -24,6 +24,7 @@ from registration.models import Event, EventArchive, EventResult, EventScoringEv
 from registration.services import (
     CloseOutError,
     NewSeason,
+    SchoolChange,
     SchoolListRow,
     clear_leftover_data,
     close_out_capture,
@@ -201,12 +202,13 @@ def test_the_event_page_offers_only_an_archive_that_exists(event, client, gold_t
     assert url in client.get(reverse("registration_event_detail", kwargs={"event_id": event.pk})).content.decode()
 
 
-def test_results_follow_the_school_list(event):
-    set_team_school(Team.objects.get(team_number=2), "Example University", contact_email="c@example.edu")
+def test_results_follow_a_real_school_rename(event):
+    team = Team.objects.get(team_number=2)
+    set_team_school(team, "Renamed University", contact_email="c@example.edu", change=SchoolChange.RENAME)
 
     close_reviewed_event(event, "gold")
 
-    assert EventResult.objects.get(event=event, team_number=2).school.name == "Example University"
+    assert EventResult.objects.get(event=event, team_number=2).school.name == "Renamed University"
 
 
 def test_results_are_the_schools_assigned_at_the_event(event):

@@ -195,6 +195,9 @@ class EventManager(models.Manager["Event"]):
         """Events whose rosters are locked, including past events."""
         return self.exclude(roster_state=Event.RosterState.SETUP)
 
+    def active_with_locked_roster(self) -> models.QuerySet[Event]:
+        return self.with_locked_roster().filter(is_active=True)
+
     @staticmethod
     def _open_for_registration() -> models.Q:
         """Open for registration: accepting registrations, in the active season, not closed out, and before its

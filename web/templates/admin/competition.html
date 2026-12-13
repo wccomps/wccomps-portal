@@ -259,7 +259,6 @@
     </div>
     <script src="{% static 'js/competition.js' %}"></script>
     <script>
-// Asks for the typed confirmation under the message; the server checks it again.
 function typedConfirm(message, phrase = 'yolo') {
     const response = prompt(message + `\n\nType "${phrase}" to confirm:`);
     return response && response.toLowerCase() === phrase ? response : null;
@@ -344,7 +343,7 @@ document.addEventListener('alpine:init', () => {
         async closeOutEvent() {
             if (this.closeOutBlocked) return;
             const review = this.closeOutRosterConfirmation
-                ? 'The roster was not locked. Confirm that each live scorecard belongs to the school and team slot shown.\n\n'
+                ? 'The roster was not locked. Confirm that the live scores belong to the school and team slot shown for each card.\n\n'
                 : '';
             const typed = typedConfirm('CLOSE OUT THE EVENT?\n\n' +
                 review +

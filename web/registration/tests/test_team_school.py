@@ -3,16 +3,18 @@
 from datetime import date
 
 import pytest
+from scoring.models import RedTeamScore, ServiceScore
 
 from registration.models import (
     Event,
+    EventRosterLockedError,
     EventTeamAssignment,
     RegistrationEventEnrollment,
     School,
     Season,
     TeamRegistration,
 )
-from registration.services import SchoolChange, SchoolTakenError, remove_team_school, set_team_school
+from registration.services import SchoolChange, SchoolTakenError, clear_school_list, remove_team_school, set_team_school
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
@@ -78,6 +80,7 @@ def test_respelling_the_school_keeps_its_registration(event):
     team = _team(4)
     registration = TeamRegistration.objects.create(school_name="Example University", status="approved")
     set_team_school(team, "Example University", contact_email="c@example.edu", registration=registration)
+    ServiceScore.objects.create(team=team, service_points=5)
 
     set_team_school(team, "example  UNIVERSITY", contact_email="c@example.edu")
 
@@ -210,6 +213,32 @@ def test_removing_with_the_school_expected_goes_by_the_school_list_when_the_even
     remove_team_school(team, expected_school_id=school.pk)
 
     assert not SchoolInfo.objects.exists()
+
+
+@pytest.mark.parametrize("remove", [True, False], ids=["event-assignment-only", "clear-without-event"])
+def test_cannot_vacate_a_slot_with_live_red_team_penalties(season, remove):
+    team = _team(4)
+    school = School.for_name("Example University")
+    holder: EventTeamAssignment | SchoolInfo
+    if remove:
+        event = Event.objects.create(
+            season=season, name="Invitational", event_type="invitational", date=date(2026, 10, 3), is_active=True
+        )
+        holder = EventTeamAssignment.objects.create(event=event, team=team, school=school)
+    else:
+        holder = set_team_school(team, school.name, contact_email="c@example.edu").info
+    finding = RedTeamScore.objects.create(points_per_team=5, is_approved=True)
+    finding.affected_teams.add(team)
+
+    with pytest.raises(EventRosterLockedError, match="Team 4 cannot change schools or be removed"):
+        if remove:
+            remove_team_school(team, expected_school_id=school.pk)
+        else:
+            clear_school_list()
+
+    holder.refresh_from_db()
+    assert holder.school == school
+    assert finding.affected_teams.get() == team
 
 
 def test_restoring_contacts_for_an_already_assigned_school_preserves_its_records(event):

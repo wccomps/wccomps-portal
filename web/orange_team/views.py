@@ -13,7 +13,7 @@ from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
-from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
+from registration.locks import SCHOOL_LIST_BUSY
 
 from core.auth_utils import has_permission, require_permission
 from core.csv_export import csv_writer
@@ -315,11 +315,9 @@ def check_edit(request: HttpRequest, check_id: int) -> HttpResponse:
         # Show what was posted, rubric included: a page without the rows would save an empty rubric next time
         return _check_page(request, orange_check, form, criterion_rows(request.POST))
 
-    with transaction.atomic():
-        for name, value in form.model_fields().items():
-            setattr(orange_check, name, value)
-        orange_check.save()
-        update_check_criteria(orange_check, criteria)
+    if problem := update_check_criteria(orange_check, criteria, **form.model_fields()):
+        form.add_error(None, problem)
+        return _check_page(request, orange_check, form, criterion_rows(request.POST))
 
     messages.success(request, f"Check '{orange_check.title}' updated.")
     return redirect("orange_team:check_detail", check_id=orange_check.pk)
@@ -514,7 +512,8 @@ def _criterion_result(body: bytes) -> tuple[int, bool | None, int | None] | None
 def assignment_save(request: HttpRequest, assignment_id: int) -> HttpResponse:
     user = cast(User, request.user)
     with transaction.atomic():
-        if not try_school_list_read_lock():
+        roster = LockedScoringRoster.try_lock()
+        if roster is None:
             raise BadRequest(SCHOOL_LIST_BUSY)
         assignment, moved = _locked_for(
             OrangeAssignment.objects.filter(user=user).select_related("team"), "save", assignment_id
@@ -525,7 +524,7 @@ def assignment_save(request: HttpRequest, assignment_id: int) -> HttpResponse:
         criterion_id, met, points = posted
         if not moved:
             raise BadRequest("Assignment already submitted")
-        if problem := LockedScoringRoster().problem(assignment.team):
+        if problem := roster.problem(assignment.team):
             raise BadRequest(problem)
         result = get_object_or_404(
             OrangeAssignmentResult.objects.select_related("criterion"),
@@ -547,7 +546,8 @@ def assignment_save(request: HttpRequest, assignment_id: int) -> HttpResponse:
 @transaction.atomic
 def assignment_submit(request: HttpRequest, assignment_id: int) -> HttpResponse:
     user = cast(User, request.user)
-    if not try_school_list_read_lock():
+    roster = LockedScoringRoster.try_lock()
+    if roster is None:
         messages.error(request, SCHOOL_LIST_BUSY)
         return redirect("orange_team:dashboard")
     assignment, moved = _locked_for(
@@ -556,7 +556,7 @@ def assignment_submit(request: HttpRequest, assignment_id: int) -> HttpResponse:
     if not moved:
         messages.error(request, "Assignment already submitted.")
         return redirect("orange_team:dashboard")
-    if problem := LockedScoringRoster().problem(assignment.team):
+    if problem := roster.problem(assignment.team):
         messages.error(request, problem)
         return redirect("orange_team:dashboard")
 
@@ -666,7 +666,8 @@ def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse
     user = cast(User, request.user)
     # Locked so a double submit or a racing reject can't act on the same submission twice.
     with transaction.atomic():
-        if not try_school_list_read_lock():
+        roster = LockedScoringRoster.try_lock()
+        if roster is None:
             messages.error(request, SCHOOL_LIST_BUSY)
             return redirect("orange_team:review_queue")
         assignment, moved = _locked_for(
@@ -676,7 +677,7 @@ def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse
             messages.error(request, "Only submitted assignments can be approved.")
             return redirect("orange_team:review_queue")
 
-        if problem := approve_assignment(assignment, user, LockedScoringRoster()):
+        if problem := approve_assignment(assignment, user, roster):
             messages.error(request, problem)
             return redirect("orange_team:review_queue")
 
@@ -692,10 +693,10 @@ def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse
 @transaction.atomic
 def assignment_bulk_approve(request: HttpRequest) -> HttpResponse:
     user = cast(User, request.user)
-    if not try_school_list_read_lock():
+    roster = LockedScoringRoster.try_lock(batch=True)
+    if roster is None:
         messages.error(request, SCHOOL_LIST_BUSY)
         return redirect("orange_team:review_queue")
-    roster = LockedScoringRoster()
     return bulk_approve(
         request,
         field_name="assignment_ids",

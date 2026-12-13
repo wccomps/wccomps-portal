@@ -150,6 +150,18 @@ def scored_teams() -> QuerySet[Team]:
     return _teams_with_evidence(_score_sources(OuterRef("pk")))
 
 
+def _lock_evidence(sources: tuple[_EvidenceSource, ...]) -> None:
+    tables = {model._meta.db_table for rows, related in sources for model in (rows.model, *related)}
+    with connection.cursor() as cursor:
+        names = ", ".join(connection.ops.quote_name(table) for table in sorted(tables))
+        cursor.execute(f"LOCK TABLE {names} IN SHARE MODE NOWAIT")
+
+
+def lock_scoring_evidence() -> None:
+    """Keep live score inputs stable through a roster change, including writers outside the school list lock."""
+    _lock_evidence(_score_sources(OuterRef("pk")))
+
+
 @transaction.atomic
 def freeze_roster(event: Event) -> str:
     """Freeze the setup roster under the school list lock, or explain why Start cannot proceed."""
@@ -160,10 +172,7 @@ def freeze_roster(event: Event) -> str:
     )
     # An existing ticket can become a charge, even if its current status or points don't count.
     tickets = Ticket.objects.filter(team=OuterRef("team_id"))
-    tables = {model._meta.db_table for rows, related in (*play, (tickets, ())) for model in (rows.model, *related)}
-    with connection.cursor() as cursor:
-        names = ", ".join(connection.ops.quote_name(table) for table in sorted(tables))
-        cursor.execute(f"LOCK TABLE {names} IN SHARE MODE NOWAIT")
+    _lock_evidence((*play, (tickets, ())))
 
     assignments = event.team_assignments
     earlier = _teams_with_evidence(play)

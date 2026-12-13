@@ -9,10 +9,10 @@
                     <td data-scorecard-state>
                         {% if row.processing %}
                             <c-badge variant="info">Delivery in progress</c-badge>
-                        {% elif overview.live and row.needs_score_review %}
+                        {% elif overview.live and row.can_verify_school %}
                             <a href="{% url 'registration_event_detail' event_id=overview.event.pk %}">Verify school</a>
                         {% elif overview.live and row.new_delivery_blocker %}
-                            <c-badge variant="warning">{{ row.new_delivery_blocker }}</c-badge>
+                            <c-badge variant="warning">{{ row.new_delivery_blocker.value }}</c-badge>
                         {% elif row.working and overview.dispatch.paused_at %}
                             <c-badge variant="warning">Paused</c-badge>
                         {% elif row.working %}

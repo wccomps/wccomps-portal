@@ -121,7 +121,9 @@ class RecipientRow:
 class CardProblem(Enum):
     WRONG_SLOT = "This school's saved scorecard is for a different team number."
     NO_RESULT = "This school has no recorded final scorecard."
-    NOT_STARTED = "Live scorecard mail is not available before Start."
+    ROSTER_UNLOCKED = "Live scorecard mail requires a locked roster."
+    UNAVAILABLE = "This school is unavailable for new delivery."
+    UNRANKED = "This team is not ranked."
     REVIEW = "Verify the school for this team on the event roster before using live scores."
 
 
@@ -138,7 +140,7 @@ class DeliveryRow:
     recipients: list[RecipientRow]
     unresolved_addresses: set[str]
     token: str
-    new_delivery_blocker: str
+    new_delivery_blocker: CardProblem | None
     available: bool
     working: bool
     processing: bool
@@ -147,8 +149,8 @@ class DeliveryRow:
     source: _CardSource
 
     @property
-    def needs_score_review(self) -> bool:
-        return self.available and self.source is CardProblem.REVIEW
+    def can_verify_school(self) -> bool:
+        return self.new_delivery_blocker is CardProblem.REVIEW
 
     @property
     def current_saved(self) -> bool:
@@ -243,7 +245,7 @@ class _EventScores:
         if self.saved or event.is_finalized:
             return CardProblem.NO_RESULT
         if not event.roster_is_locked:
-            return CardProblem.NOT_STARTED
+            return CardProblem.ROSTER_UNLOCKED
         if assignment.needs_score_review:
             return CardProblem.REVIEW
         return self.live.get(assignment.team_id)
@@ -487,13 +489,13 @@ def _delivery_row(  # noqa: PLR0913
             defaults = contact_addresses
         available = assignment.team.is_active and contact_school == school_id
     ranked = isinstance(source, (Standing, EventResult)) and source.rank is not None
-    new_delivery_blocker = ""
+    new_delivery_blocker = None
     if not available:
-        new_delivery_blocker = "This school is unavailable for new delivery."
+        new_delivery_blocker = CardProblem.UNAVAILABLE
     elif isinstance(source, CardProblem):
-        new_delivery_blocker = source.value
+        new_delivery_blocker = source
     elif not ranked:
-        new_delivery_blocker = "This team is not ranked."
+        new_delivery_blocker = CardProblem.UNRANKED
     working = team_number in busy_teams
     sendable = not new_delivery_blocker and not working and not paused
     recipients, unresolved_addresses = _recipient_rows(
@@ -622,6 +624,12 @@ def dispatch_overview(event_id: int | None = None) -> DispatchOverview:
         deliveries = _ledger(dispatch)
     contacts = _Contacts.read() if event.is_active or (dispatch and dispatch.paused_at) else _Contacts({}, {})
     return _overview(event, dispatch, deliveries, _EventScores.read(event) if event.is_active else None, contacts)
+
+
+def discard_unverified_captures(event: Event, assignments: QuerySet[EventTeamAssignment]) -> None:
+    """Drop only reusable copies under the roster lock. Attempts keep their own immutable payloads."""
+    reviewed = assignments.filter(school_id=OuterRef("school_id"), team__team_number=OuterRef("team_number"))
+    ScorecardDelivery.objects.filter(Exists(reviewed), dispatch__event=event).update(payload=None)
 
 
 @contextmanager
@@ -799,7 +807,7 @@ def delivery_action(  # noqa: PLR0913
     if not confirm:
         raise DispatchConflictError("Confirm the current scorecard delivery action.")
     if sending and row.new_delivery_blocker:
-        raise DispatchConflictError(row.new_delivery_blocker)
+        raise DispatchConflictError(row.new_delivery_blocker.value)
     if sending and row.paused:
         raise DispatchConflictError("Scorecard mail is paused. Fix the mail configuration and resume before sending.")
     if not row.can_edit:

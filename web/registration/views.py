@@ -6,7 +6,7 @@ from typing import cast
 
 from django.contrib import messages
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, Q
+from django.db.models import Count, Q
 from django.forms import CheckboxSelectMultiple
 from django.http import Http404, HttpRequest, HttpResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
@@ -15,7 +15,7 @@ from django.utils.text import slugify
 from django.views.decorators.http import require_GET, require_POST
 from django_stubs_ext import WithAnnotations
 from packets.models import packets_sent
-from scoring.models import ScorecardDelivery
+from scoring.dispatch import discard_unverified_captures
 
 from core.auth_utils import require_permission
 from core.form_errors import fields_with_errors
@@ -437,9 +437,7 @@ def _verify_score_owners(request: HttpRequest, event_id: int) -> HttpResponse:
     if not ScoreReviewForm(request.POST).confirms(expected):
         messages.error(request, "Review the current roster. No assignments were confirmed.")
     else:
-        # A roster check cannot certify the contents of a pre-review capture. Keep the attempts' own copies.
-        reviewed = pending.filter(school_id=OuterRef("school_id"), team__team_number=OuterRef("team_number"))
-        ScorecardDelivery.objects.filter(Exists(reviewed), dispatch__event=event).update(payload=None)
+        discard_unverified_captures(event, pending)
         pending.update(needs_score_review=False)
         AuditLog.objects.create(
             action="score_owners_verified",

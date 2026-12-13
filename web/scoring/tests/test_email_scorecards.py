@@ -298,7 +298,7 @@ def test_setup_live_scores_cannot_be_sent_but_addresses_remain_editable(client, 
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.SETUP)
     page = client.get(url).content
     row = _team_row(page, info)
-    assert b"Live scorecard mail is not available before Start." in row
+    assert b"Live scorecard mail requires a locked roster." in row
     assert b'value="send_team"' not in row
     reviewed = _team_fields(row, "save_team", label=b"Save Addresses")
     _assert_refused(
@@ -612,6 +612,7 @@ def test_archived_team_link_never_exposes_the_next_events_school(client, roster)
     before = _team_row(client.get(url).content, info)
     reviewed = _team_fields(before, label=b"Resend")
     event.close()
+    ServiceScore.objects.all().delete()
     next_event = Event.objects.create(
         season=event.season, name="Next event", event_type=event.event_type, date=date(2026, 2, 5), is_active=True
     )

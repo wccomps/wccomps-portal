@@ -229,10 +229,15 @@ def test_auth_pause_poll_keeps_advisory_and_shows_stale_address_draft_separately
 def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(delivery_page):
     page, origin, event, info = delivery_page
     event_url = origin + reverse("scoring:event_scorecard_delivery", args=[event.pk])
+    team = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
+    school = School.for_name("Other Example School")
+    other = SchoolInfo.objects.create(team=team, school=school, contact_email="other@example.edu")
+    event.team_assignments.create(team=team, school=school)
     page.goto(event_url)
-    page.get_by_role("button", name="Send Scorecards", exact=True).click()
+    _team_send(_team_row(page, info)).click()
     expect(page.get_by_text("Scorecard delivery in progress", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Resume Delivery")).to_have_count(0)
+    _email_field(_team_row(page, other), 1, team_number=2).fill("pending-edit@example.edu")
 
     reason = "SMTP authentication was refused."
     with transaction.atomic():
@@ -241,10 +246,11 @@ def test_closed_event_poll_offers_cancel_and_resume_for_already_queued_mail(deli
         ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED, detail=reason)
 
     expect(page.get_by_text("Event closed", exact=True)).to_be_visible()
+    expect(_team_row(page, other)).to_have_count(0)
+    expect(page.get_by_text("Unsaved Email 1 for Team 02: pending-edit@example.edu", exact=False)).to_be_visible()
+    expect(page.get_by_role("group", name="Distribution Status", exact=True)).to_be_focused()
     expect(page.get_by_text("Scorecard delivery is paused.", exact=True)).to_be_visible()
-    expect(page.locator("#scorecard-delivery-status").get_by_role("alert")).to_contain_text(
-        "Fix the mail configuration"
-    )
+    expect(page.locator("[data-scorecard-summary]").get_by_role("alert")).to_contain_text("Fix the mail configuration")
     expect(page.get_by_role("button", name="Resume Delivery")).to_be_visible()
     expect(page.locator("[data-scorecard-poll]")).to_have_count(0)
     row = _team_row(page, info)

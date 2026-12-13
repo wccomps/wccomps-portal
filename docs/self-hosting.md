@@ -478,13 +478,13 @@ keep the event open for reconciliation. Saved school cards do not require this s
 Verification discards the bulk sender's reusable copy for each verified school and slot. It does not replace
 copies already queued or sent.
 
-If you close live results without a locked roster, check every school and team number in the Close Out preview
-against the competition roster. Type **schools verified** only if they match. Otherwise leave the event open
-and correct the assignments first.
+When closing live results without a locked roster, verify that the scores and feedback belong to the school
+shown for each team number. Type **schools verified** only after checking the grading records and roster.
+If they disagree, leave the event open and reconcile the records first.
 
 On an open event with a locked roster, **Send Scorecards** queues eligible school contacts without an attempt or
 earlier delivery receipt. It skips edited addresses. An address may receive another copy if earlier mail went unrecorded.
-Bulk delivery reuses the school's first capture since verification. New captures use saved school results if any exist;
+Bulk delivery reuses the stored copy for that school and team slot, if present. New captures use saved school results if any exist;
 otherwise they use ranked live standings for eligible slots.
 Edit the email fields in a team's row and save without sending, or use **Send** or **Resend** to save the addresses
 and send the current card to every filled email field (up to ten), including earlier recipients.

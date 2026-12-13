@@ -198,7 +198,6 @@ def test_admin_orange_score_add_and_edit_follow_locked_roster(
     client.force_login(admin_user)
     add = reverse("admin:scoring_orangeteamscore_add")
 
-    # Setup does not require a school yet.
     assert client.post(add, data).status_code == 302
     score = OrangeTeamScore.objects.get(team=omitted)
     edit = reverse("admin:scoring_orangeteamscore_change", args=[score.pk])

@@ -2,22 +2,24 @@
 event and season deletes among them), Event.open and Event.close, the start of a first packet send and the resend
 checks, each before it reads the open event."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from unittest.mock import patch
 
 import pytest
 from django.contrib.auth.models import User
-from django.db import connection
+from django.db import connection, transaction
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from packets.models import Packet, PacketDistribution
 from packets.services import PacketDistributionService, begin_distribution
-from scoring.models import ServiceScore
+from scoring.models import InjectScore, ServiceScore
 
 from core.models import UserGroups
-from registration.models import Event, Season
+from registration.models import Event, EventRosterLockedError, Season
 from registration.services import (
+    ImportBlockedError,
     SchoolListRow,
     add_to_school_list,
     clear_school_list,
@@ -84,6 +86,31 @@ def test_removing_a_school_locks_the_team_before_checking_for_linked_members(tea
     lock = next(i for i, q in enumerate(sql) if 'FROM "team_team"' in q and "FOR NO KEY UPDATE" in q)
     check = next(i for i, q in enumerate(sql) if 'FROM "team_discordlink"' in q)
     assert lock < check
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("replace_list", [False, True], ids=["school-edit", "replace-import"])
+def test_scoring_write_already_in_flight_refuses_handover(team, replace_list):
+    event = _event()
+    original = set_team_school(team, "Example University", contact_email="c@example.edu").info
+
+    def replace_school():
+        try:
+            if replace_list:
+                import_school_list(event, [SchoolListRow(team.team_number, "Other College", "o@example.edu")], "gold")
+            else:
+                set_team_school(team, "Other College", contact_email="o@example.edu")
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool, transaction.atomic():
+        InjectScore.objects.create(team=team, inject_id="1", inject_name="Memo", points_awarded=5)
+        refusal = ImportBlockedError if replace_list else EventRosterLockedError
+        with pytest.raises(refusal, match="Scoring data is being saved"):
+            pool.submit(replace_school).result(timeout=5)
+
+    assert event.team_assignments.get(team=team).school_id == original.school_id
+    assert InjectScore.objects.filter(team=team, points_awarded=5).exists()
 
 
 def test_clearing_the_list_takes_the_lock_with_no_event_or_season(team):

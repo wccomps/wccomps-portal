@@ -34,7 +34,7 @@ def _open_event_with_a_score():
 
 @pytest.mark.parametrize("typed", ["nope", "yolo", "schools verified"])
 def test_close_out_requires_typed_roster_review_then_streams_to_done(live_server, pw_browser, typed):
-    from registration.services import set_team_school
+    from registration.services import SchoolChange, set_team_school
 
     from core.models import QueuedTask
 
@@ -63,14 +63,17 @@ def test_close_out_requires_typed_roster_review_then_streams_to_done(live_server
                 name="No bulk scorecard send is recorded for this event.",
             ).is_visible()
 
-            page.get_by_text("The roster was not locked.", exact=False).wait_for()
-            page.get_by_text("Example University (Team 1): Rank 1", exact=False).wait_for()
+            page.get_by_text("verify that the live scores belong to the school", exact=False).wait_for()
+            reviewed = page.get_by_text("Example University (Team 1): Rank 1", exact=False)
+            reviewed.wait_for()
+            close_out = page.get_by_role("button", name="Close Out Event")
 
             if typed != "schools verified":
                 # Setup queues tasks of its own (a team given a school gets its Nextcloud account reset)
                 queued = set(QueuedTask.objects.values_list("pk", flat=True))
-                page.get_by_role("button", name="Close Out Event").click()
-                page.wait_for_timeout(500)
+                close_out.click()
+                assert reviewed.is_visible()
+                assert close_out.is_enabled()
                 event.refresh_from_db()
                 assert event.is_active
                 assert not event.results.exists()
@@ -79,23 +82,26 @@ def test_close_out_requires_typed_roster_review_then_streams_to_done(live_server
                 return
 
             team = event.team_assignments.get().team
-            set_team_school(team, "Replacement University", contact_email="coach@example.edu")
-            page.get_by_role("button", name="Close Out Event").click()
+            set_team_school(team, "Renamed University", contact_email="coach@example.edu", change=SchoolChange.RENAME)
+            close_out.click()
             page.get_by_text("The Close Out preview changed.", exact=False).wait_for()
             event.refresh_from_db()
             assert event.is_active and not event.results.exists()
             page.get_by_role("button", name="Refresh Close Out Preview").click()
-            page.get_by_text("Replacement University (Team 1): Rank 1", exact=False).wait_for()
+            page.get_by_text("Renamed University (Team 1): Rank 1", exact=False).wait_for()
 
             with page.expect_response(lambda r: r.url.endswith("/ops/admin/competition/action/")):
-                page.get_by_role("button", name="Close Out Event").click()
+                close_out.click()
             page.get_by_text("Closed out Invitational:").wait_for()
-            assert len(prompts) == 2 and all('Type "schools verified" to confirm:' in prompt for prompt in prompts)
+            assert len(prompts) == 2
+            for prompt in prompts:
+                assert "the live scores belong to the school and team slot shown" in prompt
+                assert 'Type "schools verified" to confirm:' in prompt
 
         event.refresh_from_db()
         assert not event.is_active and event.is_finalized
         result = event.results.get()
-        assert (result.school.name, result.team_number) == ("Replacement University", 1)
+        assert (result.school.name, result.team_number) == ("Renamed University", 1)
         assert QueuedTask.objects.filter(task_type="reconcile_teams").count() == 1
     finally:
         context.close()

@@ -2,12 +2,17 @@
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
+from django.db import connection, transaction
 from django.http import QueryDict
 from django.test import Client
+from registration.locks import SCHOOL_LIST_BUSY, school_list_lock
+from registration.models import Event, School
+from scoring.models import OrangeTeamScore
 
 from orange_team.forms import extract_criteria
 from orange_team.models import OrangeAssignment, OrangeAssignmentResult, OrangeCheck, OrangeCheckCriterion
@@ -56,9 +61,7 @@ def test_edit_keeps_results_adds_new_and_drops_removed(gold_team_user, graded_ch
     assert results == {"Polite and calm": True, "Escalates": False}
 
 
-def test_edit_recomputes_started_scores(gold_team_user, graded_check):
-    from scoring.models import OrangeTeamScore
-
+def test_edit_recomputes_started_scores(gold_team_user, current_event, graded_check):
     check, keep, drop = graded_check
     assignment = OrangeAssignment.objects.get(orange_check=check)
     assignment.score = assignment.calculate_score()
@@ -86,6 +89,11 @@ def test_edit_recomputes_started_scores(gold_team_user, graded_check):
     in_prog.save()
     assert in_prog.score == 5
 
+    for team in (assignment.team, team2, team3):
+        current_event.team_assignments.create(team=team, school=School.for_name(f"School {team.team_number}"))
+    current_event.roster_state = Event.RosterState.FROZEN
+    current_event.save(update_fields=["roster_state"])
+
     response = client.post(
         f"/orange-team/checks/{check.pk}/edit/",
         {
@@ -107,6 +115,83 @@ def test_edit_recomputes_started_scores(gold_team_user, graded_check):
     assert int(score.points_awarded) == 10
     assert score.description == "Check: Phones (updated)"
     assert OrangeTeamScore.objects.filter(orange_check=check, team=assignment.team).count() == 1
+
+
+@pytest.mark.parametrize("status", ["pending", "in_progress", "approved"])
+def test_rubric_edit_of_unrostered_assignment_is_atomic(client, gold_team_user, current_event, graded_check, status):
+    check, keep, drop = graded_check
+    assignment = check.assignments.get()
+    assignment.status = status
+    assignment.score = None if status == "pending" else 8
+    assignment.save(update_fields=["status", "score"])
+    if status == "approved":
+        OrangeTeamScore.objects.create(
+            orange_check=check,
+            team=assignment.team,
+            description="Check: Phones",
+            points_awarded=8,
+            is_approved=True,
+        )
+    current_event.roster_state = Event.RosterState.FROZEN
+    current_event.save(update_fields=["roster_state"])
+    client.force_login(gold_team_user)
+
+    response = client.post(
+        f"/orange-team/checks/{check.pk}/edit/",
+        {
+            "title": "Phones (updated)",
+            "criterion_id_0": keep.pk,
+            "criterion_label_0": "Polite",
+            "criterion_points_0": "10",
+        },
+    )
+
+    check.refresh_from_db()
+    assignment.refresh_from_db()
+    if status == "pending":
+        assert response.status_code == 302
+        assert check.title == "Phones (updated)"
+        assert list(check.criteria.values_list("pk", "points")) == [(keep.pk, 10)]
+        assert (assignment.status, assignment.score) == ("pending", None)
+    else:
+        assert response.status_code == 200
+        assert b"Team 04 has no school in the locked event roster." in response.content
+        assert check.title == "Phones"
+        assert list(check.criteria.values_list("pk", "points")) == [(keep.pk, 5), (drop.pk, 3)]
+        assert _results(check) == {"Polite": True, "Fast": True}
+        assert (assignment.status, assignment.score) == (status, 8)
+        if status == "approved":
+            assert list(check.orange_scores.values_list("description", "points_awarded")) == [("Check: Phones", 8)]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_rubric_edit_fails_fast_while_the_school_list_is_being_updated(client, gold_team_user, graded_check):
+    check, keep, _ = graded_check
+    check.assignments.update(status="in_progress", score=8)
+    client.force_login(gold_team_user)
+
+    def edit():
+        try:
+            return client.post(
+                f"/orange-team/checks/{check.pk}/edit/",
+                {
+                    "title": "Phones (updated)",
+                    "criterion_id_0": keep.pk,
+                    "criterion_label_0": "Polite",
+                    "criterion_points_0": "10",
+                },
+            )
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool, transaction.atomic():
+        school_list_lock()
+        response = pool.submit(edit).result(timeout=5)
+
+    assert response.status_code == 200
+    assert SCHOOL_LIST_BUSY.encode() in response.content
+    check.refresh_from_db()
+    assert check.title == "Phones"
 
 
 def test_extract_criteria_reads_rows_past_gaps():

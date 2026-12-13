@@ -145,3 +145,16 @@ def test_with_no_event_open_and_an_empty_school_list_the_scores_have_nowhere_to_
     assert close_out_problem(event_stage()) == (
         "The school list is empty, so there are no results to keep. Enter its school on its School Info page first."
     )
+
+
+def test_no_event_recovery_offers_removal_only_for_inactive_slots_without_scores():
+    Season.objects.create(name="2026", year=2026, is_active=True)
+    scored = _scored(1, active=False)
+    unscored = Team.objects.create(team_number=2, team_name="Team 02", is_active=False)
+    set_team_school(scored, "School 1", contact_email="c@example.edu")
+    set_team_school(unscored, "School 2", contact_email="c@example.edu")
+
+    assert close_out_fixes(event_stage()) == [
+        TeamFix(1, activate=True, enter_school=False, remove_school=False),
+        TeamFix(2, activate=True, enter_school=False, remove_school=True),
+    ]
