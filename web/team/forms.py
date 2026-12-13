@@ -16,6 +16,7 @@ from registration.forms import NewEventFields
 from registration.models import Event, School, Season, normalize_school_name
 from registration.services import (
     ADD_NEEDS_OPEN_EVENT,
+    ORPHANED_SCORE_ADVICE,
     NewEvent,
     NewSeason,
     SchoolListRow,
@@ -397,7 +398,8 @@ def validate_csv_additions(rows: list[CSVRowData], event: Event | NewEvent) -> C
     teams = list(free[: len(new_rows)])
     if len(teams) < len(new_rows):
         errors.append(
-            f"Adding {len(new_rows)} school(s) needs {len(new_rows)} free team(s), but only {free.count()} are free."
+            f"Adding {len(new_rows)} school(s) needs {len(new_rows)} free team(s), but only {len(teams)} are free. "
+            f"{ORPHANED_SCORE_ADVICE}"
         )
     if errors:
         return {"teams_to_create": [], "errors": errors, "warnings": warnings}

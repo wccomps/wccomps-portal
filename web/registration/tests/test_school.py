@@ -1,6 +1,7 @@
 """A school is one record across events, matched by name ignoring case and spacing."""
 
 import re
+from collections import Counter
 from datetime import date, timedelta
 
 import pytest
@@ -380,28 +381,35 @@ def test_assign_teams_picks_only_teams_with_no_school_in_the_list(gold_team_user
 
 @pytest.mark.parametrize("failure", ["taken", "integrity"])
 def test_assign_teams_skips_a_registration_that_fails_and_assigns_the_rest(gold_team_user, event, monkeypatch, failure):
-    from registration import views
-    from registration.services import SchoolTakenError
+    from registration import services
 
     Team.objects.create(team_number=4, team_name="Team 04")
     Team.objects.create(team_number=5, team_name="Team 05")
     _enrolled(event, "Example University")
     _enrolled(event, "Other College")
-    real = views.set_team_school
+    if failure == "taken":
+        holder = Team.objects.create(team_number=6, team_name="Team 06")
+        set_team_school(holder, "Example University", contact_email="held@example.edu")
+    else:
+        save = services._save_team_school
 
-    def flaky(team, school_name, **kwargs):
-        if school_name == "Example University":
-            set_team_school(team, school_name, **kwargs)
-            raise SchoolTakenError("taken") if failure == "taken" else IntegrityError("clash")
-        return real(team, school_name, **kwargs)
+        def flaky(team, school, *args, **kwargs):
+            info = save(team, school, *args, **kwargs)
+            if school.name == "Example University":
+                raise IntegrityError("clash")
+            return info
 
-    monkeypatch.setattr(views, "set_team_school", flaky)
+        monkeypatch.setattr(services, "_save_team_school", flaky)
 
     response = _client(gold_team_user).post(reverse("registration_assign_teams", args=[event.pk]), follow=True)
 
     assert response.status_code == 200
-    assert list(SchoolInfo.objects.values_list("school__name", flat=True)) == ["Other College"]
-    assert list(EventTeamAssignment.objects.values_list("school__name", flat=True)) == ["Other College"]
+    expected = {"Other College": 1}
+    if failure == "taken":
+        expected["Example University"] = 1
+        assert SchoolInfo.objects.get(team=holder).school.name == "Example University"
+    assert Counter(SchoolInfo.objects.values_list("school__name", flat=True)) == expected
+    assert Counter(EventTeamAssignment.objects.values_list("school__name", flat=True)) == expected
     content = response.content.decode()
     assert "Assigned 1 team" in content
     assert "Skipped Example University: that school already has a team." in content
@@ -489,7 +497,26 @@ def test_assign_teams_skips_a_team_that_got_a_school_after_it_was_picked(gold_te
 
     assert SchoolInfo.objects.get(team=team).school_name == "Other College"
     assert list(EventTeamAssignment.objects.values_list("school__name", flat=True)) == ["Other College"]
-    assert "Skipped Example University: the team picked for it got a school meanwhile" in response.content.decode()
+    assert "Skipped Example University: the team picked for it is no longer free" in response.content.decode()
+
+
+def test_assign_teams_rechecks_scoring_after_picking_a_slot(gold_team_user, event, monkeypatch):
+    from scoring.models import InjectScore
+
+    from registration import views
+
+    team = Team.objects.create(team_number=4, team_name="Team 04")
+    _enrolled(event, "Example University")
+
+    def score_after_selection(_teams):
+        InjectScore.objects.create(team=team, inject_id="1", inject_name="Memo", points_awarded=5)
+
+    monkeypatch.setattr(views.random, "shuffle", score_after_selection)
+    response = _client(gold_team_user).post(reverse("registration_assign_teams", args=[event.pk]), follow=True)
+
+    assert b"the team picked for it is no longer free" in response.content
+    assert not event.team_assignments.exists()
+    assert not SchoolInfo.objects.exists()
 
 
 def test_assign_teams_names_every_school_whose_picked_team_got_a_school_meanwhile(gold_team_user, event, monkeypatch):
@@ -508,8 +535,30 @@ def test_assign_teams_names_every_school_whose_picked_team_got_a_school_meanwhil
     response = _client(gold_team_user).post(reverse("registration_assign_teams", args=[event.pk]), follow=True)
 
     assert [str(m) for m in response.context["messages"]] == [
-        "Skipped Example University, Second College: the team picked for it got a school meanwhile. Assign again."
+        "Skipped Example University, Second College: the team picked for it is no longer free. Assign again."
     ]
+
+
+def test_assign_teams_skips_a_slot_linked_after_selection(gold_team_user, event, monkeypatch):
+    from core.services.linking import execute_link
+    from core.tests.roles import make_user
+    from registration import views
+    from team.models import DiscordLink
+
+    team = Team.objects.create(team_number=4, team_name="Team 04")
+    user = make_user("team04", [team.authentik_group])
+    _enrolled(event, "Example University")
+
+    def link_after_selection(teams):
+        assert teams == [team]
+        assert execute_link(4444, "member", user, team) is None
+
+    monkeypatch.setattr(views.random, "shuffle", link_after_selection)
+    response = _client(gold_team_user).post(reverse("registration_assign_teams", args=[event.pk]), follow=True)
+
+    assert "Skipped Example University: the team picked for it is no longer free" in response.content.decode()
+    assert DiscordLink.objects.filter(user=user, team=team, is_active=True).exists()
+    assert not event.team_assignments.exists()
 
 
 def test_event_detail_notes_sent_packets_once_for_the_event(gold_team_user, event):

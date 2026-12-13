@@ -1,12 +1,13 @@
 """Service sync matches Quotient's export and uptime series to portal teams by the number in the team name."""
 
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from unittest.mock import MagicMock, Mock, patch
 
 import httpx
 import pytest
 from django.core.cache import cache
-from django.db import DatabaseError
+from django.db import DatabaseError, connection
 from django.test import Client
 from django.urls import reverse
 from quotient import client as client_module
@@ -122,6 +123,47 @@ def test_sync_attaches_scores_and_uptimes_to_the_named_team(django_user_model, t
     assert detail.team == team3
     assert detail.uptime == Decimal("0.9000")
     assert detail.sla_violations == 1
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("change", ["no-event", "same-event", "closed-event", "restored-school", "vacated"])
+def test_sync_rejects_a_roster_change_during_fetch(monkeypatch, request, template, change):
+    event = None if change == "no-event" else request.getfixturevalue("current_event")
+    team = Team.objects.create(team_number=3, team_name="Three")
+    if change != "vacated":
+        set_team_school(team, "School One", contact_email="coach@example.test")
+    before = _stored_snapshot()
+    fetch_uptimes = client_module.QuotientClient.get_uptimes
+
+    def change_roster():
+        try:
+            if change == "closed-event":
+                assert event is not None
+                event.close()
+            else:
+                set_team_school(team, "School Two", contact_email="coach@example.test")
+                if change == "restored-school":
+                    set_team_school(team, "School One", contact_email="coach@example.test")
+                elif change == "vacated":
+                    from registration.services import remove_team_school
+
+                    remove_team_school(team)
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def get_uptimes(client):
+            # The school edit must be able to commit while the fetch is still in progress.
+            pool.submit(change_roster).result(timeout=5)
+            return fetch_uptimes(client)
+
+        monkeypatch.setattr(client_module.QuotientClient, "get_uptimes", get_uptimes)
+        why = "The active event changed" if change == "closed-event" else "The school roster changed"
+        with pytest.raises(ValueError, match=why):
+            sync_service_scores()
+
+    assert _stored_snapshot() == before
 
 
 @pytest.mark.django_db

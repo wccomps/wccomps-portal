@@ -837,6 +837,7 @@ class ScorecardAttempt(models.Model):
     address = models.EmailField()
     requested_by = models.CharField(max_length=255)
     requested_at = models.DateTimeField(auto_now_add=True)
+    message_id = models.TextField(blank=True, db_default="")
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     status = models.CharField(max_length=8, choices=Status.choices, default=Status.QUEUED)

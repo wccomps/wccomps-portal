@@ -3,8 +3,10 @@ from typing import Protocol
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
 from django.db.models import Count, JSONField, QuerySet
+from django.forms import ModelForm
 from django.http import HttpRequest, HttpResponse
 from django.utils.html import format_html
+from orange_team.services import save_manual_score
 
 from core.admin import PortalModelAdmin, PortalTabularInline
 from core.services.competition import run_lock
@@ -237,6 +239,12 @@ class OrangeTeamScoreAdmin(PortalModelAdmin[OrangeTeamScore]):
     list_filter = ["created_at"]
     search_fields = ["team__team_name", "description"]
     readonly_fields = ["created_at", "updated_at"]
+
+    def save_model(
+        self, request: HttpRequest, obj: OrangeTeamScore, form: ModelForm[OrangeTeamScore], change: bool
+    ) -> None:
+        if problem := save_manual_score(obj):
+            raise PermissionDenied(problem)
 
     @admin.display(description="Description")
     def description_short(self, obj: OrangeTeamScore) -> str:

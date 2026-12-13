@@ -4,18 +4,18 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
-from enum import Enum
-from typing import TypedDict
+from enum import StrEnum
+from typing import Literal, TypedDict
 
 from django.contrib.auth.models import User
-from django.db import OperationalError, connection, transaction
-from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db import IntegrityError, OperationalError, transaction
+from django.db.models import Exists, F, OuterRef, Q, QuerySet
 from django.utils.crypto import constant_time_compare, salted_hmac
 from packets.models import Packet, packets_sent
 from scoring.calculator import Standing, compute_standings
 from scoring.dispatch import legacy_delivered_recipients
 from scoring.export import CloseOutExport, export_all_zip_bytes
-from scoring.models import QuotientMetadataCache, ScorecardAttempt, ServiceDetail, ServiceScore
+from scoring.models import IncidentReport, QuotientMetadataCache, ScorecardAttempt, ServiceDetail, ServiceScore
 from scoring.scorecard import build_peer_context, build_scorecard_context
 from scoring.service_corrections import correction_problem
 from scoring.snapshot import (
@@ -43,7 +43,7 @@ from team.models import DiscordLink, SchoolInfo, Team, default_team_name, single
 from ticketing.models import Ticket
 
 from .close_out_checks import CloseOutWarning, close_out_warnings
-from .locks import school_list_held, school_list_lock
+from .locks import school_list_held, school_list_lock, scorecard_snapshot
 from .models import (
     Event,
     EventArchive,
@@ -58,7 +58,18 @@ from .models import (
     collapse_whitespace,
     normalize_school_name,
 )
-from .stage import EVENT_CLOSED_OUT, LEFTOVER_DATA_CLEARED, Action, EventStage, Stage, event_stage, scored_teams
+from .stage import (
+    EVENT_CLOSED_OUT,
+    LEFTOVER_DATA_CLEARED,
+    Action,
+    EventStage,
+    ScoringEvidenceBusyError,
+    Stage,
+    event_stage,
+    lock_scoring_evidence,
+    scored_teams,
+    teams_with_scoring_evidence,
+)
 
 
 class PacketsSentError(Exception):
@@ -76,17 +87,13 @@ class SchoolTakenError(Exception):
     """Another team already holds the school; the message names the school and that team."""
 
 
-class TeamTakenError(Exception):
-    """The team was expected to be free but holds another school; the message names the team and the school."""
-
-
 class SchoolChangedError(Exception):
     """The team's school is no longer the one the page showed."""
 
 
 LINKED_TEAM_REMOVE = (
-    'The team has linked Discord members. To give it to another school, edit it and choose "A different school", '
-    "which unlinks them and resets its password."
+    "The team has linked Discord members. If it has no scores, grading work, tickets or incident reports, "
+    'edit School Info and choose "A different school" to unlink them. Check the account reset before sharing access.'
 )
 
 
@@ -100,15 +107,26 @@ class TeamLinkedError(Exception):
     """The team has linked Discord members, so taking its school away would leave them on it."""
 
 
-class Held(Enum):
-    """set_team_school's default for the school a team held: the one on the school list now."""
-
-    ON_LIST = "on_list"
+class SchoolHasPrivateRecordsError(Exception):
+    """A different school must not inherit this slot's tickets or incident reports."""
 
 
-def school_shown(info: SchoolInfo | None) -> tuple[int, str] | None:
-    """The team's school as an edit page shows it: its id and name key, so a rename since is a change too."""
-    return (info.school_id, info.school.name_key) if info is not None else None
+class SchoolChangeRequiredError(Exception):
+    """The edit must say whether the changed name is a rename or a different school."""
+
+
+class SchoolChange(StrEnum):
+    UNSPECIFIED = ""
+    RENAME = "rename"
+    NEW_SCHOOL = "new_school"
+
+
+@dataclass(frozen=True)
+class SchoolChangeResult:
+    info: SchoolInfo
+    reset_credentials: bool = False
+    unlinked: int = 0
+    signed_out: int = 0
 
 
 @dataclass(frozen=True)
@@ -171,7 +189,7 @@ def school_clashes() -> dict[int, SchoolClash]:
 
 
 def lock_team_accounts(teams: Iterable[Team]) -> dict[int, list[User]]:
-    """Lock the batch's accounts before team rows and return the same snapshot to each slot writer."""
+    """Lock the batch's accounts before taking any team row locks."""
     numbers_by_group: defaultdict[str, list[int]] = defaultdict(list)
     for team in teams:
         numbers_by_group[team.authentik_group].append(team.team_number)
@@ -205,6 +223,7 @@ def _sign_out_team_accounts(accounts: list[User]) -> int:
     return len(accounts)
 
 
+@transaction.atomic
 def set_team_school(
     team: Team,
     school_name: str,
@@ -214,92 +233,21 @@ def set_team_school(
     notes: str = "",
     updated_by: str = "",
     registration: TeamRegistration | None = None,
-    expect_free: bool = False,
-    previous_school: int | None | Held = Held.ON_LIST,
-    rename: bool = False,
-    shown_school: tuple[int, str] | None | Held = Held.ON_LIST,
-    locked_accounts: list[User] | None = None,
-) -> SchoolInfo:
-    """Set the team's school on the list and at the open event, under the school list lock."""
-    info, _, _ = _set_team_school(
-        team,
-        school_name,
-        contact_email=contact_email,
-        secondary_email=secondary_email,
-        notes=notes,
-        updated_by=updated_by,
-        registration=registration,
-        expect_free=expect_free,
-        previous_school=previous_school,
-        rename=rename,
-        shown_school=shown_school,
-        locked_accounts=locked_accounts,
-    )
-    return info
-
-
-def edit_team_school(
-    team: Team,
-    school_name: str,
-    *,
-    contact_email: str,
-    secondary_email: str,
-    notes: str,
-    updated_by: str,
-    rename: bool,
-    shown_school: tuple[int, str] | None,
-    unlink_members: bool,
-) -> tuple[int, int]:
-    """Save a school edit and return the numbers of Discord members unlinked and local accounts signed out."""
-    _, unlinked, signed_out = _set_team_school(
-        team,
-        school_name,
-        contact_email=contact_email,
-        secondary_email=secondary_email,
-        notes=notes,
-        updated_by=updated_by,
-        rename=rename,
-        shown_school=shown_school,
-        unlink_members=unlink_members,
-    )
-    return unlinked, signed_out
-
-
-@transaction.atomic
-def _set_team_school(
-    team: Team,
-    school_name: str,
-    *,
-    contact_email: str,
-    secondary_email: str,
-    notes: str,
-    updated_by: str,
-    registration: TeamRegistration | None = None,
-    expect_free: bool = False,
-    previous_school: int | None | Held = Held.ON_LIST,
-    rename: bool,
-    shown_school: tuple[int, str] | None | Held,
-    unlink_members: bool = False,
-    locked_accounts: list[User] | None = None,
-) -> tuple[SchoolInfo, int, int]:
-    """Make the school the one holding this team in the school list, and at the open event if there is one.
-
-    The only writer of a team's school: the open event's assignment follows the school list, linked to the
-    registration given or, while the school stays the same, the one already linked. Raises SchoolTakenError when
-    another team holds the school, and with expect_free, TeamTakenError when this team holds another school.
-    SchoolChangedError when shown_school (the school the page showed as school_shown gives it, None for none) is no
-    longer the team's, or has been renamed since.
-    A frozen or legacy roster allows contact and notes changes only.
-    """
+    change: SchoolChange = SchoolChange.NEW_SCHOOL,
+    shown_school: tuple[int, str] | None | Literal[False] = False,
+) -> SchoolChangeResult:
     school_list_lock()
     info = SchoolInfo.objects.filter(team=team).select_related("school").first()
-    if not isinstance(shown_school, Held) and school_shown(info) != shown_school:
+    reviewed = shown_school is not False
+    shown_now = (info.school_id, info.school.name_key) if info is not None else None
+    if reviewed and shown_now != shown_school:
         raise SchoolChangedError(f"Team {team.team_number}'s school changed since you opened this page; reload.")
+    key = normalize_school_name(school_name)
     event = Event.objects.open()
     if event is not None and (problem := roster_edit_problem(event)):
         if (
             info is None
-            or normalize_school_name(school_name) != info.school.name_key
+            or key != info.school.name_key
             or not event.team_assignments.filter(team=team, school_id=info.school_id).exists()
         ):
             raise EventRosterLockedError(problem)
@@ -308,10 +256,38 @@ def _set_team_school(
         info.notes = notes
         info.updated_by = updated_by
         info.save(update_fields=["contact_email", "secondary_email", "notes", "updated_by", "updated_at"])
-        return info, 0, 0
+        return SchoolChangeResult(info)
 
-    renaming = rename and info is not None
-    school = _rename(info.school, school_name, event) if rename and info else School.for_name(school_name)
+    renamed = info is not None and info.school.name_key != key
+    if renamed and change == SchoolChange.UNSPECIFIED:
+        raise SchoolChangeRequiredError(
+            "The school name changed: say whether it is a rename of the same school or a different school."
+        )
+    renaming = info is not None and change == SchoolChange.RENAME
+    assignment = (
+        event.team_assignments.select_related("school", "registration").filter(team=team).first() if event else None
+    )
+    occupants = [old.school for old in (info, assignment) if old is not None]
+    identity = info.school.name_key if renaming and info is not None else key
+    handover = not occupants or any(old.name_key != identity for old in occupants)
+    unlinked = signed_out = 0
+    if handover:
+        accounts = lock_team_accounts((team,)).get(team.team_number, [])
+        Team.objects.filter(pk=team.pk).lock()
+        if Team.objects.filter(_with_private_records(), pk=team.pk).exists():
+            raise SchoolHasPrivateRecordsError(
+                f"Team {team.team_number} has tickets or incident reports and cannot be given to another school. "
+                "Choose an unused team, or use Close Out Event or Clear leftover data before reusing this team."
+            )
+        if occupants:
+            _require_unscored_slots((team.pk,))
+        if reviewed:
+            unlinked = len(unlink_teams(Team.objects.filter(pk=team.pk), updated_by, SCHOOL_CHANGED))
+        elif DiscordLink.objects.filter(team=team, is_active=True).exists():
+            raise TeamLinkedError(LINKED_TEAM_REMOVE)
+        signed_out = _sign_out_team_accounts(accounts)
+        _clean_handover(team)
+    school = _rename(info.school, school_name, event) if renaming and info is not None else School.for_name(school_name)
     holder: SchoolInfo | EventTeamAssignment | None = (
         SchoolInfo.objects.filter(school=school).exclude(team=team).select_related("team").first()
     )
@@ -320,6 +296,36 @@ def _set_team_school(
     if holder is not None:
         raise SchoolTakenError(f"{school.name} already has a team: Team {holder.team.team_number}.")
 
+    if renaming and not handover and registration is None and assignment is not None:
+        registration = assignment.registration
+    saved = _save_team_school(
+        team,
+        school,
+        info,
+        event,
+        assignment,
+        registration=registration,
+        contact_email=contact_email,
+        secondary_email=secondary_email,
+        notes=notes,
+        updated_by=updated_by,
+    )
+    return SchoolChangeResult(saved, handover and (bool(occupants) or unlinked > 0), unlinked, signed_out)
+
+
+def _save_team_school(
+    team: Team,
+    school: School,
+    info: SchoolInfo | None,
+    event: Event | None,
+    assignment: EventTeamAssignment | None,
+    *,
+    registration: TeamRegistration | None = None,
+    contact_email: str,
+    secondary_email: str = "",
+    notes: str = "",
+    updated_by: str,
+) -> SchoolInfo:
     fields = {
         "school": school,
         "contact_email": contact_email,
@@ -327,32 +333,6 @@ def _set_team_school(
         "notes": notes,
         "updated_by": updated_by,
     }
-    if expect_free and info is not None and info.school_id != school.pk:
-        raise TeamTakenError(f"Team {team.team_number} already has a school: {info.school_name}.")
-    assignment = event.team_assignments.select_related("registration").filter(team=team).first() if event else None
-    # Replace already retired changing and vacant slots together before clearing the list.
-    handover = (
-        isinstance(previous_school, Held)
-        and not rename
-        and (
-            (info is None and assignment is None)
-            or any(old is not None and old.school_id != school.pk for old in (info, assignment))
-        )
-    )
-    accounts = locked_accounts
-    if accounts is None and (handover or unlink_members):
-        accounts = lock_team_accounts((team,)).get(team.team_number)
-    signed_out = _sign_out_team_accounts(accounts) if handover and accounts else 0
-    unlinked = len(unlink_teams(Team.objects.filter(pk=team.pk), updated_by, SCHOOL_CHANGED)) if unlink_members else 0
-    if unlinked and not handover and accounts:
-        signed_out = _sign_out_team_accounts(accounts)
-    held = (info.school_id if info else None) if isinstance(previous_school, Held) else previous_school
-    if not rename and held != school.pk:
-        # The last school's announcements, Discord channels and Nextcloud files aren't the new one's; queued in this
-        # transaction, so nothing is reset for a hand-over that rolls back
-        QueuedAnnouncement.objects.filter(team=team).delete()
-        _clear_old_channels(team)
-        _enqueue_unless_pending(ResetNextcloudTeam(team_number=team.team_number))
     if info is None:
         info = SchoolInfo.objects.create(team=team, **fields)
     else:
@@ -362,8 +342,6 @@ def _set_team_school(
         info.save(update_fields=[*fields, "updated_at"])
 
     if event is not None:
-        if renaming and registration is None and assignment is not None:
-            registration = assignment.registration
         if assignment is None:
             assignment = EventTeamAssignment.objects.create(
                 event=event, team=team, school=school, registration=registration
@@ -377,7 +355,53 @@ def _set_team_school(
     if registration is not None and registration.school_id != school.pk:
         registration.school = school
         registration.save(update_fields=["school"])
-    return info, unlinked, signed_out
+    return info
+
+
+def _with_private_records() -> Q:
+    return Q(Exists(Ticket.objects.filter(team=OuterRef("pk")))) | Q(
+        Exists(IncidentReport.objects.filter(team=OuterRef("pk")))
+    )
+
+
+def _lock_live_scores() -> None:
+    try:
+        lock_scoring_evidence()
+    except ScoringEvidenceBusyError as exc:
+        raise EventRosterLockedError(
+            "Scoring data is being saved. Try the roster change again when it finishes."
+        ) from exc
+
+
+def _require_unscored_slots(team_ids: Iterable[int]) -> None:
+    _lock_live_scores()
+    scored = list(
+        teams_with_scoring_evidence()
+        .filter(pk__in=team_ids)
+        .order_by("team_number")
+        .values_list("team_number", flat=True)
+    )
+    if scored:
+        raise EventRosterLockedError(
+            f"{_team_list(scored)} cannot change schools or be removed while scores or grading work remain. "
+            "Resolve unfinished grading or correct misattributed grades first. "
+            "Use Close Out Event to keep recorded scores."
+        )
+
+
+def _advance_school_revision(team_ids: Iterable[int]) -> None:
+    Team.objects.filter(pk__in=team_ids).update(school_revision=F("school_revision") + 1)
+
+
+def _clean_handover(team: Team) -> None:
+    _advance_school_revision([team.pk])
+    QueuedAnnouncement.objects.filter(team=team).delete()
+    left = Team.objects.filter(pk=team.pk).filter(
+        Q(discord_role_id__isnull=False) | Q(discord_category_id__isnull=False) | Q(channels_need_clearing=True)
+    )
+    if left.update(channels_need_clearing=True):
+        _enqueue_unless_pending(ClearTeamChannels(team_number=team.team_number))
+    _enqueue_unless_pending(ResetNextcloudTeam(team_number=team.team_number))
 
 
 def _rename(school: School, name: str, event: Event | None) -> School:
@@ -398,19 +422,6 @@ def _rename(school: School, name: str, event: Event | None) -> School:
                 registration.school_name = target.name
                 registration.save(update_fields=["school_name"])
     return target
-
-
-def _clear_old_channels(team: Team) -> None:
-    """Unless members are still linked to it, mark a Discord role or category the team carries from its last school
-    for removal (channels_need_clearing) and queue that removal, once."""
-    if DiscordLink.objects.filter(team=team, is_active=True).exists():
-        return
-    left = Team.objects.filter(pk=team.pk).filter(
-        Q(discord_role_id__isnull=False) | Q(discord_category_id__isnull=False) | Q(channels_need_clearing=True)
-    )
-    if not left.update(channels_need_clearing=True):
-        return
-    _enqueue_unless_pending(ClearTeamChannels(team_number=team.team_number))
 
 
 def _enqueue_unless_pending(payload: ClearTeamChannels | ResetNextcloudTeam) -> None:
@@ -444,7 +455,7 @@ def remove_team_school(team: Team, expected_school_id: int | None = None) -> Non
 
     PacketsSentError when packets went out for the open event: they reached the team under this school.
     SchoolChangedError when expected_school_id (the school the page showed) is no longer the team's school.
-    EventRosterLockedError after Start or when the event is legacy.
+    EventRosterLockedError if the roster is locked or the slot has live scoring evidence.
     TeamLinkedError while the team has linked Discord members, checked under the team row's lock as a link takes it.
     """
     school_list_lock()
@@ -454,18 +465,21 @@ def remove_team_school(team: Team, expected_school_id: int | None = None) -> Non
     current = SchoolInfo.objects.filter(team=team).values_list("school_id", flat=True).first()
     if current is None and event is not None:
         current = event.team_assignments.filter(team=team).values_list("school_id", flat=True).first()
-    stale = expected_school_id is not None and current != expected_school_id
-    if current is not None and not stale:
-        _sign_out_team_accounts(lock_team_accounts((team,)).get(team.team_number, []))
-    Team.objects.select_for_update().filter(pk=team.pk).first()
-    if DiscordLink.objects.filter(team=team, is_active=True).exists():
-        raise TeamLinkedError(LINKED_TEAM_REMOVE)
-    if stale:
+    if expected_school_id is not None and current != expected_school_id:
         raise SchoolChangedError(f"Team {team.team_number}'s school changed since you opened this page; reload.")
     if packets_sent(event):
         raise PacketsSentError(
-            f"Packets have already been sent for {event}. Change the team's school on its School Info page instead."
+            f"Packets have already been sent for {event}. If the slot has no grading work, scores, tickets or "
+            "incident reports, you can change its school on its School Info page."
         )
+    accounts = lock_team_accounts((team,)).get(team.team_number, []) if current is not None else []
+    Team.objects.filter(pk=team.pk).lock()
+    if DiscordLink.objects.filter(team=team, is_active=True).exists():
+        raise TeamLinkedError(LINKED_TEAM_REMOVE)
+    if current is not None:
+        _require_unscored_slots((team.pk,))
+        _advance_school_revision([team.pk])
+    _sign_out_team_accounts(accounts)
     SchoolInfo.objects.filter(team=team).delete()
     if event is not None:
         event.team_assignments.filter(team=team).delete()
@@ -477,7 +491,7 @@ def clear_school_list() -> int:
 
     Returns how many school info records were deleted; PacketsSentError when packets went out for the open event,
     TeamLinkedError while any team has linked Discord members.
-    EventRosterLockedError while the event's roster is locked.
+    EventRosterLockedError if the roster is locked or an occupied slot has live scoring evidence.
     """
     school_list_lock()
     return _clear_school_list(Event.objects.open())
@@ -488,27 +502,31 @@ def _clear_school_list(event: Event | None, *, incoming: Mapping[int, str] | Non
         raise EventRosterLockedError(problem)
     if packets_sent(event):
         raise PacketsSentError(
-            f"Packets have already been sent for {event}. Close it out instead (Close Out Event on the Competition "
-            "page), or change single schools on their School Info pages."
+            f"Packets have already been sent for {event}. Change individual schools on School Info only for slots "
+            "without grading work, scores, tickets or incident reports."
         )
     current = dict(SchoolInfo.objects.values_list("team_id", "school__name_key"))
     assigned = dict(event.team_assignments.values_list("team_id", "school__name_key")) if event and not opening else {}
-    departures = {
+    staying = {
         team_id
-        for mapping in (current, assigned)
-        for team_id, key in mapping.items()
-        if incoming is None or incoming.get(team_id) != key
+        for team_id, key in (incoming or {}).items()
+        if (team_id in current or team_id in assigned)
+        and current.get(team_id, key) == assigned.get(team_id, key) == key
     }
-    if incoming is not None:
-        departures.update(incoming.keys() - current.keys() - assigned.keys())
-    outgoing = Team.objects.filter(pk__in=departures)
-    accounts = lock_team_accounts(outgoing)
-    for account in {user for matching in accounts.values() for user in matching}:
-        sign_out_everywhere(account)
-    # Replace locks all teams for the name reset; a plain clear only needs the departing slots.
-    (Team.objects.all() if incoming is not None else outgoing).lock()
+    retiring = (current.keys() | assigned.keys() | (incoming or {}).keys()) - staying
+    accounts = lock_team_accounts(Team.objects.filter(pk__in=retiring))
+    Team.objects.all().lock()
     if DiscordLink.objects.filter(team__isnull=False, is_active=True).exists():
         raise TeamLinkedError(LINKED_TEAMS_CLEAR)
+    if incoming is None and retiring:
+        _require_unscored_slots(retiring)
+    removed = retiring - (incoming or {}).keys()
+    _advance_school_revision(removed)
+    for account in {user for matching in accounts.values() for user in matching}:
+        sign_out_everywhere(account)
+    if incoming is not None:
+        for team in Team.objects.filter(pk__in=incoming.keys() - staying):
+            _clean_handover(team)
     deleted, _ = SchoolInfo.objects.all().delete()
     if event is not None:
         event.team_assignments.all().delete()
@@ -610,8 +628,9 @@ def import_problem(event: Event | NewEvent) -> str:
     if packets_sent(open_now):
         return (
             f"Packets have already been sent for {open_now}. Re-importing reassigns team numbers, so sent credentials "
-            "would reach the wrong school. Change a single school on its School Info page instead. "
-            "To add late schools, use Add schools."
+            "would reach the wrong school. "
+            "Change individual schools on School Info only for slots without grading work, scores, tickets or incident "
+            "reports. To add late schools, use Add schools."
         )
     if not stage.live_data:
         return ""
@@ -619,8 +638,10 @@ def import_problem(event: Event | NewEvent) -> str:
         return f"{stage.status} {stage.steps_left}"
     return (
         f"Teams have already started using their team numbers for {open_now} (scores, tickets or Discord links). "
-        "Re-importing reassigns team numbers under them. Change a single school on its School Info page instead. "
-        "To add late schools, use Add schools."
+        "Re-importing reassigns team numbers under them. "
+        "Change individual schools on School Info only for slots without grading work, scores, tickets or incident "
+        "reports. Reconcile grades with the original schools, then use Close Out Event to keep recorded scores "
+        "before reusing a scored slot. To add late schools, use Add schools."
     )
 
 
@@ -654,11 +675,13 @@ def _import_school_list(event: Event | NewEvent, rows: list[SchoolListRow], upda
     go ahead.
     """
     school_list_lock()
+    try:
+        _lock_live_scores()
+    except EventRosterLockedError as refused:
+        raise ImportBlockedError(str(refused)) from refused
     if problem := import_problem(event):
         raise ImportBlockedError(problem)
-    teams = Team.objects.in_bulk([row.team_number for row in rows], field_name="team_number")
-    if missing := [str(row.team_number) for row in rows if row.team_number not in teams]:
-        raise ImportBlockedError(f"These teams no longer exist: {', '.join(missing)}. Upload the file again.")
+    teams = _import_teams(rows)
     if isinstance(event, NewEvent):
         if problem := new_event_problem(event):
             raise ImportBlockedError(problem)
@@ -671,31 +694,51 @@ def _import_school_list(event: Event | NewEvent, rows: list[SchoolListRow], upda
         queue_team_reconcile(updated_by, event.pk)
         # Queued for team numbers whose channels the teardown removed; a new school would get them on linking
         QueuedAnnouncement.objects.all().delete()
-    # So a team keeping its school in an event already open keeps its Discord channels and announcements
-    held = dict(SchoolInfo.objects.values_list("team_id", "school_id"))
+    # Recreate even unchanged school rows to discard their stored packet passwords.
     incoming = {teams[row.team_number].pk: normalize_school_name(row.school_name) for row in rows}
-    _clear_school_list(event, incoming=incoming, opening=opening)
-    # Names like a school's shortname belong to the last event's assignment, not the team slot
-    all_teams = list(Team.objects.all())
-    for team in all_teams:
+    try:
+        _clear_school_list(event, incoming=incoming, opening=opening)
+    except TeamLinkedError as linked:
+        raise ImportBlockedError(str(linked)) from linked
+    return _write_school_list(event, rows, teams, updated_by, reset_names=list(Team.objects.all()))
+
+
+def _import_teams(rows: list[SchoolListRow]) -> dict[int, Team]:
+    teams = Team.objects.in_bulk([row.team_number for row in rows], field_name="team_number")
+    if missing := [str(row.team_number) for row in rows if row.team_number not in teams]:
+        raise ImportBlockedError(f"These teams no longer exist: {', '.join(missing)}. Upload the file again.")
+    return teams
+
+
+def _write_school_list(
+    event: Event, rows: list[SchoolListRow], teams: dict[int, Team], updated_by: str, *, reset_names: list[Team]
+) -> dict[str, int]:
+    for team in reset_names:
         team.team_name = default_team_name(team.team_number)
-    Team.objects.bulk_update(all_teams, ["team_name"])
+    Team.objects.bulk_update(reset_names, ["team_name"])
     activated = activate_teams(list(teams.values()))
 
     for row in rows:
-        set_team_school(
+        _save_team_school(
             teams[row.team_number],
-            row.school_name,
+            School.for_name(row.school_name),
+            None,
+            event,
+            None,
             contact_email=row.contact_email,
             secondary_email=row.secondary_email,
             notes=row.notes,
             updated_by=updated_by,
-            previous_school=held.get(teams[row.team_number].pk),
         )
     return {"created": len(rows), "activated": activated}
 
 
 ADD_NEEDS_OPEN_EVENT = "Add schools needs the open event. Use Replace for an event's first school list."
+ORPHANED_SCORE_ADVICE = (
+    "For a scored slot without a school, first verify the original roster. Only while the roster is editable "
+    "and the slot has no tickets or incident reports, activate it if needed and use School Info to assign only "
+    "its original school."
+)
 
 
 def add_problem(event: Event | NewEvent) -> str:
@@ -705,16 +748,13 @@ def add_problem(event: Event | NewEvent) -> str:
 
 
 def free_teams(event: Event) -> QuerySet[Team]:
-    """Teams no school holds and nobody used: not on the school list, not assigned at the event (the open one), and
-    carrying no per-team data a school left behind (active blue team Discord links, tickets, a ticket counter). A
-    Discord role or category left on one is removed when it is handed over (set_team_school)."""
     return Team.objects.filter(
+        ~Exists(Ticket.objects.filter(team=OuterRef("pk"))),
         ~Exists(SchoolInfo.objects.filter(team=OuterRef("pk"))),
         ~Exists(event.team_assignments.filter(team=OuterRef("pk"))),
         ~Exists(DiscordLink.objects.filter(team=OuterRef("pk"), is_active=True)),
-        ~Exists(Ticket.objects.filter(team=OuterRef("pk"))),
         ticket_counter=0,
-    )
+    ).exclude(pk__in=teams_with_scoring_evidence().values("pk"))
 
 
 def held_schools(name_keys: Iterable[str], event: Event) -> set[str]:
@@ -732,43 +772,77 @@ def add_to_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updat
     Moves nobody: existing schools keep their teams, assignments and team names, so it is allowed after packets
     went out or teams started using their numbers, until the roster is locked. Resets the new teams' names and
     activates them. Under the school list lock; ImportBlockedError, writing nothing, when the event is no longer open,
-    the roster is locked, a team was given a school or a school was put on the list since the preview.
+    the roster is locked, scoring is being saved, or the teams or schools are no longer free.
     """
     school_list_lock()
     if (problem := add_problem(event)) or not isinstance(event, Event):
         raise ImportBlockedError(problem)
-    teams = Team.objects.in_bulk([row.team_number for row in rows], field_name="team_number")
-    if missing := [str(row.team_number) for row in rows if row.team_number not in teams]:
-        raise ImportBlockedError(f"These teams no longer exist: {', '.join(missing)}. Upload the file again.")
-    free = set(free_teams(event).filter(pk__in=[team.pk for team in teams.values()]).values_list("pk", flat=True))
-    if taken := [row.team_number for row in rows if teams[row.team_number].pk not in free]:
-        raise ImportBlockedError(f"Team {taken[0]} was given a school since the preview. Upload the file again.")
-    held = held_schools((normalize_school_name(row.school_name) for row in rows), event)
-    if listed := [row.school_name for row in rows if normalize_school_name(row.school_name) in held]:
-        raise ImportBlockedError(f"{listed[0]} is already on the list. Upload the file again.")
-
+    teams = _import_teams(rows)
     new_teams = list(teams.values())
-    accounts = lock_team_accounts(new_teams)
-    Team.objects.filter(pk__in=[team.pk for team in new_teams]).lock()
-    for team in new_teams:
-        team.team_name = default_team_name(team.team_number)
-    Team.objects.bulk_update(new_teams, ["team_name"])
-    activated = activate_teams(new_teams)
+    try:
+        accounts, free = _lock_vacant_slots(event, new_teams)
+    except EventRosterLockedError as refused:
+        raise ImportBlockedError(str(refused)) from refused
+    if taken := next((row.team_number for row in rows if teams[row.team_number].pk not in free), None):
+        raise ImportBlockedError(f"Team {taken} is no longer free. {ORPHANED_SCORE_ADVICE} Upload the file again.")
+    held = held_schools((normalize_school_name(row.school_name) for row in rows), event)
     for row in rows:
+        key = normalize_school_name(row.school_name)
+        if key in held:
+            raise ImportBlockedError(f"{row.school_name} is already on the list. Upload the file again.")
+        held.add(key)
+
+    for account in {user for matching in accounts.values() for user in matching}:
+        sign_out_everywhere(account)
+    for team in new_teams:
+        _clean_handover(team)
+    return _write_school_list(event, rows, teams, updated_by, reset_names=new_teams)
+
+
+def _lock_vacant_slots(event: Event, teams: list[Team]) -> tuple[dict[int, list[User]], set[int]]:
+    accounts = lock_team_accounts(teams)
+    # Link confirmation takes this lock too. Evaluate vacancy after acquiring it, not in the preview or selection.
+    locked = Team.objects.filter(pk__in=[team.pk for team in teams]).lock()
+    _lock_live_scores()
+    return accounts, set(free_teams(event).filter(pk__in=locked).values_list("pk", flat=True))
+
+
+@transaction.atomic
+def assign_registered_schools(
+    event: Event,
+    choices: list[tuple[Team, tuple[TeamRegistration, str]]],
+    actor: str,
+) -> tuple[int, list[str], list[str]]:
+    """Assign the reviewed registrations under the caller's roster lock, skipping slots no longer free."""
+    accounts, free = _lock_vacant_slots(event, [team for team, _ in choices])
+    assigned = 0
+    skipped: list[str] = []
+    unavailable: list[str] = []
+    for team, (registration, email) in choices:
+        name = registration.school_name
+        if team.pk not in free:
+            unavailable.append(name)
+            continue
         try:
-            set_team_school(
-                teams[row.team_number],
-                row.school_name,
-                contact_email=row.contact_email,
-                secondary_email=row.secondary_email,
-                notes=row.notes,
-                updated_by=updated_by,
-                locked_accounts=accounts.get(row.team_number, []),
-            )
-        except SchoolTakenError:
-            # Only when two rows name one school, which the preview refuses
-            raise ImportBlockedError(f"{row.school_name} is already on the list. Upload the file again.") from None
-    return {"created": len(rows), "activated": activated}
+            with transaction.atomic():
+                _sign_out_team_accounts(accounts.get(team.team_number, []))
+                _clean_handover(team)
+                _save_team_school(
+                    team,
+                    School.for_name(name),
+                    None,
+                    event,
+                    None,
+                    registration=registration,
+                    contact_email=email,
+                    updated_by=actor,
+                )
+                activate_teams([team])
+        except IntegrityError:
+            skipped.append(name)
+        else:
+            assigned += 1
+    return assigned, skipped, unavailable
 
 
 START_MESSAGE_SCRUBBED = "(start message removed when the event ended)"
@@ -779,13 +853,17 @@ START_BROADCAST_CUT_OFF = "Stopped when the event ended, before the next team"
 class CloseOutError(Exception):
     """Close Out Event or Clear leftover data refused; the message says why."""
 
+    def __init__(self, message: str, fixes: Iterable[TeamFix] = ()) -> None:
+        super().__init__(message)
+        self.fixes = fixes
+
 
 def _running_refusal(stage: EventStage) -> str:
     return f"The competition is running. {stage.next_step}"
 
 
-def close_out_problem(stage: EventStage, *, check_schools: bool = True) -> str:
-    """Why the event cannot close, optionally including the school mapping check."""
+def close_out_problem(stage: EventStage) -> str:
+    """Check the lifecycle before the preview loads the school roster."""
     if stage.archive_problem:
         return stage.archive_problem
     if stage.running:
@@ -801,12 +879,7 @@ def close_out_problem(stage: EventStage, *, check_schools: bool = True) -> str:
             "No season is active, and Close Out records these scores at a new event in the active season. Make a "
             "season active on the Seasons page, then close out."
         )
-    return _unfreezable(stage.event)[0] if check_schools else ""
-
-
-def close_out_fixes(stage: EventStage) -> list[TeamFix]:
-    """The teams close_out_problem names as keeping Close Out from keeping their scores, and how each is fixed."""
-    return _unfreezable(stage.event)[1] if stage.played else []
+    return ""
 
 
 def _stale_target(target: Event | NewEvent, stage: EventStage) -> str:
@@ -861,22 +934,6 @@ CHANGED_WHILE_CLOSING_OUT = "Something changed while closing out; nothing was ch
 CLOSE_OUT_DURING_RUN = "A competition start or stop is running. Close out when it finishes."
 
 
-def close_out_event(target: Event | NewEvent, actor: str, *, preview: str) -> CloseOutOutcome:
-    """Close out the event (see _close_out). As the outermost transaction it runs at REPEATABLE READ, so the results
-    it freezes, the archive and the rows it deletes are one snapshot: a score changed meanwhile makes it refuse with
-    CHANGED_WHILE_CLOSING_OUT, writing nothing, and rows created after its snapshot stay as live data. It must be the
-    outermost transaction: inside another, setting the isolation level fails.
-    """
-    # The locks first: inside the transaction they would come after the snapshot
-    with _refusing_conflicts(), school_list_held(), run_lock() as no_run:
-        if not no_run:
-            raise CloseOutError(CLOSE_OUT_DURING_RUN)
-        with transaction.atomic():
-            with connection.cursor() as cursor:
-                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            return _close_out(target, actor, preview)
-
-
 @contextmanager
 def _refusing_conflicts() -> Iterator[None]:
     """A serialization failure or deadlock becomes CloseOutError(CHANGED_WHILE_CLOSING_OUT): nothing was written."""
@@ -888,40 +945,54 @@ def _refusing_conflicts() -> Iterator[None]:
         raise
 
 
-@transaction.atomic
-def _close_out(target: Event | NewEvent, actor: str, preview: str) -> CloseOutOutcome:
-    """Freeze the event's results and export archive, then delete the live data, close the event, reset the schedule,
-    start message, Quotient box list and queued announcements, and queue the Discord teardown, all committed together.
-    target is what the page showed: the open event, or with none open the new event to record the scores at. The
-    school list stays until the next import replaces it. Under _locked_transition."""
-    with _locked_transition(lambda stage: _stale_target(target, stage) or close_out_problem(stage)) as (config, stage):
-        capture = close_out_capture(stage.event)
-        if not constant_time_compare(preview, capture.preview(stage.event)):
-            raise CloseOutError("The Close Out preview changed. Refresh and review it before confirming.")
-        event = _locked_target(target, stage)
-        if stage.event is None:
-            assignment_ids = dict(event.team_assignments.values_list("team_id", "pk"))
-            for row in capture.roster:
-                row["assignment_id"] = assignment_ids[row["team_id"]]
-        results = _freeze_results(event, capture)
-        wiped = wipe_competition_data()
-        event.close()
-        _reset_for_next_event(config)
-        # Committed with the close-out, so the bot never tears Discord down for a close-out that rolled back
-        queue_team_reconcile(actor, None)
-        AuditLog.objects.create(
-            action=EVENT_CLOSED_OUT,
-            admin_user=actor,
-            target_entity="event",
-            target_id=event.pk,
-            details={
-                "event": event.name,
-                "results": results,
-                "deleted_counts": {k: v for k, v in wiped.deleted.items() if v},
-                "total_deleted": sum(wiped.deleted.values()),
-                "ticket_counters_reset": wiped.ticket_counters_reset,
-            },
-        )
+def close_out_event(target: Event | NewEvent, actor: str, *, preview: str, roster_reviewed: bool) -> CloseOutOutcome:
+    """As the outermost transaction this runs at REPEATABLE READ, so the results
+    it freezes, the archive and the rows it deletes are one snapshot: a score changed meanwhile makes it refuse with
+    CHANGED_WHILE_CLOSING_OUT, writing nothing, and rows created after its snapshot stay as live data. It must be the
+    outermost transaction: inside another, setting the isolation level fails.
+    """
+    # The locks first: inside the transaction they would come after the snapshot
+    with _refusing_conflicts(), school_list_held(), run_lock() as no_run:
+        if not no_run:
+            raise CloseOutError(CLOSE_OUT_DURING_RUN)
+        with (
+            scorecard_snapshot(),
+            _locked_transition(lambda stage: _stale_target(target, stage) or close_out_problem(stage)) as (
+                config,
+                stage,
+            ),
+        ):
+            capture = close_out_capture(stage.event)
+            if not constant_time_compare(preview, capture.preview(stage.event)):
+                raise CloseOutError("The Close Out preview changed. Refresh and review it before confirming.")
+            if capture.requires_roster_review and not roster_reviewed:
+                raise CloseOutError(
+                    "Verify that live scores belong to each listed school and team, then use the roster confirmation."
+                )
+            event = _locked_target(target, stage)
+            if stage.event is None:
+                assignment_ids = dict(event.team_assignments.values_list("team_id", "pk"))
+                for row in capture.roster:
+                    row["assignment_id"] = assignment_ids[row["team_id"]]
+            results = _freeze_results(event, capture)
+            wiped = wipe_competition_data()
+            event.close()
+            _reset_for_next_event(config)
+            # Committed with the close-out, so the bot never tears Discord down for a close-out that rolled back
+            queue_team_reconcile(actor, None)
+            AuditLog.objects.create(
+                action=EVENT_CLOSED_OUT,
+                admin_user=actor,
+                target_entity="event",
+                target_id=event.pk,
+                details={
+                    "event": event.name,
+                    "results": results,
+                    "deleted_counts": {k: v for k, v in wiped.deleted.items() if v},
+                    "total_deleted": sum(wiped.deleted.values()),
+                    "ticket_counters_reset": wiped.ticket_counters_reset,
+                },
+            )
     return CloseOutOutcome(event, results, wiped)
 
 
@@ -931,12 +1002,6 @@ def _assign_school_list(event: Event) -> None:
         EventTeamAssignment(event=event, school_id=school_id, team_id=team_id)
         for school_id, team_id in SchoolInfo.objects.values_list("school_id", "team_id")
     )
-
-
-def _school_by_team(event: Event | None) -> dict[int, int]:
-    """Team id to school id at the event; with none, on the school list (what Close Out assigns a new event)."""
-    holders = event.team_assignments if event is not None else SchoolInfo.objects
-    return dict(holders.values_list("team_id", "school_id"))
 
 
 @dataclass(frozen=True)
@@ -950,7 +1015,11 @@ class SchoolSnapshot:
 def current_snapshots(event: Event | None, standings: list[Standing] | None = None) -> dict[int, SchoolSnapshot]:
     """Each school assigned at the event (with none, on the school list) whose team is active, by id, with its
     standing and scorecard from standings (by default, computed now)."""
-    school_by_team = _school_by_team(event)
+    holders = event.team_assignments if event is not None else SchoolInfo.objects
+    return _snapshots(dict(holders.values_list("team_id", "school_id")), standings)
+
+
+def _snapshots(school_by_team: dict[int, int], standings: list[Standing] | None = None) -> dict[int, SchoolSnapshot]:
     if standings is None:
         standings = compute_standings()
     peer_context = build_peer_context(standings)
@@ -970,24 +1039,31 @@ class TeamFix:
     team_number: int
     activate: bool  # Inactive: Activate Team on its Teams page first
     enter_school: bool  # No school: enter it on its School Info page
-    remove_school: bool  # Its school can be removed instead: no packets went out for the event
+    remove_school: bool
 
 
-def _unfreezable(event: Event | None) -> tuple[str, list[TeamFix]]:
+def _check_schools(event: Event | None, school_by_team: dict[int, int], inactive: list[int]) -> None:
     """Require an original school for scored teams; no-event recovery still requires an active school list."""
-    school_by_team = _school_by_team(event)
-    listed = Team.objects.filter(pk__in=school_by_team).order_by("team_number")
-    if event is None and (inactive := [team.team_number for team in listed if not team.is_active]):
+    if event is None and inactive:
+        protected = set(
+            Team.objects.filter(
+                Q(pk__in=teams_with_scoring_evidence())
+                | Exists(DiscordLink.objects.filter(team=OuterRef("pk"), is_active=True)),
+                team_number__in=inactive,
+            ).values_list("team_number", flat=True)
+        )
         one = len(inactive) == 1
         problem = (
             f"{_team_list(inactive)} {'is' if one else 'are'} inactive but {'holds' if one else 'hold'} a school on "
             f"the list: activate {'it' if one else 'them'} with Activate Team on {'its' if one else 'their'} Teams "
-            f"page first, or remove {'its school' if one else 'their schools'}."
+            "page first."
         )
-        return problem, [TeamFix(n, True, False, True) for n in inactive[:SHOWN]]
+        if len(protected) < len(inactive):
+            problem += " Removal is an option only without scores, grading work or linked members."
+        raise CloseOutError(problem, [TeamFix(n, True, False, n not in protected) for n in inactive[:SHOWN]])
     unlisted = list(scored_teams().exclude(pk__in=school_by_team).order_by("team_number"))
     if not unlisted:
-        return "", []
+        return
     one = len(unlisted) == 1
     if not school_by_team:
         where = f"{event} has no schools on its list" if event is not None else "The school list is empty"
@@ -996,17 +1072,23 @@ def _unfreezable(event: Event | None) -> tuple[str, list[TeamFix]]:
         numbers = _team_list([team.team_number for team in unlisted])
         problem = f"{numbers} {'has' if one else 'have'} scores but no school."
     if event is not None and event.roster_is_locked:
-        return problem + " Keep the event open and have the event records owner reconcile the unmatched scores.", []
+        raise CloseOutError(
+            problem + " Keep the event open and have the event records owner reconcile the unmatched scores."
+        )
+    if Team.objects.filter(_with_private_records(), pk__in=[team.pk for team in unlisted]).exists():
+        raise CloseOutError(problem + " Have the event roster owner reconcile slots with tickets or incident reports.")
     enter = "enter its school on its School Info page" if one else "enter each team's school on its School Info page"
     inactive_scored = any(not team.is_active for team in unlisted)
     if inactive_scored and event is not None:
-        return problem + " Have the event roster owner reconcile the inactive scored slots.", []
+        raise CloseOutError(problem + " Have the event roster owner reconcile the inactive scored slots.")
     if inactive_scored:
         activate = "it" if one else "each inactive one"
         problem += f" Activate {activate} with Activate Team on its Teams page, then {enter} first."
     else:
         problem += f" {enter[0].upper()}{enter[1:]} first."
-    return problem, [TeamFix(team.team_number, not team.is_active, True, False) for team in unlisted[:SHOWN]]
+    raise CloseOutError(
+        problem, [TeamFix(team.team_number, not team.is_active, True, False) for team in unlisted[:SHOWN]]
+    )
 
 
 class CloseOutRosterRow(TypedDict):
@@ -1023,8 +1105,13 @@ class CloseOutRosterRow(TypedDict):
 @dataclass(frozen=True)
 class CloseOutCapture:
     saved: bool
+    roster_unlocked: bool
     roster: list[CloseOutRosterRow]
     cards: dict[int, tuple[FinalScore, dict[str, object]]]
+
+    @property
+    def requires_roster_review(self) -> bool:
+        return self.roster_unlocked and not self.saved and bool(self.cards)
 
     def preview(self, event: Event | None, warnings: list[CloseOutWarning] | None = None) -> str:
         if warnings is None:
@@ -1032,6 +1119,7 @@ class CloseOutCapture:
         payload = [
             event.pk if event else None,
             self.saved,
+            self.roster_unlocked,
             self.roster,
             [(school, self.cards[school][1]) for school in sorted(self.cards)],
             [(warning.text, warning.url_name) for warning in warnings],
@@ -1053,6 +1141,8 @@ def close_out_capture(event: Event | None) -> CloseOutCapture:
             "team__is_active",
         )
     )
+    school_by_team = {row[3]: row[1] for row in rows}
+    _check_schools(event, school_by_team, [row[4] for row in rows if not row[6]])
     by_school = {row[1]: row for row in rows}
     saved = list(event.results.all()) if event is not None else []
     if event is not None:
@@ -1092,9 +1182,11 @@ def close_out_capture(event: Event | None) -> CloseOutCapture:
         except ValueError as exc:
             raise CloseOutError(str(exc)) from None
     else:
+        if event is not None and event.team_assignments.filter(needs_score_review=True).exists():
+            raise CloseOutError("Verify the flagged schools on the event roster before closing out live scores.")
         cards = {
             school: (FinalScore.from_standing(card.standing), card.scorecard)
-            for school, card in current_snapshots(event).items()
+            for school, card in _snapshots(school_by_team).items()
         }
     roster: list[CloseOutRosterRow] = [
         {
@@ -1109,7 +1201,7 @@ def close_out_capture(event: Event | None) -> CloseOutCapture:
         }
         for pk, school, name, team, slot, team_name, active in rows
     ]
-    return CloseOutCapture(bool(saved), roster, cards)
+    return CloseOutCapture(bool(saved), event is None or not event.roster_is_locked, roster, cards)
 
 
 def _freeze_results(event: Event, capture: CloseOutCapture) -> int:

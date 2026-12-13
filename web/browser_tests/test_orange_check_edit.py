@@ -1,6 +1,5 @@
-"""Removing the first rubric row and saving keeps grading on the rows that stay."""
-
 import pytest
+from playwright.sync_api import expect
 
 from core.tests.roles import role_user
 
@@ -90,5 +89,79 @@ def test_remove_sole_criterion_and_delete_check(live_server, pw_browser):
         with page.expect_navigation():
             page.get_by_role("button", name="Delete").click()
         assert not OrangeCheck.objects.filter(pk=check.pk).exists()
+    finally:
+        context.close()
+
+
+def test_dashboard_shows_roster_refusal_for_autosave(live_server, pw_browser, current_event):
+    from orange_team.models import OrangeAssignment, OrangeAssignmentResult, OrangeCheck, OrangeCheckCriterion
+    from registration.models import Event
+
+    from team.models import Team
+
+    current_event.roster_state = Event.RosterState.FROZEN
+    current_event.save(update_fields=["roster_state"])
+    user = role_user("orange_team")
+    team = Team.objects.create(team_number=9, team_name="Team 09", is_active=False)
+    check = OrangeCheck.objects.create(title="Phones", description="")
+    criterion = OrangeCheckCriterion.objects.create(orange_check=check, label="Answered", points=1)
+    assignment = OrangeAssignment.objects.create(orange_check=check, user=user, team=team)
+    OrangeAssignmentResult.objects.create(assignment=assignment, criterion=criterion)
+
+    context = create_session_context(pw_browser, live_server, user)
+    try:
+        page = context.new_page()
+        page.goto(f"{live_server.url}/orange-team/")
+        row = page.get_by_role("row").filter(has_text="Phones")
+        row.get_by_text("Criteria", exact=True).click()
+        checkbox = row.get_by_role("checkbox", name="Answered (1 pts)")
+        checkbox.click()
+        expect(row.get_by_text("Team 09 has no school in the locked event roster.")).to_be_visible()
+        expect(checkbox).not_to_be_checked()
+    finally:
+        context.close()
+
+
+def test_open_dashboard_cannot_grade_the_next_school(live_server, pw_browser, current_event):
+    from orange_team.models import OrangeAssignment, OrangeAssignmentResult, OrangeCheck, OrangeCheckCriterion
+    from registration.services import set_team_school
+
+    from team.models import Team
+
+    user = role_user("orange_team")
+    team = Team.objects.create(team_number=1, team_name="Team 01")
+    set_team_school(team, "First School", contact_email="contact@example.test")
+    check = OrangeCheck.objects.create(title="Phones")
+    criterion = OrangeCheckCriterion.objects.create(orange_check=check, label="Answered", points=1)
+    assignment = OrangeAssignment.objects.create(orange_check=check, user=user, team=team)
+    result = OrangeAssignmentResult.objects.create(assignment=assignment, criterion=criterion)
+
+    context = create_session_context(pw_browser, live_server, user)
+    try:
+        page = context.new_page()
+        page.on("dialog", lambda dialog: dialog.accept())
+        page.goto(f"{live_server.url}/orange-team/")
+        row = page.get_by_role("row").filter(has_text="Phones")
+        row.get_by_text("Criteria", exact=True).click()
+        set_team_school(team, "Second School", contact_email="contact@example.test")
+        checkbox = row.get_by_role("checkbox", name="Answered (1 pts)")
+        checkbox.click()
+        warning = "The school for this team changed."
+        expect(row.get_by_text(warning, exact=False)).to_be_visible()
+        expect(checkbox).not_to_be_checked()
+        with page.expect_navigation():
+            row.get_by_role("button", name="Submit", exact=True).click()
+        expect(page.get_by_text(warning, exact=False)).to_be_visible()
+        assignment.refresh_from_db()
+        result.refresh_from_db()
+        assert (assignment.status, assignment.score, result.met) == ("pending", None, False)
+
+        row.get_by_text("Criteria", exact=True).click()
+        checkbox.click()
+        expect(row.get_by_text("1 / 1", exact=True)).to_be_visible()
+        with page.expect_navigation():
+            row.get_by_role("button", name="Submit", exact=True).click()
+        assignment.refresh_from_db()
+        assert (assignment.status, assignment.score) == ("submitted", 1)
     finally:
         context.close()

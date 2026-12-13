@@ -29,6 +29,7 @@ from django.urls import reverse
 from django.utils import timezone
 from hypothesis import given
 from hypothesis import strategies as st
+from orange_team.admin import _AssignmentAdminForm, _grading_roster
 from orange_team.forms import (
     AssignmentRejectForm,
     CriterionForm,
@@ -46,11 +47,12 @@ from registration.forms import (
     NewEventFields,
     RegistrationForm,
     RejectRegistrationForm,
+    ScoreReviewForm,
     SeasonForm,
     ShownSchoolForm,
 )
 from registration.models import Event, School, Season, TeamRegistration, collapse_whitespace, normalize_school_name
-from registration.services import NewEvent, SchoolTakenError, set_team_school
+from registration.services import NewEvent, SchoolChange, SchoolTakenError, set_team_school
 from scoring.forms import (
     ApproveInjectFeedbackForm,
     IncidentMatchForm,
@@ -73,6 +75,7 @@ from scoring.models import (
     RedTeamScore,
     ScoringTemplate,
 )
+from scoring.school_binding import school_binding
 from scoring.views.red_team import _create_red_score
 
 from core.authentik_utils import MAX_TEAMS
@@ -167,6 +170,7 @@ def world(db: Any, create_user_with_groups: Callable[..., User]) -> World:
         season=season, name="Qualifier", event_type="qualifier", event_number=1, date=date(2026, 11, 7)
     )
     teams = [Team.objects.create(team_number=n, team_name=f"Team {n:02d}") for n in (1, 2, 3)]
+    set_team_school(teams[0], "School One", contact_email="coach@example.edu")
     QuotientMetadataCache.objects.create(
         boxes=[{"name": "web", "ip": "10.0.0.5", "services": [{"name": "web-http", "display_name": "HTTP"}]}],
     )
@@ -196,7 +200,6 @@ def world(db: Any, create_user_with_groups: Callable[..., User]) -> World:
     grade = InjectScore.objects.create(
         team=teams[0], inject_id="1", inject_name="Inject 01", points_awarded=0, graded_by=user
     )
-    set_team_school(teams[0], "School One", contact_email="coach@example.edu")
     packet = Packet.objects.create(
         title="Packet",
         file_data=b"%PDF-1.7",
@@ -314,10 +317,11 @@ def _school_info_use(w: World, form: Any) -> None:
             secondary_email=cd.get("secondary_email", ""),
             notes=cd.get("notes", ""),
             updated_by="gold",
+            change=SchoolChange.RENAME,
         )
 
 
-def _frozen_admin_edit(w: World, obj: Team | Ticket) -> Factory:
+def _frozen_admin_edit(w: World, obj: Team | Ticket | OrangeAssignment) -> Factory:
     Event.objects.filter(pk=w.open_event.pk).update(roster_state=Event.RosterState.FROZEN)
     model = type(obj)
     form = admin.site.get_model_admin(model).get_form(request_for(w.user), obj, change=True)
@@ -338,6 +342,13 @@ def _ticket_admin_use(w: World, form: Any) -> None:
     assert ticket.team_id == w.resolved.team_id
     assert ticket.title == form.cleaned_data["title"]
     assert ticket.points_charged == form.cleaned_data["points_charged"]
+
+
+def _orange_admin_use(w: World, form: Any) -> None:
+    assignment = form.save()
+    assignment.refresh_from_db()
+    assert assignment.team_id == w.pending.team_id
+    assert assignment.score == form.cleaned_data["score"]
 
 
 def _category_use(w: World, form: Any) -> None:
@@ -523,7 +534,7 @@ CASES = [
     FormCase(
         CloseOutForm,
         hints=lambda w: {
-            "confirm": YOLO,
+            "confirm": st.one_of(YOLO, st.sampled_from(("schools verified", " SCHOOLS VERIFIED "))),
             "open_event": st.sampled_from(("", str(w.open_event.pk))),
             "preview": st.one_of(st.just(""), st.text(alphabet="0123456789abcdef", min_size=64, max_size=64)),
             **NEW_EVENT_HINTS(w),
@@ -660,6 +671,7 @@ CASES = [
         ),
     ),
     FormCase(RejectRegistrationForm, use=lambda w, f: w.registration.reject(f.cleaned_data["reason"])),
+    FormCase(ScoreReviewForm, use=lambda w, f: f.confirms("a" * 64), examples=({"score_review": "a" * 64},)),
     FormCase(ShownSchoolForm, use=lambda w, f: School.objects.filter(pk=f.expected_school_id()).exists()),
     FormCase(
         NewEventFields,
@@ -716,6 +728,10 @@ CASES = [
     FormCase(
         InjectGradingForm,
         make=lambda w, draw: lambda data, files: InjectGradingForm(data, team_numbers=[t.team_number for t in w.teams]),
+        hints=lambda w: {
+            "inject_id": st.just("1"),
+            "school_binding": st.just(school_binding(w.open_event.pk, w.teams)),
+        },
         use=_inject_grading_through_the_view,
     ),
     FormCase(
@@ -771,6 +787,21 @@ CASES = [
         examples=(lambda w: {"event": str(w.open_event.pk), "current_season": str(w.season.pk)},),
     ),
     FormCase(ImportConfirmForm),
+    FormCase(
+        _AssignmentAdminForm,
+        make=lambda w, draw: _frozen_admin_edit(w, w.pending),
+        use=_orange_admin_use,
+        valid_examples=(
+            lambda w: {
+                "team": str(w.pending.team_id),
+                "user": str(w.pending.user_id),
+                "orange_check": str(w.pending.orange_check_id),
+                "status": "pending",
+                "score": "0",
+                "roster": _grading_roster(),
+            },
+        ),
+    ),
     FormCase(
         TeamAdminForm,
         make=lambda w, draw: _frozen_admin_edit(w, w.teams[1]),

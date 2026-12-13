@@ -8,8 +8,8 @@ from unittest.mock import patch
 import pytest
 from django.test import Client
 from django.urls import reverse
-from registration.models import Event, EventResult, Season
-from registration.services import set_team_school
+from registration.models import Event, EventResult, EventRosterLockedError, Season
+from registration.services import SchoolChange, set_team_school
 from registration.tests.shown import close_reviewed_event
 from scoring.models import InjectScore, ServiceScore
 
@@ -71,6 +71,7 @@ def _assert_nothing_happened(event=None):
 def test_close_out_streams_each_step_and_closes_the_open_event(client):
     event = _open_event()
     _team_with_school()
+    Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.FROZEN)
 
     lines = _close_out(client, open_event=event.pk, confirm="yolo")
 
@@ -136,7 +137,70 @@ def test_admin_can_close_out(admin_user):
     client = Client()
     client.force_login(admin_user)
 
-    assert _close_out(client, open_event=event.pk, confirm="yolo")[-1]["success"]
+    assert _close_out(client, open_event=event.pk, confirm="schools verified")[-1]["success"]
+
+
+def test_setup_refuses_a_scored_slot_handover_then_requires_review_of_the_new_scores(client):
+    event = _open_event()
+    team = _team_with_school()
+    ServiceScore.objects.filter(team=team).delete()
+    inject = InjectScore.objects.create(
+        team=team, inject_id="1", inject_name="Memo", points_awarded=5, is_approved=True
+    )
+    with pytest.raises(EventRosterLockedError, match="Team 1 cannot change schools"):
+        set_team_school(team, "Replacement School", contact_email="c@example.edu")
+    assert event.team_assignments.get(team=team).school.name == "School 1"
+    assert team.school_info.school_name == "School 1"
+    assert InjectScore.objects.filter(pk=inject.pk, points_awarded=5).exists()
+
+    inject.delete()
+    set_team_school(team, "Replacement School", contact_email="c@example.edu")
+    ServiceScore.objects.create(team=team, service_points=Decimal(80))
+    new_inject = InjectScore.objects.create(
+        team=team, inject_id="1", inject_name="Memo", points_awarded=9, is_approved=True
+    )
+    QueuedTask.objects.all().delete()
+    page = _check(client).json()
+    [card] = page["selected"]
+    assert card.startswith("Replacement School (Team 1): Rank 1,")
+    assert page["preview"]
+
+    for confirm, preview, error in (
+        ("yolo", page["preview"], "use the roster confirmation"),
+        ("schools verified", "", "preview changed"),
+    ):
+        done = _close_out(client, open_event=event.pk, confirm=confirm, preview=preview)[-1]
+        assert not done["success"] and error in done["message"]
+        _assert_nothing_happened(event)
+        assert InjectScore.objects.filter(pk=new_inject.pk).exists()
+
+    assert page["roster_confirmation"] == "schools verified"
+    done = _close_out(client, open_event=event.pk, confirm="schools verified", preview=page["preview"])[-1]
+    assert done["success"]
+    result = event.results.get()
+    assert (result.school.name, result.team_number) == ("Replacement School", 1)
+    assert result.scorecard["scaling"]["inject_raw"] == {"$d": "9"}
+    assert not InjectScore.objects.exists()
+
+
+@pytest.mark.parametrize("changed", ["school", "card", "lock"])
+def test_roster_confirmation_only_applies_to_the_exact_preview(client, changed):
+    event = _open_event()
+    team = _team_with_school()
+    old = _check(client).json()
+    assert old["preview"] and old["roster_confirmation"] == "schools verified"
+    if changed == "school":
+        set_team_school(team, "Renamed School", contact_email="c@example.edu", change=SchoolChange.RENAME)
+    elif changed == "card":
+        ServiceScore.objects.filter(team=team).update(service_points=101)
+    else:
+        Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.FROZEN)
+        current = _check(client).json()
+        assert current["selected"] == old["selected"] and current["roster_confirmation"] == ""
+
+    done = _close_out(client, open_event=event.pk, confirm="schools verified", preview=old["preview"])[-1]
+    assert not done["success"] and "preview changed" in done["message"]
+    _assert_nothing_happened(event)
 
 
 def test_no_open_event_needs_a_name(client):
@@ -177,14 +241,23 @@ def test_no_open_event_creates_and_closes_it_for_the_current_list(client):
     season = _season()
     _team_with_school()
 
-    lines = _close_out(
-        client,
-        confirm="yolo",
-        new_name="Invitational 1",
-        new_date="2026-10-03",
-        new_type="invitational",
-        current_season=season.pk,
-    )
+    page = _check(client).json()
+    assert page["preview"] and page["roster_confirmation"] == "schools verified"
+    [card] = page["selected"]
+    assert card.startswith("School 1 (Team 1): Rank 1,")
+    data = {
+        "preview": page["preview"],
+        "new_name": "Invitational 1",
+        "new_date": "2026-10-03",
+        "new_type": "invitational",
+        "current_season": season.pk,
+    }
+    done = _close_out(client, confirm="yolo", **data)[-1]
+    assert not done["success"] and "use the roster confirmation" in done["message"]
+    _assert_nothing_happened()
+    assert not Event.objects.exists()
+
+    lines = _close_out(client, confirm="schools verified", **data)
 
     assert lines[-1]["success"] and lines[-1]["message"].startswith("Closed out Invitational 1:")
     result = EventResult.objects.get()
@@ -387,7 +460,7 @@ def test_a_crafted_close_out_cannot_start_a_new_season(client):
 
     _close_out(
         client,
-        confirm="yolo",
+        confirm="schools verified",
         new_name="Invitational 1",
         new_date="2026-10-03",
         new_type="invitational",

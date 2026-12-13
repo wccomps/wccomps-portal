@@ -69,7 +69,7 @@ def test_one_tracked_send_does_not_complete_the_event_and_changed_cards_still_wa
     from scoring.dispatch import delivery_action, dispatch_overview, queue_unsent
     from scoring.models import ScorecardAttempt
 
-    from registration.stage import event_stage
+    from registration.stage import Action, event_stage
 
     row = dispatch_overview().rows[0]
     delivery_action(
@@ -83,11 +83,11 @@ def test_one_tracked_send_does_not_complete_the_event_and_changed_cards_still_wa
         addresses=tuple(r.address if r else "" for r in row.email_slots),
     )
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED)
-    assert not event_stage().scorecards_emailed
+    assert event_stage().next_action == Action.FINISH
     assert close_out_warnings(event)
     assert queue_unsent(event_id=event.pk, roster_token=dispatch_overview().roster_token, actor="gold") == 1
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED)
-    assert event_stage().scorecards_emailed
+    assert event_stage().next_action == Action.CLOSE_OUT
     assert close_out_warnings(event) == []
     ServiceScore.objects.filter(team=_team()).update(service_points=Decimal(500))
     assert close_out_warnings(event, close_out_capture(event)) == [
@@ -100,7 +100,7 @@ def test_delivery_coverage_counts_newly_ranked_school(setup_event):
     from scoring.dispatch import dispatch_overview, queue_unsent
     from scoring.models import ScorecardAttempt
 
-    from registration.stage import event_stage
+    from registration.stage import Action, event_stage
 
     later = Team.objects.create(team_number=3, team_name="Team 03", is_active=True)
     set_team_school(later, "School 3", contact_email="c3@example.edu")
@@ -109,10 +109,10 @@ def test_delivery_coverage_counts_newly_ranked_school(setup_event):
     event.save(update_fields=["roster_state"])
     assert queue_unsent(event_id=event.pk, roster_token=dispatch_overview().roster_token, actor="gold") == 2
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.ACCEPTED)
-    assert event_stage().scorecards_emailed
+    assert event_stage().next_action == Action.CLOSE_OUT
 
     ServiceScore.objects.create(team=later, service_points=Decimal(125))
-    assert not event_stage().scorecards_emailed
+    assert event_stage().next_action == Action.FINISH
     assert CloseOutWarning("1 ranked school has no delivery record.", EMAIL) in close_out_warnings(event)
 
 

@@ -452,9 +452,9 @@ setting no longer blocks submissions.
 
 Before mixing sender versions or rolling back a worker:
 
-1. Block POSTs to all scorecard mail routes at ingress, including the old bulk and team forms, the retired
-   `team/<team_number>/school/<school_id>/scorecard/email/send/` route and the current event queue, team action
-   and resume routes. Drain requests the old web replicas already accepted,
+1. Block all scorecard POSTs under `/scoring/`: `email-scorecards/send/`, `email-scorecards/resume/`,
+   `team/<number>/scorecard/email/` and its `address/` and retired `send/` actions, and the retired
+   `team/<number>/school/<school_id>/scorecard/email/send/`. Drain requests the old web replicas already accepted,
    then let any detached sends finish; closing a browser tab does not cancel a send. Drain or resolve outstanding
    jobs before stopping the worker. Check uncertain outcomes against the relay instead of retrying the batch.
 2. Apply migrations and replace the worker without overlap (one replica, `Recreate`). Starting a second worker
@@ -471,18 +471,36 @@ processes before migrating. The migration locks any already-open event, even in 
 reconcile scored slots with no assigned school on the previous release. Resume writes and scheduled Starts only
 with roster-aware processes.
 
+Do not reuse a team number with scores or Orange grading in progress. For scores without a school, check the
+original roster. Only if the roster is editable and the slot has no tickets or incident reports can you assign
+its original school in School Info. Add schools and automatic assignment skip slots with scoring work.
+After a school change, reload the grading page or repeat an interrupted sync after verifying the assignments.
+
+Before upgrading an open event, stop roster and score changes, Close Out and mail while replacing processes.
+If the event page flags team numbers, Gold must check those schools against the original competition roster
+before using live scores for mail or Close Out. Confirm only if all flagged assignments match. If any do not,
+keep the event open for reconciliation. Saved school cards do not require this step.
+Verification discards the bulk sender's reusable copy for each verified school and slot. It does not replace
+copies already queued or sent.
+
+When closing live results without a locked roster, verify that the scores and feedback belong to the school
+shown for each team number. Type **schools verified** only after checking the grading records and roster.
+If they disagree, do not close out. Reconcile the records first.
+
 On an open event with a locked roster, **Send Scorecards** queues eligible school contacts without an attempt or
 earlier delivery receipt. It skips edited addresses. An address may receive another copy if earlier mail went unrecorded.
-New cards use saved school results if any exist; otherwise they use ranked live standings for eligible slots.
+Bulk delivery reuses the stored copy for that school and team slot, if present. New captures use saved school results if any exist;
+otherwise they use ranked live standings for eligible slots.
 Edit the email fields in a team's row and save without sending, or use **Send** or **Resend** to save the addresses
 and send the current card to every filled email field (up to ten), including earlier recipients.
-Close Out does not reopen mail delivery.
+Close Out prevents new sends. Queued jobs can finish and Gold can still resume paused attempts.
 
-On **Scorecard Delivery**, each address shows its latest status and, when recorded, the request time and any earlier
-delivery receipt. **Submission history** lists individual attempts. Editing an address affects only scorecard delivery.
+On **Scorecard Delivery**, unresolved or paused requests can take priority over newer activity for the same
+mailbox. Counts describe the status shown, not lifetime deliveries. Editing an address affects only scorecard delivery.
 **Accepted** means the relay acknowledged the message,
 not that it arrived in an inbox. If a send is interrupted after submission may have started, check the relay's
-records for that address before reconciling it. Do not resend an entire event to recover one uncertain address.
+records before reconciling it. Match the Message-ID when available; if the outcome is unclear, leave it unknown.
+Do not resend an entire event to recover one uncertain address.
 Earlier bulk totals are not per-address records. An explicit authentication refusal pauses new submissions for
 that event; work already submitted may still finish. Fix the worker or relay configuration before resuming.
 If a paused destination is no longer correct, cancel that paused attempt before resuming eligible deliveries.

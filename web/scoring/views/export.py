@@ -15,7 +15,7 @@ from registration.models import Event, EventTeamAssignment
 from core.auth_utils import require_permission
 
 from .. import export
-from ..calculator import Standing, compute_standings, get_leaderboard
+from ..calculator import compute_standings, get_leaderboard
 from ..dispatch import (
     DispatchConflictError,
     DispatchOverview,
@@ -27,7 +27,7 @@ from ..dispatch import (
 )
 from ..forms import ScorecardDeliveryActionForm, ScorecardDispatchForm, ScorecardResumeForm
 from ..models import ScorecardAttempt, ScorecardDelivery
-from ..scorecard import ScorecardPeerContext, build_peer_context, build_scorecard_context
+from ..scorecard import build_peer_context, build_scorecard_context
 from ..scorecard_pdf import render_scorecard_pdf
 
 
@@ -55,22 +55,13 @@ def export_scorecards(request: HttpRequest) -> HttpResponse:
         for score in get_leaderboard(standings):
             zf.writestr(
                 f"team-{score.team.team_number:02d}-scorecard.pdf",
-                _generate_team_pdf(score, standings, request, peer_context=peer_context),
+                render_scorecard_pdf(build_scorecard_context(score, standings, peer_context=peer_context)),
             )
 
     timestamp = timezone.now().strftime("%Y%m%d-%H%M%S")
     response = HttpResponse(buf.getvalue(), content_type="application/zip")
     response["Content-Disposition"] = f'attachment; filename="scorecards-{timestamp}.zip"'
     return response
-
-
-def _generate_team_pdf(
-    score: Standing,
-    standings: list[Standing],
-    request: HttpRequest,
-    peer_context: ScorecardPeerContext | None = None,
-) -> bytes:
-    return render_scorecard_pdf(build_scorecard_context(score, standings, peer_context=peer_context), request=request)
 
 
 def _dispatch_context(overview: DispatchOverview) -> dict[str, object]:

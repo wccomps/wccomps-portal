@@ -22,7 +22,6 @@ from registration.services import (
     clear_leftovers_problem,
     close_out_capture,
     close_out_event,
-    close_out_fixes,
     close_out_problem,
 )
 from registration.stage import EventStage, event_stage
@@ -257,10 +256,12 @@ def _action_reset_passwords(request: HttpRequest, authentik_username: str) -> Js
     return JsonResponse({"success": result.complete, "message": result.summary(), "csv": csv_content})
 
 
-def _stream_close_out(target: Event | NewEvent, authentik_username: str, preview: str) -> Iterator[str]:
+def _stream_close_out(
+    target: Event | NewEvent, authentik_username: str, preview: str, roster_reviewed: bool
+) -> Iterator[str]:
     yield _progress("Closing out: freezing the results, then clearing the live data", 1, 1)
     try:
-        outcome = close_out_event(target, authentik_username, preview=preview)
+        outcome = close_out_event(target, authentik_username, preview=preview, roster_reviewed=roster_reviewed)
     except CloseOutError as e:
         yield ndjson_done(str(e), success=False)
         return
@@ -275,13 +276,14 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
     try:
         stage = event_stage()
         problem = close_out_problem(stage)
-        fixes = [link for fix in close_out_fixes(stage) for link in _fix_links(fix)] if problem else []
+        fixes = []
         capture = None
         if not problem:
             try:
                 capture = close_out_capture(stage.event)
             except CloseOutError as exc:
                 problem = str(exc)
+                fixes = [link for fix in exc.fixes for link in _fix_links(fix)]
         notices = close_out_warnings(stage.event, capture)
         warnings = [{"text": w.text, "url": reverse(w.url_name) if w.url_name else None} for w in notices]
         selected = (
@@ -310,6 +312,9 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
             "event": str(stage.event.pk) if stage.event else "",
             "preview": preview,
             "selected": selected,
+            "roster_confirmation": (
+                CloseOutForm.ROSTER_CONFIRMATION if capture and capture.requires_roster_review else ""
+            ),
             "heading": "Saved school scorecards" if capture and capture.saved else "Current official school scorecards",
         }
     )
@@ -340,7 +345,14 @@ def _action_close_out_event(request: HttpRequest, authentik_username: str) -> St
             iter([ndjson_done(form.first_error(), success=False)]), content_type="application/x-ndjson"
         )
     return StreamingHttpResponse(
-        run_detached(_stream_close_out(form.target(), authentik_username, form.cleaned_data["preview"])),
+        run_detached(
+            _stream_close_out(
+                form.target(),
+                authentik_username,
+                form.cleaned_data["preview"],
+                form.cleaned_data["confirm"] == CloseOutForm.ROSTER_CONFIRMATION,
+            )
+        ),
         content_type="application/x-ndjson",
     )
 
@@ -391,7 +403,7 @@ def _live_context(stage: EventStage) -> dict[str, object]:
 
 
 def _close_out_context(stage: EventStage) -> dict[str, object]:
-    refusal = close_out_problem(stage, check_schools=False)
+    refusal = close_out_problem(stage)
     active_season = Season.objects.active()
     return {
         "close_out_check_failed": CLOSE_OUT_CHECK_FAILED,

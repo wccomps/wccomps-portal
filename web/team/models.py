@@ -55,7 +55,7 @@ class UnassignedActivationError(ValueError):
     """The open event's locked roster has no school for a slot being activated."""
 
 
-def frozen_activation_problem(team_numbers: Iterable[int]) -> str:
+def locked_roster_activation_problem(team_numbers: Iterable[int]) -> str:
     from registration.models import Event
 
     event = Event.objects.with_locked_roster().filter(is_active=True).first()
@@ -81,7 +81,7 @@ class TeamQuerySet(models.QuerySet["Team"]):
 
         school_list_lock()
         teams = Team.objects.filter(pk__in=self.lock())
-        if active and (problem := frozen_activation_problem(teams.values_list("team_number", flat=True))):
+        if active and (problem := locked_roster_activation_problem(teams.values_list("team_number", flat=True))):
             raise UnassignedActivationError(problem)
         return teams.update(is_active=active)
 
@@ -108,6 +108,8 @@ class Team(models.Model):
     )
 
     ticket_counter = models.IntegerField(default=0)
+    # A slot can change schools and change back while a grader or a score sync is in flight.
+    school_revision = models.PositiveBigIntegerField(db_default=0, default=0, editable=False)
 
     is_active = models.BooleanField(default=True)
 

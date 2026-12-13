@@ -10,8 +10,8 @@ from enum import Enum, StrEnum
 from typing import ClassVar
 
 from django.conf import settings
-from django.db import DEFAULT_DB_ALIAS, OperationalError, connection, connections, transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db import DEFAULT_DB_ALIAS, connections, transaction
+from django.db.models import Q
 from registration.locks import school_list_lock
 from registration.models import Event
 
@@ -22,7 +22,7 @@ from core.queued_tasks import BroadcastMessage, CompetitionStatusChanged, SyncQu
 from core.services.ops import notify_ops
 from core.team_accounts import accounts_by_team, blueteam_kinds, team_folder
 from core.utils import BlockingSteps, advisory_lock, format_competition_time
-from team.models import MAX_TEAMS, Team, active_team_numbers, team_username
+from team.models import MAX_TEAMS, active_team_numbers, team_username
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +58,6 @@ COMPETITION_RUN_LOCK_ID = 7_261_640_003
 RUN_IN_PROGRESS = "A close out or another start or stop is running. Try again when it finishes."
 RUN_SUPERSEDED = "The schedule or the timer's series changed since the timer planned this attempt"
 STEPPED_ACROSS_THREADS = "run_competition must be stepped on the thread that took the run lock"
-_LOCK_NOT_AVAILABLE = "55P03"
 
 
 class RunOutcome(StrEnum):
@@ -294,58 +293,6 @@ def _series(attempt: Attempt) -> dict[str, object]:
     }
 
 
-@transaction.atomic
-def _freeze_roster(event: Event, running: bool) -> str:
-    """Freeze the setup roster and record only the slots with evidence of earlier play."""
-    from orange_team.models import OrangeAssignment, OrangeAssignmentResult
-    from registration.stage import scored_teams
-    from scoring.models import IncidentReport, InjectScore, OrangeTeamScore, RedTeamScore, ServiceDetail, ServiceScore
-
-    from ticketing.models import Ticket
-
-    if running:
-        event.roster_state = Event.RosterState.LEGACY
-    else:
-        assignments = event.team_assignments
-
-        # Only at first Start: don't take an evidence snapshot while a score write is in flight.
-        tables = (
-            IncidentReport,
-            InjectScore,
-            OrangeAssignment,
-            OrangeAssignmentResult,
-            OrangeTeamScore,
-            RedTeamScore,
-            RedTeamScore.affected_teams.through,
-            ServiceDetail,
-            ServiceScore,
-            Ticket,
-        )
-        with connection.cursor() as cursor:
-            names = ", ".join(connection.ops.quote_name(model._meta.db_table) for model in tables)
-            cursor.execute(f"LOCK TABLE {names} IN SHARE MODE NOWAIT")
-
-        scored = scored_teams()
-        team = OuterRef("pk")
-        earlier = Team.objects.filter(
-            Q(pk__in=scored.values("pk")) | Exists(OrangeAssignment.objects.filter(team=team).exclude(status="pending"))
-        )
-        if earlier.exclude(pk__in=assignments.values("team_id")).exists():
-            return (
-                "Some teams with scores or pending scoring have no school in this event. "
-                "Reconcile those slots before starting."
-            )
-        if not event.results.exists():
-            # Admin can turn any existing ticket into a charge, regardless of its current status or points.
-            tickets = Ticket.objects.filter(team=OuterRef("team_id"))
-            assignments.filter(Q(team_id__in=earlier.values("pk")) | Exists(tickets)).update(
-                prestart_score_evidence=True
-            )
-        event.roster_state = Event.RosterState.FROZEN
-    event.save(update_fields=["roster_state", "updated_at"])
-    return ""
-
-
 def _run(
     enable: bool, actor: str, timer: Attempt | None, planned: dict[str, object]
 ) -> Generator[CompetitionStep, None, CompetitionRunResult]:
@@ -359,6 +306,7 @@ def _run(
     every active team. Blocking (Authentik, Nextcloud and Quotient HTTP): async callers run it in a thread.
     """
     from django.contrib.auth.models import User
+    from registration.stage import ScoringEvidenceBusyError, freeze_roster
     from scoring.models import ServiceCorrectionBatch
     from scoring.quotient_sync import sync_service_scores
 
@@ -381,7 +329,6 @@ def _run(
             return CompetitionRunResult(
                 enable=enable,
                 error="Revoke the active service correction before restarting the competition.",
-                refused=True,
             )
         if not result.controlled_apps:
             result.error = "No controlled applications configured"
@@ -397,20 +344,16 @@ def _run(
                 return CompetitionRunResult(
                     enable=enable,
                     error=f"Active team slots have no school: {missing}. {remedy}",
-                    refused=True,
                 )
             if event is not None and not event.roster_is_locked:
                 try:
-                    roster_problem = _freeze_roster(event, config.applications_enabled)
-                except OperationalError as e:
-                    if getattr(e.__cause__, "pgcode", None) != _LOCK_NOT_AVAILABLE:
-                        raise
+                    roster_problem = freeze_roster(event)
+                except ScoringEvidenceBusyError:
                     result.error = "Scoring data is being saved. Try Start again when it finishes."
                     return result
                 if roster_problem:
-                    return CompetitionRunResult(enable=enable, error=roster_problem, refused=True)
+                    return CompetitionRunResult(enable=enable, error=roster_problem)
         else:
-            # Stop also disables any accounts left enabled for inactive teams.
             numbers = list(range(1, MAX_TEAMS + 1))
 
     verb = "Enabled" if enable else "Disabled"

@@ -34,7 +34,10 @@ def _post(user, data):
     client.force_login(user)
     with patch("quotient.client.QuotientClient") as q:
         q.return_value.get_injects.return_value = [INJECT]
-        return client.post(reverse("scoring:inject_grading") + "?inject=1", {"inject_id": "1", **data}, follow=True)
+        url = reverse("scoring:inject_grading") + "?inject=1"
+        page = client.get(url)
+        fields = {"inject_id": "1", "school_binding": page.context["school_binding"]}
+        return client.post(url, fields | data, follow=True)
 
 
 def test_lead_feedback_is_saved_and_auto_approved(teams, gold_team_user):

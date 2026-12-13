@@ -45,7 +45,11 @@
                 try {
                     const resp = await fetch(this._saveUrl, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCSRFToken() },
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json',
+                            'X-CSRFToken': getCSRFToken()
+                        },
                         body: JSON.stringify(payload)
                     });
                     if (resp.ok) {
@@ -58,7 +62,8 @@
                         }
                     } else {
                         revert();
-                        this.saveError = 'Save failed (server error)';
+                        const refusal = await resp.json().catch(() => ({}));
+                        this.saveError = refusal?.error || 'Save failed (server error)';
                     }
                 } catch (err) {
                     revert();

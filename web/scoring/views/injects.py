@@ -7,15 +7,19 @@ from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare
 from django.views.decorators.http import require_http_methods
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
+from registration.models import Event
 
 from core.auth_utils import has_permission, require_permission
 from core.utils import by_approval, by_team, chosen_team, list_filters, requested_sort, stable_order, team_numbers
 from team.models import Team
 
-from ..forms import ApproveInjectFeedbackForm, SaveInjectFeedbackForm
+from ..forms import ApproveInjectFeedbackForm, InjectGradingForm, SaveInjectFeedbackForm
 from ..maxes import inject_max_from_titles, set_template_max
 from ..models import InjectScore
+from ..school_binding import school_binding
 
 MIN_GRADES_FOR_OUTLIER = 3
 OUTLIER_Z_SCORE_THRESHOLD = 1.5
@@ -40,19 +44,26 @@ def inject_grading(request: HttpRequest) -> HttpResponse:
 
     selected_inject_id = request.GET.get("inject")
 
-    teams = Team.objects.filter(is_active=True).order_by("team_number")
-
     if request.method == "POST":
-        from ..forms import InjectGradingForm
+        with transaction.atomic():
+            if not try_school_list_read_lock():
+                messages.error(request, SCHOOL_LIST_BUSY)
+                return redirect("scoring:inject_grading")
+            teams = list(Team.objects.filter(is_active=True).order_by("team_number"))
+            event_id = Event.objects.filter(is_active=True).values_list("pk", flat=True).first()
+            grading_form = InjectGradingForm(request.POST, team_numbers=[t.team_number for t in teams])
+            valid = grading_form.is_valid()
+            selected_inject_id = grading_form.cleaned_data.get("inject_id")
+            query = {"inject": selected_inject_id} if selected_inject_id else None
+            grading_url = reverse("scoring:inject_grading", query=query)
+            submitted_binding = grading_form.cleaned_data.get("school_binding")
+            if not submitted_binding or not constant_time_compare(submitted_binding, school_binding(event_id, teams)):
+                messages.error(request, "Nothing saved. The event or school roster changed. Reload before grading.")
+                return redirect(grading_url)
 
-        team_numbers = [t.team_number for t in teams]
-        grading_form = InjectGradingForm(request.POST, team_numbers=team_numbers)
-        if grading_form.is_valid():
-            selected_inject_id = selected_inject_id or grading_form.cleaned_data["inject_id"]
-            selected_inject = inject_lookup.get(selected_inject_id) if selected_inject_id else None
-
-            if selected_inject:
-                with transaction.atomic():
+            if valid:
+                selected_inject = inject_lookup.get(selected_inject_id) if selected_inject_id else None
+                if selected_inject:
                     grades_saved = 0
                     user = cast(User, request.user)
                     current = {
@@ -123,14 +134,20 @@ def inject_grading(request: HttpRequest) -> HttpResponse:
                         # Keep the reactive inject scaling current from the inject point values. After
                         # commit, so a failure deriving the max can never roll back the saved grades.
                         transaction.on_commit(lambda: set_template_max("inject_max", inject_max_from_titles(injects)))
-            return redirect(f"{reverse('scoring:inject_grading')}?inject={selected_inject_id}")
-        errors = "; ".join(f"{field.removeprefix('points_team_')}: {e[0]}" for field, e in grading_form.errors.items())
-        messages.error(request, f"Nothing saved. Fix these teams' points: {errors}")
+                return redirect(grading_url)
+            errors = "; ".join(
+                f"{field.removeprefix('points_team_')}: {e[0]}" for field, e in grading_form.errors.items()
+            )
+            messages.error(request, f"Nothing saved. Fix these teams' points: {errors}")
 
     selected_inject = inject_lookup.get(selected_inject_id) if selected_inject_id else None
 
     team_data = []
+    binding = ""
     if selected_inject:
+        teams = list(Team.objects.filter(is_active=True).order_by("team_number"))
+        event_id = Event.objects.filter(is_active=True).values_list("pk", flat=True).first()
+        binding = school_binding(event_id, teams)
         existing = InjectScore.objects.filter(inject_id=selected_inject_id).select_related("team", "graded_by")
         grade_by_team = {g.team_id: g for g in existing}
 
@@ -151,6 +168,7 @@ def inject_grading(request: HttpRequest) -> HttpResponse:
         "selected_inject": selected_inject,
         "selected_inject_id": selected_inject_id,
         "team_data": team_data,
+        "school_binding": binding,
     }
 
     if request.headers.get("HX-Request"):

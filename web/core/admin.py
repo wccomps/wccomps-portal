@@ -151,7 +151,6 @@ class QueuedTaskAdmin(PortalModelAdmin[QueuedTask]):
         return task_type == SendScorecardTeam.task_type and status in ("pending", "processing")
 
     def has_change_permission(self, request: HttpRequest, obj: QueuedTask | None = None) -> bool:
-        # Scorecard jobs can only be changed through the recipient controls.
         if obj is not None and obj.task_type == SendScorecardTeam.task_type:
             return False
         return super().has_change_permission(request, obj)
@@ -203,7 +202,9 @@ class QueuedTaskAdmin(PortalModelAdmin[QueuedTask]):
         self.message_user(request, f"{updated} tasks reset for retry{note}")
         if queryset.filter(status="failed", task_type=SendScorecardTeam.task_type).exists():
             self.message_user(
-                request, "Retry scorecard deliveries from the scorecard recipient controls.", messages.WARNING
+                request,
+                "Review the team on Scorecard Delivery. Reconcile unknown outcomes before sending again.",
+                messages.WARNING,
             )
 
 

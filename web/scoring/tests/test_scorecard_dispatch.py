@@ -10,6 +10,7 @@ import pytest
 from django.core.exceptions import ValidationError
 from django.db import OperationalError, connection, transaction
 from django.template.loader import render_to_string
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import strip_tags
 from orange_team.models import OrangeCheck, OrangeCheckCriterion
@@ -138,6 +139,24 @@ def _settle(status: ScorecardAttempt.Status, address: str | None = None) -> Scor
     return attempt
 
 
+def test_verifying_a_school_does_not_reuse_a_pre_review_card(event, client, gold_team_user):
+    assert _bulk(event, dispatch_overview().roster_token) == 1
+    first = _settle(ScorecardAttempt.Status.ACCEPTED)
+    event.team_assignments.update(needs_score_review=True)
+    ServiceScore.objects.update(service_points=Decimal("250"))
+    SchoolInfo.objects.update(secondary_email=SECONDARY)
+    assert not _row().bulk_recipients
+
+    client.force_login(gold_team_user)
+    roster = reverse("registration_event_detail", args=[event.pk])
+    client.post(roster, {"score_review": client.get(roster).context["score_review"]})
+    assert _bulk(event, dispatch_overview().roster_token) == 1
+    second = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
+    assert second.address == SECONDARY
+    assert "Total Score: 250.00" in second.payload.text_body
+    assert "Total Score: 400.00" in ScorecardAttempt.objects.get(pk=first.pk).payload.text_body
+
+
 @pytest.mark.parametrize("roster_state", LOCKED_ROSTER_STATES)
 def test_unknown_must_be_reconciled_even_after_same_address_is_edited(
     event: Event, roster_state: Event.RosterState
@@ -157,9 +176,7 @@ def test_unknown_must_be_reconciled_even_after_same_address_is_edited(
     edited = _row()
     with pytest.raises(DispatchConflictError, match="Reconcile"):
         _team_action(event, edited)
-    with pytest.raises(DispatchConflictError, match="Confirm the current unknown attempt"):
-        _act(event, edited, _recipient(edited, DOMAIN_CASE_VARIANT), "reconcile_failed", confirm=True)
-    _act(event, edited, _recipient(edited, enabled=False), "reconcile_failed", confirm=True)
+    _act(event, edited, _recipient(edited, DOMAIN_CASE_VARIANT), "reconcile_failed", confirm=True)
     with pytest.raises(DispatchConflictError, match="changed"):
         _team_action(event, edited)
 
@@ -168,7 +185,7 @@ def test_unknown_must_be_reconciled_even_after_same_address_is_edited(
     ambiguous.refresh_from_db()
     assert (ambiguous.status, ambiguous.reconciliation, ambiguous.address) == ("unknown", "failed", PRIMARY)
     assert retry.address == DOMAIN_CASE_VARIANT
-    assert retry.recipient_id != ambiguous.recipient_id
+    assert retry.recipient_id == ambiguous.recipient_id
 
 
 def test_removed_unknown_destination_stays_reconcilable_without_blocking_other_addresses(event: Event) -> None:
@@ -196,10 +213,6 @@ def test_case_distinct_local_parts_have_independent_attempts_and_coverage(event:
     assert coverage is not None and coverage.outstanding == 1 and not coverage.complete
     assert failed.payload_id == accepted.payload_id
     assert failed.recipient_id != accepted.recipient_id
-
-    event.close()
-    coverage = dispatch_coverage(event)
-    assert coverage is not None and coverage.outstanding == 1 and not coverage.complete
 
 
 def test_corrected_address_sends_current_card_without_editing_school_contacts(event: Event) -> None:
@@ -384,12 +397,11 @@ def test_old_default_requires_explicit_opt_in_and_keeps_unresolved_history(event
 
     row = _row()
     restored = _recipient(row)
-    assert restored.latest == original and restored.id != original.recipient_id
-    assert "Attempt recorded under another entry for this address" in _address_status(restored)
+    assert restored.latest == original and restored.id == original.recipient_id
     with pytest.raises(DispatchConflictError, match="Reconcile"):
         _team_action(event, row)
     assert not ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).exists()
-    _act(event, row, _recipient(row, enabled=False), "reconcile_failed", confirm=True)
+    _act(event, row, restored, "reconcile_failed", confirm=True)
     _team_action(event, _row())
     queued = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED, address=PRIMARY)
     assert queued.recipient_id == restored.id
@@ -708,8 +720,8 @@ def test_bulk_roster_token_refuses_to_replay_confirmed_earlier_delivery(
         _bulk(event, stale_token)
     overview = dispatch_overview()
     row = overview.rows[0]
-    assert _address_status(_recipient(row)) == "Delivered (earlier mail)"
-    assert _address_status(_recipient(row, SECONDARY)) == "No delivery record"
+    assert _address_status(_recipient(row)) == "Delivered"
+    assert _address_status(_recipient(row, SECONDARY)) == "Unknown"
     assert dispatch_coverage(event) is None
     assert not ScorecardPayload.objects.exists()
     assert not QueuedTask.objects.filter(task_type=SendScorecardTeam.task_type).exists()
@@ -736,13 +748,13 @@ def test_archived_status_preserves_earlier_delivery_across_address_changes(
 
     row = _row()
     removed = _recipient(row, UNICODE_ADDRESS, enabled=False)
-    assert _address_status(removed) == "Delivered (earlier mail) Inactive address"
-    assert _address_status(_recipient(row, LOCAL_CASE_VARIANT)) == "No delivery record"
+    assert _address_status(removed) == "Delivered Inactive address"
+    assert _address_status(_recipient(row, LOCAL_CASE_VARIANT)) == "Unknown"
     _team_action(event, row, action="save_team", addresses=(LOCAL_CASE_VARIANT, ASCII_ADDRESS))
     row = _row()
     restored = _recipient(row, ASCII_ADDRESS)
-    assert restored.id != earlier.pk and all(r.address_key != wire for r in row.bulk_recipients)
-    assert _address_status(restored) == "Delivered (earlier mail)"
+    assert restored.id == earlier.pk and all(r.address_key != wire for r in row.bulk_recipients)
+    assert _address_status(restored) == "Delivered"
 
     with pytest.raises(DispatchConflictError, match="Confirm"):
         _team_action(event, row, confirm=False)
@@ -753,21 +765,48 @@ def test_archived_status_preserves_earlier_delivery_across_address_changes(
         assert attempt.address == ASCII_ADDRESS
         attempt.detail = "550 Recipient rejected"
         attempt.save(update_fields=["detail"])
-        # Older ledger rows can have stored keys that predate SMTP canonicalization.
-        legacy_delivery.recipients.filter(pk=attempt.recipient_id).update(address_key=ASCII_ADDRESS)
 
     event.close()
     archived = dispatch_overview(event.pk).rows[0]
-    for recipient in (_recipient(archived, ASCII_ADDRESS), _recipient(archived, UNICODE_ADDRESS, enabled=False)):
-        status = _address_status(recipient)
-        if send_current:
-            assert "Not accepted by mail relay" in status
-            assert "Delivered (earlier mail)" in status
-            assert attempt.detail in status
-            assert (f"Attempt addressed to {attempt.address}" in status) == (recipient.address != attempt.address)
-        else:
-            assert "Delivered (earlier mail)" in status
+    recipient = _recipient(archived, ASCII_ADDRESS)
+    status = _address_status(recipient)
+    assert recipient.id == earlier.pk and recipient.legacy_delivered
+    if send_current:
+        assert recipient.latest == attempt
+        assert "Resend failed" in status and attempt.detail in status
+    else:
+        assert status == "Delivered"
     assert not archived.can_send_team
+
+
+def test_old_duplicate_keeps_its_receipt_and_accepted_card_when_current_attempt_fails(event: Event) -> None:
+    SchoolInfo.objects.update(contact_email=UNICODE_ADDRESS)
+    _team_action(event, _row())
+    accepted = _settle(ScorecardAttempt.Status.ACCEPTED)
+    earlier = accepted.recipient
+    earlier.address_key = UNICODE_ADDRESS
+    earlier.enabled = False
+    earlier.save(update_fields=["address_key", "enabled"])
+    current = earlier.delivery.recipients.create(
+        address=ASCII_ADDRESS, address_key=dispatch.scorecard_address_key(ASCII_ADDRESS), bulk_eligible=False
+    )
+    _record_earlier_receipt(event.pk, earlier.pk)
+
+    _team_action(event, _row())
+    failed = _settle(ScorecardAttempt.Status.FAILED)
+    row = _row()
+    recipient = _recipient(row, ASCII_ADDRESS)
+    assert (failed.recipient_id, failed.address) == (current.pk, ASCII_ADDRESS)
+    assert (recipient.latest, recipient.legacy_delivered) == (failed, True)
+    assert _recipient(row, UNICODE_ADDRESS, enabled=False).id == earlier.pk
+    coverage = dispatch_coverage(event)
+    assert coverage is not None and coverage.complete
+    assert coverage.accepted == {row.school_id: {accepted.payload.fingerprint}}
+
+    event.close()
+    archived = dispatch_overview(event.pk).rows[0]
+    assert _recipient(archived, ASCII_ADDRESS).legacy_delivered
+    assert _recipient(archived, UNICODE_ADDRESS, enabled=False).legacy_delivered
 
 
 def test_team_enqueue_does_not_freeze_other_schools_contacts(setup_event: Event) -> None:
@@ -811,12 +850,12 @@ def test_partial_official_cohort_never_sends_live_cards_for_omitted_schools(
     ServiceScore.objects.create(team=other, service_points=Decimal(275))
     event = setup_event
     Event.objects.filter(pk=event.pk).update(roster_state=roster_state)
-    event.team_assignments.filter(team__team_number=1).update(prestart_score_evidence=True)
+    event.team_assignments.filter(team__team_number=1).update(needs_score_review=True)
     overview = dispatch_overview()
     assert overview.rows[1].can_send_team
     standings = compute_standings()
     blocked = overview.rows[0]
-    with pytest.raises(DispatchConflictError, match="scoring or grading evidence from before Start"):
+    with pytest.raises(DispatchConflictError, match="Verify the school"):
         _team_action(event, blocked)
     assert not blocked.bulk_recipients
     assert _bulk(event, overview.roster_token) == 1

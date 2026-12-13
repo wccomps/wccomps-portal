@@ -263,12 +263,10 @@ def linked_team():
 
 def test_a_changed_name_asks_whether_it_is_a_rename_or_a_different_school(client, linked_team):
     """The page keeps what was typed, so picking an answer and saving again saves it."""
-    from core.views import SAY_RENAME_OR_NEW
-
     response = _edit(client, 4, "Other College", change="")
 
     page = response.content.decode()
-    assert SAY_RENAME_OR_NEW in page
+    assert "say whether it is a rename of the same school or a different school" in page
     assert 'value="Other College"' in page
     assert SchoolInfo.objects.get(team=linked_team).school_name == "Example University"
 
@@ -594,16 +592,46 @@ def test_the_rename_question_reads_the_school_under_the_lock(client, linked_team
     """The school read before the lock is the one the page showed; the question follows the one held now."""
     from registration import locks
 
-    from core.views import SAY_RENAME_OR_NEW
-
     real_lock = locks.school_list_lock
 
     def rename_then_lock():
         School.objects.filter(name_key="example university").update(name="Other College", name_key="other college")
         real_lock()
 
-    with patch("core.views.school_list_lock", rename_then_lock):
+    with patch("registration.services.school_list_lock", rename_then_lock):
         response = _edit(client, 4, "Other College", change="")
 
-    assert SAY_RENAME_OR_NEW not in response.content.decode()
+    assert "say whether it is a rename" not in response.content.decode()
     assert "school changed since you opened this page" in response.content.decode()
+
+
+@pytest.mark.parametrize("kind", ["ticket", "incident"])
+def test_private_records_stop_replacement_but_not_renaming(client, event, linked_team, kind):
+    from django.utils import timezone
+    from registration.services import set_team_school
+    from scoring.models import IncidentReport
+
+    from team.models import DiscordLink
+    from ticketing.models import Ticket
+
+    info = set_team_school(linked_team, "Example University", contact_email="coach@example.edu").info
+    if kind == "ticket":
+        Ticket.objects.create(team=linked_team, title="Private ticket", ticket_number="T004-001")
+    else:
+        IncidentReport.objects.create(
+            team=linked_team,
+            attack_description="Private report",
+            attack_detected_at=timezone.now(),
+            source_ip="192.0.2.1",
+        )
+
+    with patch("core.views.reset_team_credentials") as reset:
+        refused = _edit(client, 4, "Other College", change="new_school")
+        assert "has tickets or incident reports" in refused.content.decode()
+        assert event.team_assignments.get(team=linked_team).school_id == info.school_id
+        renamed = _edit(client, 4, "Example State University", change="rename")
+        reset.assert_not_called()
+
+    assert renamed.url == reverse("school_info")
+    assert event.team_assignments.get(team=linked_team).school.name == "Example State University"
+    assert DiscordLink.objects.filter(team=linked_team, is_active=True).exists()
