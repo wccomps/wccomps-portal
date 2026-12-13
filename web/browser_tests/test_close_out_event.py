@@ -32,15 +32,23 @@ def _open_event_with_a_score():
     return event
 
 
-@pytest.mark.parametrize("typed", ["nope", "yolo"])
-def test_close_out_needs_the_typed_word_then_streams_to_done(live_server, pw_browser, typed):
+@pytest.mark.parametrize("typed", ["nope", "yolo", "schools verified"])
+def test_close_out_requires_typed_roster_review_then_streams_to_done(live_server, pw_browser, typed):
+    from registration.services import SchoolChange, set_team_school
+
     from core.models import QueuedTask
 
     event = _open_event_with_a_score()
-    user = role_user("admin")
+    user = role_user("gold_team")
     context = create_session_context(pw_browser, live_server, user)
     page = context.new_page()
-    page.on("dialog", lambda dialog: dialog.accept(typed))
+    prompts = []
+
+    def confirm(dialog):
+        prompts.append(dialog.message)
+        dialog.accept(typed)
+
+    page.on("dialog", confirm)
     manager = MagicMock()
     manager.__enter__.return_value = manager
     manager.list_applications.return_value = []
@@ -55,22 +63,45 @@ def test_close_out_needs_the_typed_word_then_streams_to_done(live_server, pw_bro
                 name="No bulk scorecard send is recorded for this event.",
             ).is_visible()
 
-            if typed != "yolo":
+            page.get_by_text("verify that the live scores belong to the school", exact=False).wait_for()
+            reviewed = page.get_by_text("Example University (Team 1): Rank 1", exact=False)
+            reviewed.wait_for()
+            close_out = page.get_by_role("button", name="Close Out Event")
+
+            if typed != "schools verified":
                 # Setup queues tasks of its own (a team given a school gets its Nextcloud account reset)
                 queued = set(QueuedTask.objects.values_list("pk", flat=True))
-                page.get_by_role("button", name="Close Out Event").click()
-                page.wait_for_timeout(500)
+                close_out.click()
+                assert reviewed.is_visible()
+                assert close_out.is_enabled()
                 event.refresh_from_db()
                 assert event.is_active
+                assert not event.results.exists()
                 assert set(QueuedTask.objects.values_list("pk", flat=True)) == queued
+                assert len(prompts) == 1 and 'Type "schools verified" to confirm:' in prompts[0]
                 return
 
+            team = event.team_assignments.get().team
+            set_team_school(team, "Renamed University", contact_email="coach@example.edu", change=SchoolChange.RENAME)
+            close_out.click()
+            page.get_by_text("The Close Out preview changed.", exact=False).wait_for()
+            event.refresh_from_db()
+            assert event.is_active and not event.results.exists()
+            page.get_by_role("button", name="Refresh Close Out Preview").click()
+            page.get_by_text("Renamed University (Team 1): Rank 1", exact=False).wait_for()
+
             with page.expect_response(lambda r: r.url.endswith("/ops/admin/competition/action/")):
-                page.get_by_role("button", name="Close Out Event").click()
+                close_out.click()
             page.get_by_text("Closed out Invitational:").wait_for()
+            assert len(prompts) == 2
+            for prompt in prompts:
+                assert "the live scores belong to the school and team slot shown" in prompt
+                assert 'Type "schools verified" to confirm:' in prompt
 
         event.refresh_from_db()
         assert not event.is_active and event.is_finalized
+        result = event.results.get()
+        assert (result.school.name, result.team_number) == ("Renamed University", 1)
         assert QueuedTask.objects.filter(task_type="reconcile_teams").count() == 1
     finally:
         context.close()

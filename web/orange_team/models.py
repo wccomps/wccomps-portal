@@ -231,6 +231,14 @@ class OrangeAssignmentQuerySet(models.QuerySet["OrangeAssignment"]):
         """Assignments still on the teamer's dashboard (OrangeAssignment.STATUSES)."""
         return self.exclude(status__in=OrangeAssignment.FINISHED_STATUSES)
 
+    def with_grading_work(self) -> OrangeAssignmentQuerySet:
+        """Admin-entered results can predate the volunteer's first save."""
+        unstarted = [key for key, state in OrangeAssignment.STATUSES.items() if state.unstarted]
+        recorded = OrangeAssignmentResult.objects.filter(assignment_id=models.OuterRef("pk")).filter(
+            models.Q(met=True) | models.Q(points_awarded__isnull=False)
+        )
+        return self.filter(~models.Q(status__in=unstarted) | models.Q(score__isnull=False) | models.Exists(recorded))
+
     def locked_for(self, action: Action, pk: int) -> tuple[OrangeAssignment, bool]:
         """Lock the assignment (DoesNotExist when this queryset hasn't it) and move it by action, unsaved, when its
         status allows action; whether it did. Call it in a transaction."""

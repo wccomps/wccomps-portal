@@ -9,6 +9,7 @@ from django.test import Client
 from django.urls import reverse
 from registration.models import Event, Season
 from registration.services import set_team_school
+from scoring.models import ServiceScore
 
 from team.models import SchoolInfo, Team
 
@@ -92,6 +93,14 @@ def test_add_takes_the_lowest_free_teams(client, event, teams):
     assert set(_holders()) == {1, 2, 3}
 
 
+def test_add_preview_skips_a_team_with_scores_but_no_school(client, event, teams):
+    ServiceScore.objects.create(team=teams[0], service_points=5)
+
+    _confirm(client, _upload(client, event.pk, "School One"))
+
+    assert _holders() == {2: "School One"}
+
+
 def test_add_works_after_a_packet_went_out(client, event, teams):
     from packets.models import Packet
 
@@ -167,8 +176,21 @@ def test_a_team_given_a_school_between_preview_and_confirm_refuses_the_add(clien
 
     response = _confirm(client, page)
 
-    assert f"Team {taken.team_number} was given a school since the preview" in response.content.decode()
+    assert f"Team {taken.team_number} is no longer free" in response.content.decode()
     assert _holders() == {taken.team_number: "School One"}
+
+
+def test_a_score_recorded_after_csv_preview_refuses_the_entire_add(client, event, teams):
+    page = _upload(client, event.pk, "School One", "School Two")
+    ServiceScore.objects.create(team=teams[0], service_points=5)
+
+    response = _confirm(client, page)
+
+    assert b"Team 1 is no longer free" in response.content
+    assert b"use School Info to assign only its original school" in response.content
+    assert not event.team_assignments.exists()
+    assert not SchoolInfo.objects.exists()
+    assert not Team.objects.filter(pk__in=[team.pk for team in teams], is_active=True).exists()
 
 
 def test_an_unknown_mode_is_refused(client, event, teams):

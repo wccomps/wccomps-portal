@@ -2,7 +2,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import cast
 
-from django.db import connection
+from django.db import connection, transaction
 
 from core.utils import advisory_lock
 
@@ -34,4 +34,13 @@ def school_list_held() -> Iterator[None]:
     committed. Outside any transaction only. school_list_lock() inside it returns at once.
     """
     with advisory_lock(SCHOOL_LIST_LOCK_ID, wait=True):
+        yield
+
+
+@contextmanager
+def scorecard_snapshot() -> Iterator[None]:
+    """Acquire school_list_held and any other session locks before opening this snapshot."""
+    with transaction.atomic(durable=True):
+        with connection.cursor() as cursor:
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         yield

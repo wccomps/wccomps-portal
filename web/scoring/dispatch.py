@@ -8,20 +8,22 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from email.errors import HeaderParseError
 from email.headerregistry import Address
-from functools import cached_property
+from enum import Enum
+from functools import cached_property, partial
+from itertools import chain
 from typing import TypedDict, cast
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import OperationalError, connection, transaction
+from django.db import OperationalError, transaction
 from django.db.models import Exists, Func, JSONField, OuterRef, Prefetch, QuerySet
 from django.template.loader import render_to_string
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils.encoding import punycode
 from django_stubs_ext import WithAnnotations
-from registration.locks import school_list_held, school_list_lock
+from registration.locks import school_list_held, school_list_lock, scorecard_snapshot
 from registration.models import Event, EventResult, EventTeamAssignment
 
 from core.models import AuditLog, QueuedTask
@@ -37,6 +39,11 @@ from .snapshot import context_from_snapshot, read_frozen_scorecard, serialize_sc
 
 Status = ScorecardAttempt.Status
 Reconciliation = ScorecardAttempt.Reconciliation
+_SETTLEMENTS = {
+    "cancel_paused": None,
+    "reconcile_accepted": Reconciliation.ACCEPTED,
+    "reconcile_failed": Reconciliation.FAILED,
+}
 _REFRESH = "This event or its deliveries changed. Reload the page and try again."
 
 
@@ -101,24 +108,26 @@ class RecipientRow:
     resume_conflict: bool = False
 
     @property
-    def effective_status(self) -> str:
+    def status(self) -> ScorecardAttempt.Status | None:
         if self.latest:
-            return self.latest.reconciliation or self.latest.status
-        return Status.ACCEPTED if self.legacy_delivered else ""
+            return Status(self.latest.reconciliation or self.latest.status)
+        return Status.ACCEPTED if self.legacy_delivered else None
 
     @property
     def needs_attention(self) -> bool:
-        return self.address_conflict or self.effective_status in {Status.FAILED, Status.UNKNOWN, Status.PAUSED}
+        return self.address_conflict or self.status in {Status.FAILED, Status.UNKNOWN, Status.PAUSED}
 
 
-@dataclass(frozen=True)
-class _SavedCard:
-    pk: int
-    team_number: int
-    rank: int | None
+class CardProblem(Enum):
+    WRONG_SLOT = "This school's saved scorecard is for a different team number."
+    NO_RESULT = "This school has no recorded final scorecard."
+    ROSTER_UNLOCKED = "Live scorecard mail requires a locked roster."
+    UNAVAILABLE = "This school is unavailable for new delivery."
+    UNRANKED = "This team is not ranked."
+    REVIEW = "Verify the school for this team on the event roster before using live scores."
 
 
-_CardSource = Standing | _SavedCard | str | None
+_CardSource = Standing | EventResult | CardProblem | None
 
 
 @dataclass(frozen=True)
@@ -131,7 +140,7 @@ class DeliveryRow:
     recipients: list[RecipientRow]
     unresolved_addresses: set[str]
     token: str
-    new_delivery_blocker: str
+    new_delivery_blocker: CardProblem | None
     available: bool
     working: bool
     processing: bool
@@ -140,8 +149,12 @@ class DeliveryRow:
     source: _CardSource
 
     @property
+    def can_verify_school(self) -> bool:
+        return self.new_delivery_blocker is CardProblem.REVIEW
+
+    @property
     def current_saved(self) -> bool:
-        return isinstance(self.source, _SavedCard)
+        return isinstance(self.source, EventResult)
 
     @property
     def can_edit(self) -> bool:
@@ -163,7 +176,7 @@ class DeliveryRow:
         for recipient in self.recipients:
             if recipient.enabled:
                 addresses += 1
-                sent += recipient.effective_status == Status.ACCEPTED
+                sent += recipient.status == Status.ACCEPTED
                 attention += recipient.needs_attention
         return addresses, sent, attention
 
@@ -214,16 +227,11 @@ class DispatchOverview:
 class _EventScores:
     standings: list[Standing]
     live: dict[int, Standing]
-    saved: dict[int, _SavedCard]
+    saved: dict[int, EventResult]
 
     @classmethod
     def read(cls, event: Event) -> _EventScores:
-        saved = {
-            school_id: _SavedCard(pk, number, rank)
-            for school_id, pk, number, rank in event.results.order_by().values_list(
-                "school_id", "pk", "team_number", "rank"
-            )
-        }
+        saved = {result.school_id: result for result in event.results.order_by().defer("scorecard")}
         needs_live_scores = not (saved or event.is_finalized)
         standings = compute_standings() if needs_live_scores and event.roster_is_locked else []
         return cls(standings, {score.team.pk: score for score in standings}, saved)
@@ -232,14 +240,14 @@ class _EventScores:
         saved = self.saved.get(assignment.school_id)
         if saved is not None:
             if saved.team_number != assignment.team.team_number:
-                return "This school's saved scorecard is for a different team number."
+                return CardProblem.WRONG_SLOT
             return saved
         if self.saved or event.is_finalized:
-            return "This school has no recorded final scorecard."
+            return CardProblem.NO_RESULT
         if not event.roster_is_locked:
-            return "Live scorecard mail is not available before Start."
-        if assignment.prestart_score_evidence:
-            return "This team has scoring or grading evidence from before Start. Only its saved scorecard can be sent."
+            return CardProblem.ROSTER_UNLOCKED
+        if assignment.needs_score_review:
+            return CardProblem.REVIEW
         return self.live.get(assignment.team_id)
 
     @cached_property
@@ -248,12 +256,11 @@ class _EventScores:
 
     def snapshot(self, row: DeliveryRow) -> tuple[dict[str, object], dict[str, object]]:
         source = row.source
-        if isinstance(source, _SavedCard):
-            result = EventResult.objects.get(pk=source.pk)
+        if isinstance(source, EventResult):
             try:
-                snapshot = cast("dict[str, object]", result.scorecard)
+                snapshot = cast("dict[str, object]", source.scorecard)
                 _, context = read_frozen_scorecard(
-                    snapshot, result.version, result.team_number, row.school_name, result.rank, result.total_score
+                    snapshot, source.version, source.team_number, row.school_name, source.rank, source.total_score
                 )
                 return snapshot, context
             except ValueError as exc:
@@ -314,36 +321,27 @@ def _school_contacts() -> Iterator[tuple[int, tuple[int, dict[str, str]]]]:
         yield team_id, (school_id, addresses)
 
 
-type _AddressOwners = dict[str, set[tuple[str, int]]]
-
-
-def _address_owners(contacts: Iterable[tuple[int, dict[str, str]]]) -> _AddressOwners:
-    owners: _AddressOwners = defaultdict(set)
-    for school_id, addresses in contacts:
-        for key in addresses:
-            owners[key.casefold()].add((key, school_id))
-    return owners
-
-
-def _address_conflicts(address_key: str, school_id: int, owners: _AddressOwners) -> bool:
-    matches = owners.get(address_key.casefold())
-    if not matches:
-        return False
-    # SMTP preserves local-part case, but the receiving system can treat case variants as aliases.
-    # Exact sharing is allowed only when this school also lists the destination.
-    listed_here = (address_key, school_id) in matches
-    return any(owner != school_id and (key != address_key or not listed_here) for key, owner in matches)
-
-
 @dataclass
 class _Contacts:
     by_team: dict[int, tuple[int, dict[str, str]]]
-    owners: _AddressOwners
 
     @classmethod
     def read(cls) -> _Contacts:
-        by_team = dict(_school_contacts())
-        return cls(by_team, _address_owners(by_team.values()))
+        return cls(dict(_school_contacts()))
+
+    @cached_property
+    def owners(self) -> dict[str, set[tuple[str, int]]]:
+        owners: dict[str, set[tuple[str, int]]] = defaultdict(set)
+        for school, addresses in self.by_team.values():
+            for key in addresses:
+                owners[key.casefold()].add((key, school))
+        return owners
+
+    def conflicts(self, key: str, school_id: int) -> bool:
+        # Case variants can alias. Exact sharing is safe only when both schools list the address.
+        matches = self.owners.get(key.casefold(), ())
+        listed = (key, school_id) in matches
+        return any(owner != school_id and (address != key or not listed) for address, owner in matches)
 
 
 def _current_addresses(defaults: dict[str, str], stored: Iterable[ScorecardRecipient]) -> dict[str, str]:
@@ -379,7 +377,7 @@ def _recipient_rows(  # noqa: PLR0913
     legacy: bool,
     sendable: bool,
     paused: bool,
-    owners: _AddressOwners,
+    contacts: _Contacts,
 ) -> tuple[list[RecipientRow], set[str]]:
     recipients: list[tuple[int | None, str, str, bool, bool, list[ScorecardAttempt]]] = []
     latest_by_address: dict[str, ScorecardAttempt] = {}
@@ -387,7 +385,7 @@ def _recipient_rows(  # noqa: PLR0913
     unresolved_addresses = set()
     stored = cast("_RecipientsWithEvidence", delivery.recipients.all()) if delivery else ()
     addresses = _current_addresses(defaults, stored) if live else {}
-    # Keep untouched school contacts in their columns when Gold replaces just one of them.
+    # Try replacements in the gaps left by defaults before the editor compacts the row.
     replacements = iter(key for key in addresses if key not in defaults)
     order = [key if key in addresses else next(replacements, None) for key in defaults]
     order.extend(replacements)
@@ -398,7 +396,7 @@ def _recipient_rows(  # noqa: PLR0913
         enabled = recipient.enabled and (not live or current is not None)
         attempts = list(recipient.attempts.all())
         if recipient.has_earlier_receipt:
-            # Editing or re-adding a mailbox creates a new recipient, but does not erase its history.
+            # Older rows for the same SMTP destination can still hold receipt evidence.
             earlier_addresses.add(scorecard_address_key(recipient.address))
         if not attempts and not recipient.has_earlier_receipt and recipient.enabled and not enabled:
             continue
@@ -415,20 +413,16 @@ def _recipient_rows(  # noqa: PLR0913
     rows = []
     for pk, address, key, enabled, bulk_eligible, attempts in recipients:
         wire_key = scorecard_address_key(address)
-        latest = latest_by_address.get(wire_key)
         # Settle the actual attempt even if an older ledger has multiple spellings for this mailbox.
         own_latest = attempts[0] if attempts else None
-        if own_latest and (
-            own_latest.status == Status.PAUSED
-            or (own_latest.status == Status.UNKNOWN and not own_latest.reconciliation)
-        ):
-            latest = own_latest
+        needs_review = bool(own_latest and own_latest.status == Status.UNKNOWN and not own_latest.reconciliation)
+        held = bool(own_latest and own_latest.status == Status.PAUSED)
+        latest = own_latest if held or needs_review else latest_by_address.get(wire_key)
         legacy_delivered = wire_key in earlier_addresses
         legacy_untracked = legacy and not legacy_delivered and latest is None
-        conflict = _address_conflicts(key, school_id, owners)
+        conflict = contacts.conflicts(key, school_id)
         ready = enabled and sendable and not conflict and wire_key not in unresolved_addresses
-        ready_without_record = ready and latest is None and not legacy_delivered
-        can_cancel = bool(paused and own_latest and own_latest.status == Status.PAUSED)
+        can_cancel = paused and held
         rows.append(
             RecipientRow(
                 pk,
@@ -439,16 +433,14 @@ def _recipient_rows(  # noqa: PLR0913
                 latest,
                 legacy_untracked,
                 legacy_delivered,
-                can_queue=ready_without_record and bulk_eligible,
-                can_reconcile=bool(
-                    own_latest and own_latest.status == Status.UNKNOWN and not own_latest.reconciliation
-                ),
+                can_queue=ready and bulk_eligible and latest is None and not legacy_delivered,
+                can_reconcile=needs_review,
                 can_cancel=can_cancel,
                 address_conflict=live and (enabled or bool(attempts)) and conflict,
                 resume_conflict=(
                     can_cancel
                     and own_latest is not None
-                    and _address_conflicts(scorecard_address_key(own_latest.address), school_id, owners)
+                    and contacts.conflicts(scorecard_address_key(own_latest.address), school_id)
                 ),
             )
         )
@@ -459,12 +451,12 @@ def _recipient_rows(  # noqa: PLR0913
 
 def _delivery_row(  # noqa: PLR0913
     event: Event,
-    dispatch: ScorecardDispatch | None,
     assignment: EventTeamAssignment | None,
     delivery: ScorecardDelivery | None,
     contacts: _Contacts,
     scores: _EventScores | None,
     *,
+    paused: bool,
     busy_teams: set[int],
     processing_deliveries: set[tuple[int, int]],
     legacy: bool,
@@ -487,17 +479,15 @@ def _delivery_row(  # noqa: PLR0913
         if contact_school == school_id:
             defaults = contact_addresses
         available = assignment.team.is_active and contact_school == school_id
-    ranked = isinstance(source, (Standing, _SavedCard)) and source.rank is not None
-    source_error = source if isinstance(source, str) else ""
-    new_delivery_blocker = ""
+    ranked = isinstance(source, (Standing, EventResult)) and source.rank is not None
+    new_delivery_blocker = None
     if not available:
-        new_delivery_blocker = "This school is unavailable for new delivery."
-    elif source_error:
-        new_delivery_blocker = source_error
+        new_delivery_blocker = CardProblem.UNAVAILABLE
+    elif isinstance(source, CardProblem):
+        new_delivery_blocker = source
     elif not ranked:
-        new_delivery_blocker = "This team is not ranked."
+        new_delivery_blocker = CardProblem.UNRANKED
     working = team_number in busy_teams
-    paused = bool(dispatch and dispatch.paused_at)
     sendable = not new_delivery_blocker and not working and not paused
     recipients, unresolved_addresses = _recipient_rows(
         delivery,
@@ -507,28 +497,39 @@ def _delivery_row(  # noqa: PLR0913
         legacy=legacy,
         sendable=sendable,
         paused=paused,
-        owners=contacts.owners,
+        contacts=contacts,
     )
-    identity = [event.pk, event.is_active, subject, team_id, team_number, school_id, school_name, available]
+    processing = (team_number, school_id) in processing_deliveries
     bulk_recipients = tuple(r for r in recipients if r.can_queue)
     token = _token(
         [
-            identity,
-            [(r.id, r.address, r.enabled) for r in recipients],
+            event.pk,
+            event.is_active,
+            subject,
+            team_id,
+            team_number,
+            school_id,
+            school_name,
+            available,
+            processing,
             event.roster_state,
             legacy,
             delivery.payload_id if delivery else None,
             paused,
             working,
             ranked,
-            source.pk if isinstance(source, _SavedCard) else None,
-            source_error,
-            sorted(r.address_key for r in bulk_recipients),
+            source.pk if isinstance(source, EventResult) else None,
+            source.name if isinstance(source, CardProblem) else None,
             [
                 (
+                    r.id,
+                    r.address,
+                    r.enabled,
+                    r.can_queue,
                     r.address_conflict,
+                    r.resume_conflict,
                     r.legacy_delivered,
-                    (r.latest.pk, r.latest.status, r.latest.reconciliation) if r.latest else None,
+                    [(a.pk, a.status, a.reconciliation) for a in r.attempts],
                 )
                 for r in recipients
             ],
@@ -546,7 +547,7 @@ def _delivery_row(  # noqa: PLR0913
         new_delivery_blocker,
         available,
         working,
-        (team_number, school_id) in processing_deliveries,
+        processing,
         bulk_recipients,
         paused,
         source,
@@ -560,9 +561,7 @@ def _overview(
     scores: _EventScores | None,
     contacts: _Contacts,
 ) -> DispatchOverview:
-    from registration.stage import ScorecardsEmailed
-
-    legacy = bool((dispatch and dispatch.legacy) or ScorecardsEmailed.sends(event).exists())
+    legacy = bool(dispatch and dispatch.legacy)
     busy_teams = set()
     processing_deliveries = set()
     sending = False
@@ -577,42 +576,29 @@ def _overview(
                 busy_teams.add(card.team_number)
                 sending |= status == Status.SENDING
     paused = bool(dispatch and dispatch.paused_at)
-    if scores is not None:
-        assignments = event.team_assignments.select_related("school", "team").order_by("team__team_number")
-        rows = [
-            _delivery_row(
-                event,
-                dispatch,
-                assignment,
-                deliveries.pop((assignment.team.team_number, assignment.school_id), None),
-                contacts,
-                scores,
-                busy_teams=busy_teams,
-                processing_deliveries=processing_deliveries,
-                legacy=legacy,
-            )
-            for assignment in assignments
-        ]
-    else:
-        rows = []
-    historical_rows = tuple(
-        _delivery_row(
-            event,
-            dispatch,
-            None,
-            card,
-            contacts,
-            scores,
-            busy_teams=busy_teams,
-            processing_deliveries=processing_deliveries,
-            legacy=legacy,
-        )
-        for card in sorted(deliveries.values(), key=lambda card: (card.team_number, card.pk))
+    build_row = partial(
+        _delivery_row,
+        event,
+        paused=paused,
+        contacts=contacts,
+        scores=scores,
+        busy_teams=busy_teams,
+        processing_deliveries=processing_deliveries,
+        legacy=legacy,
     )
-    if scores is None:
-        rows = list(historical_rows)
-        historical_rows = ()
-    resume_conflict = paused and any(r.resume_conflict for row in (*rows, *historical_rows) for r in row.recipients)
+    rows = []
+    if scores is not None:
+        for assignment in event.team_assignments.select_related("school", "team").order_by("team__team_number"):
+            key = (assignment.team.team_number, assignment.school_id)
+            rows.append(build_row(assignment, deliveries.pop(key, None)))
+    # Closed events have only history. For open events keep it out of counts and new sends.
+    remaining = (build_row(None, card) for card in sorted(deliveries.values(), key=lambda c: (c.team_number, c.pk)))
+    if scores is not None:
+        history = tuple(remaining)
+    else:
+        rows.extend(remaining)
+        history = ()
+    resume_conflict = paused and any(r.resume_conflict for row in chain(rows, history) for r in row.recipients)
     roster_token = (
         _token([event.pk, legacy, dispatch.revision if dispatch else 0, [row.token for row in rows]]) if scores else ""
     )
@@ -625,7 +611,7 @@ def _overview(
         processing=bool(processing_deliveries),
         can_resume=paused and not sending and not resume_conflict,
         resume_conflict=resume_conflict,
-        historical_rows=historical_rows,
+        historical_rows=history,
     )
 
 
@@ -638,18 +624,21 @@ def dispatch_overview(event_id: int | None = None) -> DispatchOverview:
     with transaction.atomic():
         dispatch = ScorecardDispatch.objects.select_for_update().filter(event=event).first()
         deliveries = _ledger(dispatch)
-    contacts = _Contacts.read() if event.is_active or (dispatch and dispatch.paused_at) else _Contacts({}, {})
+    contacts = _Contacts.read() if event.is_active or (dispatch and dispatch.paused_at) else _Contacts({})
     return _overview(event, dispatch, deliveries, _EventScores.read(event) if event.is_active else None, contacts)
+
+
+def discard_unverified_captures(event: Event, assignments: QuerySet[EventTeamAssignment]) -> None:
+    """Drop only reusable copies under the roster lock. Attempts keep their own immutable payloads."""
+    reviewed = assignments.filter(school_id=OuterRef("school_id"), team__team_number=OuterRef("team_number"))
+    ScorecardDelivery.objects.filter(Exists(reviewed), dispatch__event=event).update(payload=None)
 
 
 @contextmanager
 def _capture_transaction() -> Iterator[None]:
     """Hold the roster lock and read standings and card details from one PostgreSQL snapshot."""
     try:
-        # Wait for roster writers BEFORE the first statement establishes the snapshot.
-        with school_list_held(), transaction.atomic(durable=True):
-            with connection.cursor() as cursor:
-                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        with school_list_held(), scorecard_snapshot():
             yield
     except OperationalError as exc:
         if getattr(exc.__cause__, "pgcode", None) == "40001":
@@ -674,7 +663,7 @@ def _locked_dispatch(event_id: int, *, settling: bool = False) -> tuple[Event, S
 
 def _current_delivery(dispatch: ScorecardDispatch, row: DeliveryRow) -> ScorecardDelivery:
     if row.delivery is not None:
-        return ScorecardDelivery.objects.get(pk=row.delivery.pk)
+        return row.delivery
     return ScorecardDelivery.objects.create(
         dispatch=dispatch,
         team_id=row.team_id,
@@ -754,13 +743,7 @@ def _enqueue(
 
 def address_conflicts_with_other_schools(address: str, school_id: int) -> bool:
     """Check the SMTP destination against other schools' contacts under the school-list lock."""
-    owners = _address_owners(contacts for _, contacts in _school_contacts())
-    return _address_conflicts(scorecard_address_key(address), school_id, owners)
-
-
-def _reject_conflicting_address(address_key: str, school_id: int, owners: _AddressOwners) -> None:
-    if _address_conflicts(address_key, school_id, owners):
-        raise DispatchConflictError("This address conflicts with another school's contact. Correct it before sending.")
+    return _Contacts.read().conflicts(scorecard_address_key(address), school_id)
 
 
 @_capture_transaction()
@@ -807,7 +790,7 @@ def delivery_action(  # noqa: PLR0913
     custom_message: str = "",
 ) -> None:
     sending = action == "send_team"
-    settling = action in {"reconcile_accepted", "reconcile_failed", "cancel_paused"}
+    settling = action in _SETTLEMENTS
     if not (sending or settling or action == "save_team"):
         raise DispatchConflictError("Unknown scorecard delivery action.")
     event, dispatch = _locked_dispatch(event_id, settling=settling)
@@ -818,64 +801,69 @@ def delivery_action(  # noqa: PLR0913
     row = next((row for row in rows if row.team_number == team_number and row.school_id == school_id), None)
     if row is None or not constant_time_compare(token, row.token):
         raise DispatchConflictError(_REFRESH)
-    if not settling:
-        if not confirm:
-            raise DispatchConflictError("Confirm the current scorecard delivery action.")
-        if sending and row.new_delivery_blocker:
-            raise DispatchConflictError(row.new_delivery_blocker)
-        if sending and row.paused:
-            raise DispatchConflictError(
-                "Scorecard mail is paused. Fix the mail configuration and resume before sending."
-            )
-        if not row.can_edit:
-            raise DispatchConflictError("This team's school or deliveries are not ready for this action.")
-        _apply_team_addresses(
-            event,
-            dispatch,
-            row,
-            scores,
-            contacts.owners,
-            addresses,
-            actor,
-            sending=sending,
-            custom_message=custom_message,
-        )
+    if settling:
+        _settle_attempt(row, recipient_id, attempt_id, _SETTLEMENTS[action], actor, confirm)
         return
 
+    if not confirm:
+        raise DispatchConflictError("Confirm the current scorecard delivery action.")
+    if sending and row.new_delivery_blocker:
+        raise DispatchConflictError(row.new_delivery_blocker.value)
+    if sending and row.paused:
+        raise DispatchConflictError("Scorecard mail is paused. Fix the mail configuration and resume before sending.")
+    if not row.can_edit:
+        raise DispatchConflictError("This team's school or deliveries are not ready for this action.")
+    current = {r.address_key: r for r in row.recipients if r.enabled}
+    submitted = _submitted_addresses(addresses, current, contacts, row, sending=sending)
+    if sending:
+        validate_jsonb_storable(custom_message)
+    elif len(current) == len(submitted) and all(submitted.get(k) == r.address for k, r in current.items()):
+        return
+    delivery = _current_delivery(dispatch, row)
+    targets: list[tuple[int | None, str]] | None = [] if sending else None
+    _save_recipients(delivery, current, submitted, targets)
+    if targets is not None:
+        payload = _capture(event, delivery, cast(_EventScores, scores), row, custom_message)
+        _enqueue(delivery, payload, targets, actor)
+
+
+def _settle_attempt(
+    row: DeliveryRow,
+    recipient_id: int | None,
+    attempt_id: int | None,
+    resolution: ScorecardAttempt.Reconciliation | None,
+    actor: str,
+    confirm: bool,
+) -> None:
     recipient = next((r for r in row.recipients if r.id == recipient_id), None)
     if recipient_id is None or recipient is None:
         raise DispatchConflictError(_REFRESH)
     latest = recipient.latest
-    if action == "cancel_paused":
-        if not (confirm and recipient.can_cancel and latest and latest.pk == attempt_id):
+    allowed = recipient.can_cancel if resolution is None else recipient.can_reconcile
+    if not (confirm and allowed and latest and latest.pk == attempt_id):
+        if resolution is None:
             raise DispatchConflictError("Confirm the current paused attempt before canceling it.")
-        latest.status = Status.CANCELED
-        latest.detail = ""
-        latest.reconciled_by = actor
-        latest.reconciled_at = latest.finished_at = timezone.now()
-        latest.save(update_fields=["status", "detail", "reconciled_by", "reconciled_at", "finished_at"])
-        return
-    if not (confirm and recipient.can_reconcile and latest and latest.pk == attempt_id):
         raise DispatchConflictError("Confirm the current unknown attempt before reconciling it.")
-    latest.reconciliation = Reconciliation.ACCEPTED if action == "reconcile_accepted" else Reconciliation.FAILED
     latest.reconciled_by = actor
     latest.reconciled_at = timezone.now()
+    if resolution is None:
+        latest.status = Status.CANCELED
+        latest.detail = ""
+        latest.finished_at = latest.reconciled_at
+        latest.save(update_fields=["status", "detail", "reconciled_by", "reconciled_at", "finished_at"])
+        return
+    latest.reconciliation = resolution
     latest.save(update_fields=["reconciliation", "reconciled_by", "reconciled_at"])
 
 
-def _apply_team_addresses(  # noqa: PLR0913
-    event: Event,
-    dispatch: ScorecardDispatch,
-    row: DeliveryRow,
-    scores: _EventScores | None,
-    owners: _AddressOwners,
+def _submitted_addresses(
     addresses: tuple[str, ...],
-    actor: str,
+    current: dict[str, RecipientRow],
+    contacts: _Contacts,
+    row: DeliveryRow,
     *,
     sending: bool,
-    custom_message: str,
-) -> None:
-    current = {r.address_key: r for r in row.recipients if r.enabled}
+) -> dict[str, str]:
     if len(addresses) < max(2, len(current)):
         raise DispatchConflictError(_REFRESH)
     submitted: dict[str, str] = {}
@@ -885,8 +873,11 @@ def _apply_team_addresses(  # noqa: PLR0913
         key = scorecard_wire_address(address)
         if key in submitted:
             raise ValidationError("That address is already on this scorecard.")
-        if sending or key not in current or current[key].address != address:
-            _reject_conflicting_address(key, row.school_id, owners)
+        changed = key not in current or current[key].address != address
+        if (sending or changed) and contacts.conflicts(key, row.school_id):
+            raise DispatchConflictError(
+                "This address conflicts with another school's contact. Correct it before sending."
+            )
         submitted[key] = address
 
     if sending:
@@ -896,37 +887,40 @@ def _apply_team_addresses(  # noqa: PLR0913
             raise DispatchConflictError(
                 "Reconcile the previous unknown submission before sending to this address again."
             )
-        validate_jsonb_storable(custom_message)
-    elif submitted == {key: r.address for key, r in current.items()}:
-        return
+    return submitted
 
-    delivery = _current_delivery(dispatch, row)
-    for key, previous in current.items():
-        if submitted.get(key) == previous.address:
+
+def _save_recipients(
+    delivery: ScorecardDelivery,
+    current: dict[str, RecipientRow],
+    submitted: dict[str, str],
+    targets: list[tuple[int | None, str]] | None,
+) -> None:
+    for key, removed in current.items():
+        if key in submitted:
             continue
-        if previous.id is None:
-            delivery.recipients.create(address=previous.address, address_key=key, enabled=False)
+        if removed.id is None:
+            delivery.recipients.create(address=removed.address, address_key=key, enabled=False)
         else:
-            delivery.recipients.filter(pk=previous.id).update(enabled=False)
+            delivery.recipients.filter(pk=removed.id).update(enabled=False)
 
-    targets: list[tuple[int | None, str]] = []
     for key, address in submitted.items():
-        recipient = current.get(key)
-        if recipient is None or recipient.address != address:
-            if recipient is None:
-                # A retired default can still be enabled in the ledger after registration drops it.
-                delivery.recipients.filter(address_key=key, enabled=True).update(enabled=False)
-            recipient_id: int | None = delivery.recipients.create(
-                address=address, address_key=key, bulk_eligible=False
-            ).pk
-        else:
-            recipient_id = recipient.id
-        if sending:
+        previous = current.get(key)
+        recipient_id = previous.id if previous is not None else None
+        if previous is None or previous.address != address:
+            if recipient_id is None:
+                recipient_id = (
+                    delivery.recipients.filter(address_key=key)
+                    .order_by("-enabled", "-pk")
+                    .values_list("pk", flat=True)
+                    .first()
+                )
+            if recipient_id is None:
+                recipient_id = delivery.recipients.create(address=address, address_key=key, bulk_eligible=False).pk
+            else:
+                delivery.recipients.filter(pk=recipient_id).update(address=address, enabled=True, bulk_eligible=False)
+        if targets is not None:
             targets.append((recipient_id, address))
-
-    if sending:
-        payload = _capture(event, delivery, cast(_EventScores, scores), row, custom_message)
-        _enqueue(delivery, payload, targets, actor)
 
 
 @transaction.atomic
@@ -940,9 +934,9 @@ def resume_dispatch(*, event_id: int, revision: int) -> int:
     if attempts.filter(status=Status.SENDING).exists():
         raise DispatchConflictError("Wait for the in-progress submissions to settle before resuming mail.")
     paused = attempts.filter(status=Status.PAUSED)
-    owners = _address_owners(contacts for _, contacts in _school_contacts())
+    contacts = _Contacts.read()
     if any(
-        _address_conflicts(scorecard_address_key(address), school_id, owners)
+        contacts.conflicts(scorecard_address_key(address), school_id)
         for address, school_id in paused.values_list("address", "recipient__delivery__school_id")
     ):
         raise DispatchConflictError(

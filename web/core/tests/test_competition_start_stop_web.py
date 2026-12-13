@@ -514,4 +514,4 @@ def test_restarting_a_stopped_played_competition_with_typed_confirmation_succeed
     assert CompetitionConfig.get_config().applications_enabled
     event.refresh_from_db()
     assert event.roster_state == event.RosterState.FROZEN
-    assert event.team_assignments.get().prestart_score_evidence
+    assert event.team_assignments.get().needs_score_review

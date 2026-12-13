@@ -423,6 +423,36 @@ def test_an_inline_foreign_key_select_is_named_in_the_first_row(
     assert all("aria-label=" in tag for tag in controls), [tag for tag in controls if "aria-label=" not in tag]
 
 
+def test_stale_admin_grade_cannot_follow_a_reassigned_slot(admin_site_client, orange_team_user, blue_team):
+    check = OrangeCheck.objects.create(title="Phones", max_points=5)
+    criterion = check.criteria.create(label="Answered", points=5)
+    assignment = check.assignments.create(user=orange_team_user, team=blue_team)
+    result = assignment.results.create(criterion=criterion)
+    page = reverse("admin:orange_team_orangeassignment_change", args=[assignment.pk])
+    data = {
+        "orange_check": check.pk,
+        "team": blue_team.pk,
+        "status": "pending",
+        "user": orange_team_user.pk,
+        "results-TOTAL_FORMS": "1",
+        "results-INITIAL_FORMS": "1",
+        "results-0-id": result.pk,
+        "results-0-criterion": criterion.pk,
+        "results-0-met": "on",
+        "roster": admin_site_client.get(page).context["adminform"].form["roster"].value(),
+    }
+    blue_team.school_revision += 1
+    blue_team.save(update_fields=["school_revision"])
+    response = admin_site_client.post(page, data)
+    assert b"Reload before grading" in response.content
+    result.refresh_from_db()
+    assert not result.met
+    data["roster"] = admin_site_client.get(page).context["adminform"].form["roster"].value()
+    assert admin_site_client.post(page, data).status_code == 302
+    result.refresh_from_db()
+    assert result.met
+
+
 def test_django_still_fails_on_a_text_prefill_for_a_date(admin_user: User) -> None:
     """The canary for PortalModelAdmin.get_changeform_initial_data: Django's own add page, given a date field's
     prefill as text, still fails. When it stops failing, check whether Django fixed it, and if so drop that part of

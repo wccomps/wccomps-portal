@@ -15,7 +15,10 @@ def new_event(name: str, day: date, event_type: str, season: NewSeason | None = 
 
 def close_reviewed_event(target: Event | NewEvent, actor: str) -> CloseOutOutcome:
     event = Event.objects.open()
-    return close_out_event(target, actor, preview=close_out_capture(event).preview(event))
+    capture = close_out_capture(event)
+    return close_out_event(
+        target, actor, preview=capture.preview(event), roster_reviewed=capture.requires_roster_review
+    )
 
 
 def legacy_bulk_receipt(event: Event | None, sent: int, failed: int, fingerprint: str) -> None:

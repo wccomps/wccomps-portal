@@ -245,8 +245,9 @@ def test_reimporting_the_open_event_is_refused_once_its_packets_were_sent(client
 
     assert (
         b"Packets have already been sent for Invitational (2026). Re-importing reassigns team numbers, so sent "
-        b"credentials would reach the wrong school. Change a single school on its School Info page instead. "
-        b"To add late schools, use Add schools."
+        b"credentials would reach the wrong school. "
+        b"Change individual schools on School Info only for slots without grading work, scores, tickets or incident "
+        b"reports. To add late schools, use Add schools."
     ) in response.content
     assert not SchoolInfo.objects.exists()
 
@@ -310,11 +311,10 @@ def test_reimporting_the_open_event_is_refused_while_its_scores_are_live(client)
 
     response = client.post(reverse("school_info_import"), {"upload": "true", "csv_file": csv, "event": str(event.pk)})
 
-    assert (
-        f"Teams have already started using their team numbers for {event} (scores, tickets or Discord links). "
-        "Re-importing reassigns team numbers under them. Change a single school on its School Info page instead. "
-        "To add late schools, use Add schools."
-    ).encode() in response.content
+    text = response.content.decode()
+    assert f"Teams have already started using their team numbers for {event}" in text
+    assert "only for slots without grading work, scores, tickets or incident reports" in text
+    assert "use Close Out Event to keep recorded scores" in text
     assert not SchoolInfo.objects.exists()
 
 

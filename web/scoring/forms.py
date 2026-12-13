@@ -408,6 +408,7 @@ class ScoringTemplateForm(forms.ModelForm[ScoringTemplate]):
 
 class InjectGradingForm(forms.Form):
     inject_id = forms.CharField(max_length=100)
+    school_binding = forms.CharField(max_length=64, widget=forms.HiddenInput)
 
     def __init__(self, *args: object, team_numbers: list[int] | None = None, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)  # type: ignore[arg-type]
@@ -444,7 +445,6 @@ class ScorecardDispatchForm(forms.Form):
 
 
 class ScorecardDeliveryActionForm(forms.Form):
-    # Limit the number of sequential SMTP submissions in a team job.
     address_limit = 10
 
     event_id = forms.IntegerField(min_value=1)
@@ -472,7 +472,7 @@ class ScorecardDeliveryActionForm(forms.Form):
             return ()
         if self.cleaned_data.get("address_count") != len(addresses):
             raise forms.ValidationError("Some address fields are missing. Reload the team and try again.")
-        if sum(bool(value.strip()) for value in addresses) > self.address_limit:
+        if len(addresses) > self.address_limit:
             raise forms.ValidationError(f"Use at most {self.address_limit} email addresses per team.")
         email = forms.EmailField(required=False, max_length=254)
         return tuple(email.clean(value) for value in addresses)

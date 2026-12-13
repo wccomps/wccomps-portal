@@ -8,10 +8,12 @@ bulk-only approval via the review page.
 
 from decimal import Decimal
 
+import pytest
 from django.contrib.auth.models import User
 from django.test import Client, TestCase
 from django.urls import reverse
 from orange_team.models import OrangeCheck
+from registration.models import Event, School
 
 from core.models import UserGroups
 from scoring.models import OrangeTeamScore
@@ -153,6 +155,65 @@ class BulkOrangeApprovalTests(TestCase):
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, reverse("scoring:review_orange"))
+
+
+@pytest.mark.django_db
+def test_manual_bulk_approval_uses_roster_not_team_activity(
+    client: Client, current_event: Event, orange_team_user: User, gold_team_user: User
+) -> None:
+    included = Team.objects.create(team_number=1, team_name="T1", is_active=False)
+    omitted = Team.objects.create(team_number=2, team_name="T2", is_active=False)
+    current_event.team_assignments.create(team=included, school=School.for_name("Example School"))
+    current_event.roster_state = Event.RosterState.FROZEN
+    current_event.save(update_fields=["roster_state"])
+    allowed, refused = (
+        OrangeTeamScore.objects.create(
+            team=team, points_awarded=3, description="Manual check", submitted_by=orange_team_user
+        )
+        for team in (included, omitted)
+    )
+
+    client.force_login(gold_team_user)
+    response = client.post(
+        reverse("scoring:bulk_approve_orange_adjustments"),
+        {"adjustment_ids": [allowed.pk, refused.pk]},
+        follow=True,
+    )
+
+    assert b"Team 02 has no school in the locked event roster." in response.content
+    assert b"Successfully approved 1 check(s)" in response.content
+    allowed.refresh_from_db()
+    refused.refresh_from_db()
+    assert allowed.is_approved and allowed.approved_by_id == gold_team_user.pk
+    assert not refused.is_approved and refused.approved_by_id is None
+
+
+@pytest.mark.django_db
+def test_admin_orange_score_add_and_edit_follow_locked_roster(
+    client: Client, current_event: Event, admin_user: User
+) -> None:
+    omitted = Team.objects.create(team_number=1, team_name="T1", is_active=False)
+    included = Team.objects.create(team_number=2, team_name="T2", is_active=False)
+    data = {"team": omitted.pk, "description": "Manual check", "points_awarded": "3", "submitted_by": admin_user.pk}
+    client.force_login(admin_user)
+    add = reverse("admin:scoring_orangeteamscore_add")
+
+    assert client.post(add, data).status_code == 302
+    score = OrangeTeamScore.objects.get(team=omitted)
+    edit = reverse("admin:scoring_orangeteamscore_change", args=[score.pk])
+
+    current_event.team_assignments.create(team=included, school=School.for_name("Example School"))
+    current_event.roster_state = Event.RosterState.FROZEN
+    current_event.save(update_fields=["roster_state"])
+    for url in (add, edit):
+        response = client.post(url, {**data, "points_awarded": "5"})
+        assert response.status_code == 403
+        assert b"Team 01 has no school in the locked event roster." in response.content
+    assert list(OrangeTeamScore.objects.values_list("team_id", "points_awarded")) == [(omitted.pk, 3)]
+
+    assert client.post(edit, {**data, "team": included.pk, "points_awarded": "5"}).status_code == 302
+    score.refresh_from_db()
+    assert (score.team_id, score.points_awarded) == (included.pk, 5)
 
 
 class ReviewOrangePageTests(TestCase):

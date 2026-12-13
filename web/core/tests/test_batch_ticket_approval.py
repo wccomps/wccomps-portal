@@ -9,7 +9,6 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 from registration.models import Event, School
-from registration.services import set_team_school
 from registration.stage import scored_teams
 
 from core.models import UserGroups
@@ -109,7 +108,7 @@ def test_withdrawn_ticket_charges_are_refused_without_blocking_assigned_approval
     current_event, setup_resolved_tickets, ticketing_admin_user
 ):
     assigned, withdrawn, tickets = setup_resolved_tickets
-    set_team_school(assigned, "Competing School", contact_email="coach@example.test")
+    current_event.team_assignments.create(team=assigned, school=School.for_name("Competing School"))
     Team.objects.filter(pk=withdrawn.pk).update(is_active=False)
     Event.objects.filter(pk=current_event.pk).update(roster_state=Event.RosterState.FROZEN)
     eligible, pending, approved_zero = tickets[0], tickets[2], tickets[3]

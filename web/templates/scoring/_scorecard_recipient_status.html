@@ -1,32 +1,24 @@
 {% load cotton status_variants %}
 {% if recipient.latest %}
-    {% if recipient.latest.reconciliation %}
-        <c-badge variant="{{ recipient.latest.reconciliation|badge_variant:'scorecard_reconciliation' }}">
-            {{ recipient.latest.get_reconciliation_display }}
-        </c-badge>
-    {% else %}
-        <c-badge variant="{{ recipient.latest.status|badge_variant:'scorecard_attempt' }}">
+    <c-badge variant="{{ recipient.status|badge_variant:'scorecard_attempt' }}">
+        {% if recipient.status == 'accepted' %}
+            Accepted
+        {% elif recipient.status == 'failed' %}
+            {% if recipient.legacy_delivered or recipient.attempts|length > 1 %}Resend failed{% else %}Failed{% endif %}
+        {% else %}
             {{ recipient.latest.get_status_display }}
-        </c-badge>
-    {% endif %}
-{% endif %}
-{% if recipient.legacy_delivered %}
-    <c-badge variant="success">Delivered (earlier mail)</c-badge>
-{% elif not recipient.latest %}
-    <c-badge variant="neutral">
-        {% if recipient.legacy_untracked %}No delivery record{% else %}No attempt recorded{% endif %}
+        {% endif %}
     </c-badge>
+{% elif recipient.legacy_delivered %}
+    <c-badge variant="success">Delivered</c-badge>
+{% else %}
+    <c-badge variant="neutral">{% if recipient.legacy_untracked %}Unknown{% else %}Not sent{% endif %}</c-badge>
 {% endif %}
 {% if not recipient.enabled %}<c-badge variant="neutral">Inactive address</c-badge>{% endif %}
 {% if recipient.latest %}
-    <div class="text-sm text-muted">
-        Latest request: <time datetime="{{ recipient.latest.requested_at|date:'c' }}">{{ recipient.latest.requested_at|date:"Y-m-d H:i T" }}</time>
-        {% if recipient.latest.address != recipient.address %}
-            · Attempt addressed to {{ recipient.latest.address }}
-        {% elif recipient.latest.recipient_id != recipient.id %}
-            · Attempt recorded under another entry for this address
-        {% endif %}
-    </div>
+    {% if recipient.latest.address != recipient.address %}
+        <div class="text-sm text-muted">Attempt addressed to {{ recipient.latest.address }}</div>
+    {% endif %}
     {% if recipient.latest.detail and not recipient.latest.reconciliation %}
         {% if recipient.latest.status == 'failed' or recipient.latest.status == 'paused' or recipient.latest.status == 'unknown' %}
             <div>{{ recipient.latest.detail }}</div>

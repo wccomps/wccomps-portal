@@ -19,6 +19,7 @@ from scoring.forms import (
     ScoringTemplateForm,
 )
 from scoring.models import IncidentReport, InjectScore, OrangeTeamScore, RedTeamScore, ScoringTemplate
+from scoring.school_binding import school_binding
 
 from core.tests.strategies import rolled_back
 from core.tests.views_harness import (
@@ -76,7 +77,10 @@ def _match(w: World) -> Fields:
 
 
 def _grading(w: World) -> Fields:
-    return form_fields(InjectGradingForm(team_numbers=w.ids("team_number")), {"inject_id": st.just("1")})
+    return form_fields(
+        InjectGradingForm(team_numbers=w.ids("team_number")),
+        {"inject_id": st.just("1"), "school_binding": st.just(school_binding(w.event.pk, w.teams))},
+    )
 
 
 def _injects(w: World) -> ExitStack:

@@ -138,38 +138,12 @@ def _scorecard_warnings(event: Event | None, capture: CloseOutCapture | None) ->
         else {(school, score.team_number) for school, (score, _) in capture.cards.items() if score.rank is not None}
     )
     if (coverage := dispatch_coverage(event, ranked=cohort)) is not None:
-        warnings = []
-        if coverage.outstanding:
-            warnings.append(
-                CloseOutWarning(
-                    _sentence(
-                        coverage.outstanding,
-                        "address still needs delivery review",
-                        "addresses still need delivery review",
-                    ),
-                    link,
-                )
-            )
-        if coverage.without_address:
-            warnings.append(
-                CloseOutWarning(
-                    _sentence(
-                        coverage.without_address, "team has no scorecard address", "teams have no scorecard address"
-                    ),
-                    link,
-                )
-            )
-        if coverage.untracked:
-            warnings.append(
-                CloseOutWarning(
-                    _sentence(
-                        coverage.untracked,
-                        "ranked school has no delivery record",
-                        "ranked schools have no delivery record",
-                    ),
-                    link,
-                )
-            )
+        counts = (
+            (coverage.outstanding, "address still needs delivery review", "addresses still need delivery review"),
+            (coverage.without_address, "team has no scorecard address", "teams have no scorecard address"),
+            (coverage.untracked, "ranked school has no delivery record", "ranked schools have no delivery record"),
+        )
+        warnings = [CloseOutWarning(_sentence(n, one, many), link) for n, one, many in counts if n]
         if capture is not None and any(
             versions != {card_fingerprint(score.team_number, card)}
             for school, (score, card) in capture.cards.items()

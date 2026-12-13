@@ -24,6 +24,7 @@ from registration.models import Event, EventArchive, EventResult, EventScoringEv
 from registration.services import (
     CloseOutError,
     NewSeason,
+    SchoolChange,
     SchoolListRow,
     clear_leftover_data,
     close_out_capture,
@@ -71,6 +72,34 @@ def _assert_nothing_written(event=None, scores=2):
     if event is not None:
         event.refresh_from_db()
         assert event.is_active and not event.is_finalized
+
+
+def test_live_card_needs_review_of_the_exact_school_before_mail_or_close_out(event, client, gold_team_user):
+    from scoring.dispatch import dispatch_overview
+
+    event.roster_state = Event.RosterState.LEGACY
+    event.save(update_fields=["roster_state"])
+    preview = close_out_capture(event).preview(event)
+    assignment = event.team_assignments.get(team__team_number=1)
+    assignment.needs_score_review = True
+    assignment.save(update_fields=["needs_score_review"])
+    with pytest.raises(CloseOutError, match="Verify"):
+        close_out_event(event, "gold", preview=preview, roster_reviewed=True)
+    _assert_nothing_written(event)
+    assert not dispatch_overview().rows[0].can_send_team
+
+    client.force_login(gold_team_user)
+    url = reverse("registration_event_detail", args=[event.pk])
+    token = client.get(url).context["score_review"]
+    School.objects.filter(pk=assignment.school_id).update(name="Corrected School")
+    client.post(url, {"score_review": token})
+    assert event.team_assignments.get(pk=assignment.pk).needs_score_review
+    current = client.get(url).context["score_review"]
+    for _ in range(2):
+        client.post(url, {"score_review": current})
+    assert AuditLog.objects.filter(action="score_owners_verified", target_id=event.pk).count() == 1
+    assert dispatch_overview().rows[0].can_send_team
+    assert close_reviewed_event(event, "gold").results == 2
 
 
 def test_close_out_freezes_wipes_closes_and_queues_the_cleanup(event):
@@ -173,12 +202,13 @@ def test_the_event_page_offers_only_an_archive_that_exists(event, client, gold_t
     assert url in client.get(reverse("registration_event_detail", kwargs={"event_id": event.pk})).content.decode()
 
 
-def test_results_follow_the_school_list(event):
-    set_team_school(Team.objects.get(team_number=2), "Example University", contact_email="c@example.edu")
+def test_results_follow_a_real_school_rename(event):
+    team = Team.objects.get(team_number=2)
+    set_team_school(team, "Renamed University", contact_email="c@example.edu", change=SchoolChange.RENAME)
 
     close_reviewed_event(event, "gold")
 
-    assert EventResult.objects.get(event=event, team_number=2).school.name == "Example University"
+    assert EventResult.objects.get(event=event, team_number=2).school.name == "Renamed University"
 
 
 def test_results_are_the_schools_assigned_at_the_event(event):
@@ -600,7 +630,7 @@ def test_two_close_outs_at_once_close_it_out_once(event):
 
     def run():
         try:
-            close_out_event(event, "gold", preview=preview)
+            close_out_event(event, "gold", preview=preview, roster_reviewed=True)
         except Exception as e:  # noqa: BLE001
             errors.append(e)
         finally:

@@ -11,7 +11,7 @@ from django.urls import reverse
 
 from core.models import UserGroups
 from registration.models import Event, RegistrationEventEnrollment, School, Season, TeamRegistration
-from registration.services import set_team_school
+from registration.services import SchoolChange, set_team_school
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
@@ -74,7 +74,7 @@ def test_renaming_a_teams_school_never_writes_its_registrations_status(event):
     set_team_school(team, "Example University", contact_email="c@example.edu", registration=registration)
 
     with CaptureQueriesContext(connection) as queries:
-        set_team_school(team, "Renamed College", contact_email="c@example.edu", rename=True)
+        set_team_school(team, "Renamed College", contact_email="c@example.edu", change=SchoolChange.RENAME)
 
     updates = _updates(queries, "registration_teamregistration")
     assert updates
@@ -90,7 +90,7 @@ def test_giving_a_registration_its_school_keeps_a_status_set_meanwhile():
     stale = TeamRegistration.objects.get(pk=registration.pk)
     TeamRegistration.objects.filter(pk=registration.pk).update(status="rejected")
 
-    info = set_team_school(team, "Example University", contact_email="c@example.edu", registration=stale)
+    info = set_team_school(team, "Example University", contact_email="c@example.edu", registration=stale).info
 
     registration.refresh_from_db()
     assert registration.school == info.school

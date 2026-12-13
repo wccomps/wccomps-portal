@@ -1,13 +1,15 @@
 from typing import cast
 
+from django.contrib import messages
 from django.contrib.auth.models import User
-from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_http_methods
+from orange_team.services import scoring_roster
+from registration.locks import SCHOOL_LIST_BUSY
 
 from core.auth_utils import require_permission
-from core.utils import by_approval, by_team, chosen_team, list_filters, optional_int, team_numbers
+from core.utils import bulk_approve, by_approval, by_team, chosen_team, list_filters, optional_int, team_numbers
 
 from ..models import OrangeTeamScore
 
@@ -69,17 +71,18 @@ def review_orange(request: HttpRequest) -> HttpResponse:
 
 
 @require_permission("orange_team", error_message="Only Orange Team or Gold Team members can approve checks")
-@transaction.atomic
 @require_http_methods(["POST"])
 def bulk_approve_orange_adjustments(request: HttpRequest) -> HttpResponse:
-    from core.utils import bulk_approve
-
-    user = cast(User, request.user)
-    return bulk_approve(
-        request,
-        field_name="adjustment_ids",
-        queryset=OrangeTeamScore.objects.filter(is_approved=False),
-        redirect_url="scoring:review_orange",
-        item_label="check",
-        on_item=lambda item: item.approve(user),
-    )
+    with scoring_roster() as roster:
+        if roster is None:
+            messages.error(request, SCHOOL_LIST_BUSY)
+            return redirect("scoring:review_orange")
+        user = cast(User, request.user)
+        return bulk_approve(
+            request,
+            field_name="adjustment_ids",
+            queryset=OrangeTeamScore.objects.filter(is_approved=False),
+            redirect_url="scoring:review_orange",
+            item_label="check",
+            on_item=lambda item: roster.approve_manual(item, user),
+        )
