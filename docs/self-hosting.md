@@ -477,11 +477,9 @@ its original school in School Info. Add schools and automatic assignment skip sl
 After a school change, reload the grading page or repeat an interrupted sync after verifying the assignments.
 
 Before upgrading an open event, stop roster and score changes, Close Out and mail while replacing processes.
-If the event page flags team numbers, Gold must check those schools against the original competition roster
-before using live scores for mail or Close Out. Confirm only if all flagged assignments match. If any do not,
-keep the event open for reconciliation. Saved school cards do not require this step.
-Verification discards the bulk sender's reusable copy for each verified school and slot. It does not replace
-copies already queued or sent.
+Drain the old web, worker and chat processes before applying registration migration 0021. It removes the
+school verification flag and clears reusable bulk copies for flagged assignments on the open event.
+Queued and previous attempts keep their original copies. Live cards use the locked school assignments.
 
 When closing live results without a locked roster, verify that the scores and feedback belong to the school
 shown for each team number. Type **schools verified** only after checking the grading records and roster.

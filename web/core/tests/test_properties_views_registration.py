@@ -66,7 +66,7 @@ CASES = [
         },
     ),
     ViewCase("registration_event_create", GOLD, post=lambda w: form_fields(EventForm())),
-    ViewCase("registration_event_detail", GOLD, post=lambda w: {"score_review": hostile_text()}),
+    ViewCase("registration_event_detail", GOLD, methods=("GET",)),
     ViewCase("registration_event_archive", GOLD, methods=("GET",), params={"event_id": "archived_event_id"}),
     ViewCase("registration_final_reports", GOLD, methods=("GET",), params={"event_id": "archived_event_id"}),
     ViewCase(

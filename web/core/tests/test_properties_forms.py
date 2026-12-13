@@ -47,7 +47,6 @@ from registration.forms import (
     NewEventFields,
     RegistrationForm,
     RejectRegistrationForm,
-    ScoreReviewForm,
     SeasonForm,
     ShownSchoolForm,
 )
@@ -671,7 +670,6 @@ CASES = [
         ),
     ),
     FormCase(RejectRegistrationForm, use=lambda w, f: w.registration.reject(f.cleaned_data["reason"])),
-    FormCase(ScoreReviewForm, use=lambda w, f: f.confirms("a" * 64), examples=({"score_review": "a" * 64},)),
     FormCase(ShownSchoolForm, use=lambda w, f: School.objects.filter(pk=f.expected_school_id()).exists()),
     FormCase(
         NewEventFields,

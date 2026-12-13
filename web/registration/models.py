@@ -368,7 +368,6 @@ class EventTeamAssignment(models.Model):
     )
     team = models.ForeignKey("team.Team", on_delete=models.CASCADE, related_name="event_assignments")
     assigned_at = models.DateTimeField(auto_now_add=True)
-    needs_score_review = models.BooleanField(db_column="prestart_score_evidence", default=False)
 
     class Meta:
         constraints = [

@@ -10,21 +10,18 @@ from django.db.models import Count, Q
 from django.forms import CheckboxSelectMultiple
 from django.http import Http404, HttpRequest, HttpResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
-from django.utils.crypto import salted_hmac
 from django.utils.text import slugify
 from django.views.decorators.http import require_GET, require_POST
 from django_stubs_ext import WithAnnotations
 from packets.models import packets_sent
-from scoring.dispatch import discard_unverified_captures
 
 from core.auth_utils import require_permission
 from core.form_errors import fields_with_errors
 from core.form_renderer import PortalFormRenderer
-from core.models import AuditLog
 from core.utils import client_ip, list_filters, optional_int, requested_sort, stable_order
 from team.models import SchoolInfo
 
-from .forms import EventForm, RegistrationForm, RejectRegistrationForm, ScoreReviewForm, SeasonForm, ShownSchoolForm
+from .forms import EventForm, RegistrationForm, RejectRegistrationForm, SeasonForm, ShownSchoolForm
 from .locks import school_list_lock
 from .models import (
     Event,
@@ -417,44 +414,9 @@ class EventPageRow:
         )
 
 
-def _score_review(event: Event, assignments: list[EventTeamAssignment]) -> str:
-    if not event.is_active or event.roster_state not in (Event.RosterState.LEGACY, Event.RosterState.FROZEN):
-        return ""
-    flagged = sorted(
-        (a.pk, a.team_id, a.team.team_number, a.school_id, a.school.name) for a in assignments if a.needs_score_review
-    )
-    if not flagged or event.results.exists():
-        return ""
-    return salted_hmac("score-owners", repr((event.pk, flagged)), algorithm="sha256").hexdigest()
-
-
-@transaction.atomic
-def _verify_score_owners(request: HttpRequest, event_id: int) -> HttpResponse:
-    school_list_lock()
-    event = get_object_or_404(Event, pk=event_id)
-    pending = event.team_assignments.filter(needs_score_review=True)
-    assignments = list(pending.select_related("school", "team"))
-    expected = _score_review(event, assignments)
-    if not ScoreReviewForm(request.POST).confirms(expected):
-        messages.error(request, "Review the current roster. No assignments were confirmed.")
-    else:
-        discard_unverified_captures(event, pending)
-        pending.update(needs_score_review=False)
-        AuditLog.objects.create(
-            action="score_owners_verified",
-            target_entity="event",
-            target_id=event.pk,
-            admin_user=request.user.get_username(),
-            details={"schools_by_slot": {str(a.team.team_number): a.school_id for a in assignments}},
-        )
-        messages.success(request, "School assignments verified. No mail was sent.")
-    return redirect("registration_event_detail", event_id=event_id)
-
-
 @require_permission("gold_team")
+@require_GET
 def event_detail(request: HttpRequest, event_id: int) -> HttpResponse:
-    if request.method == "POST":
-        return _verify_score_owners(request, event_id)
     event = get_object_or_404(Event.objects.with_registration_open(), id=event_id)
     enrollments = (
         RegistrationEventEnrollment.objects.filter(event=event)
@@ -495,7 +457,6 @@ def event_detail(request: HttpRequest, event_id: int) -> HttpResponse:
         "status_word": status_word,
         "status_badge": status_badge,
         "rows": rows,
-        "score_review": _score_review(event, assignments),
         "total_enrolled": enrollments.count(),
         "total_assigned": len(assignments),
         "assignable_count": sum(1 for row in rows if row.can_assign),

@@ -124,7 +124,6 @@ class CardProblem(Enum):
     ROSTER_UNLOCKED = "Live scorecard mail requires a locked roster."
     UNAVAILABLE = "This school is unavailable for new delivery."
     UNRANKED = "This team is not ranked."
-    REVIEW = "Verify the school for this team on the event roster before using live scores."
 
 
 _CardSource = Standing | EventResult | CardProblem | None
@@ -147,10 +146,6 @@ class DeliveryRow:
     bulk_recipients: tuple[RecipientRow, ...]
     paused: bool
     source: _CardSource
-
-    @property
-    def can_verify_school(self) -> bool:
-        return self.new_delivery_blocker is CardProblem.REVIEW
 
     @property
     def current_saved(self) -> bool:
@@ -246,8 +241,6 @@ class _EventScores:
             return CardProblem.NO_RESULT
         if not event.roster_is_locked:
             return CardProblem.ROSTER_UNLOCKED
-        if assignment.needs_score_review:
-            return CardProblem.REVIEW
         return self.live.get(assignment.team_id)
 
     @cached_property
@@ -626,12 +619,6 @@ def dispatch_overview(event_id: int | None = None) -> DispatchOverview:
         deliveries = _ledger(dispatch)
     contacts = _Contacts.read() if event.is_active or (dispatch and dispatch.paused_at) else _Contacts({})
     return _overview(event, dispatch, deliveries, _EventScores.read(event) if event.is_active else None, contacts)
-
-
-def discard_unverified_captures(event: Event, assignments: QuerySet[EventTeamAssignment]) -> None:
-    """Drop only reusable copies under the roster lock. Attempts keep their own immutable payloads."""
-    reviewed = assignments.filter(school_id=OuterRef("school_id"), team__team_number=OuterRef("team_number"))
-    ScorecardDelivery.objects.filter(Exists(reviewed), dispatch__event=event).update(payload=None)
 
 
 @contextmanager

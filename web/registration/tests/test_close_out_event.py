@@ -74,32 +74,15 @@ def _assert_nothing_written(event=None, scores=2):
         assert event.is_active and not event.is_finalized
 
 
-def test_live_card_needs_review_of_the_exact_school_before_mail_or_close_out(event, client, gold_team_user):
+def test_locked_roster_is_enough_for_live_scorecards_and_close_out(event):
     from scoring.dispatch import dispatch_overview
 
     event.roster_state = Event.RosterState.LEGACY
     event.save(update_fields=["roster_state"])
-    preview = close_out_capture(event).preview(event)
-    assignment = event.team_assignments.get(team__team_number=1)
-    assignment.needs_score_review = True
-    assignment.save(update_fields=["needs_score_review"])
-    with pytest.raises(CloseOutError, match="Verify"):
-        close_out_event(event, "gold", preview=preview, roster_reviewed=True)
-    _assert_nothing_written(event)
-    assert not dispatch_overview().rows[0].can_send_team
-
-    client.force_login(gold_team_user)
-    url = reverse("registration_event_detail", args=[event.pk])
-    token = client.get(url).context["score_review"]
-    School.objects.filter(pk=assignment.school_id).update(name="Corrected School")
-    client.post(url, {"score_review": token})
-    assert event.team_assignments.get(pk=assignment.pk).needs_score_review
-    current = client.get(url).context["score_review"]
-    for _ in range(2):
-        client.post(url, {"score_review": current})
-    assert AuditLog.objects.filter(action="score_owners_verified", target_id=event.pk).count() == 1
+    assignments = set(event.team_assignments.values_list("school_id", "team__team_number"))
     assert dispatch_overview().rows[0].can_send_team
     assert close_reviewed_event(event, "gold").results == 2
+    assert set(event.results.values_list("school_id", "team_number")) == assignments
 
 
 def test_close_out_freezes_wipes_closes_and_queues_the_cleanup(event):

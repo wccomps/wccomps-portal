@@ -1182,8 +1182,6 @@ def close_out_capture(event: Event | None) -> CloseOutCapture:
         except ValueError as exc:
             raise CloseOutError(str(exc)) from None
     else:
-        if event is not None and event.team_assignments.filter(needs_score_review=True).exists():
-            raise CloseOutError("Verify the flagged schools on the event roster before closing out live scores.")
         cards = {
             school: (FinalScore.from_standing(card.standing), card.scorecard)
             for school, card in _snapshots(school_by_team).items()
