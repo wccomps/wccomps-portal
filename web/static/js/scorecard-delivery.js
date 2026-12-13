@@ -154,6 +154,7 @@ document.addEventListener('htmx:afterSwap', (event) => {
     if (!previous.matches(scorecardOverview)) return;
     for (const form of previous.querySelectorAll('[data-scorecard-team]')) {
         const oldRow = form.closest('tr');
+        if (!hasAddressEdits(oldRow) && !oldRow.querySelector('[data-scorecard-extra]')) continue;
         const row = document.getElementById(oldRow.id);
         if (!row) continue;
         const current = document.getElementById(form.id);
