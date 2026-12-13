@@ -63,10 +63,12 @@ from .stage import (
     LEFTOVER_DATA_CLEARED,
     Action,
     EventStage,
+    ScoringEvidenceBusyError,
     Stage,
     event_stage,
     lock_scoring_evidence,
     scored_teams,
+    teams_with_scoring_evidence,
 )
 
 
@@ -365,9 +367,7 @@ def _with_private_records() -> Q:
 def _lock_live_scores() -> None:
     try:
         lock_scoring_evidence()
-    except OperationalError as exc:
-        if getattr(exc.__cause__, "pgcode", None) != "55P03":
-            raise
+    except ScoringEvidenceBusyError as exc:
         raise EventRosterLockedError(
             "Scoring data is being saved. Try the roster change again when it finishes."
         ) from exc
@@ -375,11 +375,17 @@ def _lock_live_scores() -> None:
 
 def _require_unscored_slots(team_ids: Iterable[int]) -> None:
     _lock_live_scores()
-    scored = list(scored_teams().filter(pk__in=team_ids).order_by("team_number").values_list("team_number", flat=True))
+    scored = list(
+        teams_with_scoring_evidence()
+        .filter(pk__in=team_ids)
+        .order_by("team_number")
+        .values_list("team_number", flat=True)
+    )
     if scored:
         raise EventRosterLockedError(
-            f"{_team_list(scored)} cannot change schools or be removed while live scores remain. "
-            "Use Close Out Event to keep the scores, or correct or remove misattributed grades before changing schools."
+            f"{_team_list(scored)} cannot change schools or be removed while scores or grading work remain. "
+            "Resolve unfinished grading or correct misattributed grades first. "
+            "Use Close Out Event to keep recorded scores."
         )
 
 
@@ -458,7 +464,8 @@ def remove_team_school(team: Team, expected_school_id: int | None = None) -> Non
         raise SchoolChangedError(f"Team {team.team_number}'s school changed since you opened this page; reload.")
     if packets_sent(event):
         raise PacketsSentError(
-            f"Packets have already been sent for {event}. Change the team's school on its School Info page instead."
+            f"Packets have already been sent for {event}. If the slot has no grading work, scores, tickets or "
+            "incident reports, you can change its school on its School Info page."
         )
     accounts = lock_team_accounts((team,)).get(team.team_number, []) if current is not None else []
     Team.objects.filter(pk=team.pk).lock()
@@ -489,8 +496,8 @@ def _clear_school_list(event: Event | None, *, incoming: Mapping[int, str] | Non
         raise EventRosterLockedError(problem)
     if packets_sent(event):
         raise PacketsSentError(
-            f"Packets have already been sent for {event}. Close it out instead (Close Out Event on the Competition "
-            "page), or change single schools on their School Info pages."
+            f"Packets have already been sent for {event}. Change individual schools on School Info only for slots "
+            "without grading work, scores, tickets or incident reports."
         )
     current = dict(SchoolInfo.objects.values_list("team_id", "school__name_key"))
     assigned = dict(event.team_assignments.values_list("team_id", "school__name_key")) if event and not opening else {}
@@ -505,8 +512,8 @@ def _clear_school_list(event: Event | None, *, incoming: Mapping[int, str] | Non
     Team.objects.all().lock()
     if DiscordLink.objects.filter(team__isnull=False, is_active=True).exists():
         raise TeamLinkedError(LINKED_TEAMS_CLEAR)
-    if incoming is None and (occupied := current.keys() | assigned.keys()):
-        _require_unscored_slots(occupied)
+    if incoming is None and retiring:
+        _require_unscored_slots(retiring)
     for account in {user for matching in accounts.values() for user in matching}:
         sign_out_everywhere(account)
     if incoming is not None:
@@ -613,8 +620,9 @@ def import_problem(event: Event | NewEvent) -> str:
     if packets_sent(open_now):
         return (
             f"Packets have already been sent for {open_now}. Re-importing reassigns team numbers, so sent credentials "
-            "would reach the wrong school. Change a single school on its School Info page instead. "
-            "To add late schools, use Add schools."
+            "would reach the wrong school. "
+            "Change individual schools on School Info only for slots without grading work, scores, tickets or incident "
+            "reports. To add late schools, use Add schools."
         )
     if not stage.live_data:
         return ""
@@ -622,8 +630,10 @@ def import_problem(event: Event | NewEvent) -> str:
         return f"{stage.status} {stage.steps_left}"
     return (
         f"Teams have already started using their team numbers for {open_now} (scores, tickets or Discord links). "
-        "Re-importing reassigns team numbers under them. Change a single school on its School Info page instead. "
-        "To add late schools, use Add schools."
+        "Re-importing reassigns team numbers under them. "
+        "Change individual schools on School Info only for slots without grading work, scores, tickets or incident "
+        "reports. Reconcile grades with the original schools, then use Close Out Event to keep recorded scores "
+        "before reusing a scored slot. To add late schools, use Add schools."
     )
 
 
@@ -707,6 +717,10 @@ def _import_school_list(event: Event | NewEvent, rows: list[SchoolListRow], upda
 
 
 ADD_NEEDS_OPEN_EVENT = "Add schools needs the open event. Use Replace for an event's first school list."
+ORPHANED_SCORE_ADVICE = (
+    "If a slot has scoring activity but no school, activate it if needed and use School Info to assign only its "
+    "original school."
+)
 
 
 def add_problem(event: Event | NewEvent) -> str:
@@ -716,14 +730,14 @@ def add_problem(event: Event | NewEvent) -> str:
 
 
 def free_teams(event: Event) -> QuerySet[Team]:
-    """Vacant slots without private records, active Discord links, or a used ticket counter."""
+    """Vacant slots without scoring evidence, private records, active Discord links, or a used ticket counter."""
     return Team.objects.filter(
-        ~_with_private_records(),
+        ~Exists(Ticket.objects.filter(team=OuterRef("pk"))),
         ~Exists(SchoolInfo.objects.filter(team=OuterRef("pk"))),
         ~Exists(event.team_assignments.filter(team=OuterRef("pk"))),
         ~Exists(DiscordLink.objects.filter(team=OuterRef("pk"), is_active=True)),
         ticket_counter=0,
-    )
+    ).exclude(pk__in=teams_with_scoring_evidence().values("pk"))
 
 
 def held_schools(name_keys: Iterable[str], event: Event) -> set[str]:
@@ -741,7 +755,7 @@ def add_to_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updat
     Moves nobody: existing schools keep their teams, assignments and team names, so it is allowed after packets
     went out or teams started using their numbers, until the roster is locked. Resets the new teams' names and
     activates them. Under the school list lock; ImportBlockedError, writing nothing, when the event is no longer open,
-    the roster is locked, a team was given a school or a school was put on the list since the preview.
+    the roster is locked, scoring is being saved, or the teams or schools are no longer free.
     """
     school_list_lock()
     if (problem := add_problem(event)) or not isinstance(event, Event):
@@ -750,9 +764,12 @@ def add_to_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updat
     if missing := [str(row.team_number) for row in rows if row.team_number not in teams]:
         raise ImportBlockedError(f"These teams no longer exist: {', '.join(missing)}. Upload the file again.")
     new_teams = list(teams.values())
-    accounts, free = _lock_vacant_slots(event, new_teams)
+    try:
+        accounts, free = _lock_vacant_slots(event, new_teams)
+    except EventRosterLockedError as refused:
+        raise ImportBlockedError(str(refused)) from refused
     if taken := next((row.team_number for row in rows if teams[row.team_number].pk not in free), None):
-        raise ImportBlockedError(f"Team {taken} is no longer free. Upload the file again.")
+        raise ImportBlockedError(f"Team {taken} is no longer free. {ORPHANED_SCORE_ADVICE} Upload the file again.")
     held = held_schools((normalize_school_name(row.school_name) for row in rows), event)
     for row in rows:
         key = normalize_school_name(row.school_name)
@@ -787,9 +804,11 @@ def _lock_vacant_slots(event: Event, teams: list[Team]) -> tuple[dict[int, list[
     accounts = lock_team_accounts(teams)
     # Link confirmation takes this lock too. Evaluate vacancy after acquiring it, not in the preview or selection.
     locked = Team.objects.filter(pk__in=[team.pk for team in teams]).lock()
+    _lock_live_scores()
     return accounts, set(free_teams(event).filter(pk__in=locked).values_list("pk", flat=True))
 
 
+@transaction.atomic
 def assign_registered_schools(
     event: Event,
     choices: list[tuple[Team, tuple[TeamRegistration, str]]],
@@ -1033,16 +1052,18 @@ def _unfreezable(event: Event | None) -> tuple[str, list[TeamFix]]:
     school_by_team = _school_by_team(event)
     listed_inactive = Team.objects.filter(pk__in=school_by_team, is_active=False).order_by("team_number")
     if event is None and (inactive := list(listed_inactive.values_list("team_number", flat=True))):
-        scored = set(scored_teams().filter(team_number__in=inactive).values_list("team_number", flat=True))
+        protected = set(
+            teams_with_scoring_evidence().filter(team_number__in=inactive).values_list("team_number", flat=True)
+        )
         one = len(inactive) == 1
         problem = (
             f"{_team_list(inactive)} {'is' if one else 'are'} inactive but {'holds' if one else 'hold'} a school on "
             f"the list: activate {'it' if one else 'them'} with Activate Team on {'its' if one else 'their'} Teams "
             "page first."
         )
-        if len(scored) < len(inactive):
-            problem += " Only a school on a slot without live scores can be removed instead."
-        return problem, [TeamFix(n, True, False, n not in scored) for n in inactive[:SHOWN]]
+        if len(protected) < len(inactive):
+            problem += " Only a school on a slot without scores or grading work can be removed instead."
+        return problem, [TeamFix(n, True, False, n not in protected) for n in inactive[:SHOWN]]
     unlisted = list(scored_teams().exclude(pk__in=school_by_team).order_by("team_number"))
     if not unlisted:
         return "", []

@@ -10,7 +10,7 @@ from enum import Enum, StrEnum
 from typing import ClassVar
 
 from django.conf import settings
-from django.db import DEFAULT_DB_ALIAS, OperationalError, connections, transaction
+from django.db import DEFAULT_DB_ALIAS, connections, transaction
 from django.db.models import Q
 from registration.locks import school_list_lock
 from registration.models import Event
@@ -58,7 +58,6 @@ COMPETITION_RUN_LOCK_ID = 7_261_640_003
 RUN_IN_PROGRESS = "A close out or another start or stop is running. Try again when it finishes."
 RUN_SUPERSEDED = "The schedule or the timer's series changed since the timer planned this attempt"
 STEPPED_ACROSS_THREADS = "run_competition must be stepped on the thread that took the run lock"
-_LOCK_NOT_AVAILABLE = "55P03"
 
 
 class RunOutcome(StrEnum):
@@ -307,7 +306,7 @@ def _run(
     every active team. Blocking (Authentik, Nextcloud and Quotient HTTP): async callers run it in a thread.
     """
     from django.contrib.auth.models import User
-    from registration.stage import freeze_roster
+    from registration.stage import ScoringEvidenceBusyError, freeze_roster
     from scoring.models import ServiceCorrectionBatch
     from scoring.quotient_sync import sync_service_scores
 
@@ -349,9 +348,7 @@ def _run(
             if event is not None and not event.roster_is_locked:
                 try:
                     roster_problem = freeze_roster(event)
-                except OperationalError as e:
-                    if getattr(e.__cause__, "pgcode", None) != _LOCK_NOT_AVAILABLE:
-                        raise
+                except ScoringEvidenceBusyError:
                     result.error = "Scoring data is being saved. Try Start again when it finishes."
                     return result
                 if roster_problem:

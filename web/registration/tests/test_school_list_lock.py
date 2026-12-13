@@ -113,6 +113,49 @@ def test_scoring_write_already_in_flight_refuses_handover(team, replace_list):
     assert InjectScore.objects.filter(team=team, points_awarded=5).exists()
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("random_assignment", [False, True], ids=["single-add", "random-registration"])
+def test_adding_schools_refuses_an_in_flight_score_write(team, random_assignment):
+    from orange_team.models import OrangeAssignment, OrangeCheck
+
+    from registration.models import RegistrationContact, RegistrationEventEnrollment, TeamRegistration
+    from team.models import SchoolInfo
+
+    event = _event()
+    gold = User.objects.create(username="gold")
+    UserGroups.objects.update_or_create(user=gold, defaults={"groups": ["WCComps_GoldTeam"], "authentik_id": "g"})
+    client = Client()
+    client.force_login(gold)
+    if random_assignment:
+        registration = TeamRegistration.objects.create(school_name="Example University", status="approved")
+        RegistrationContact.objects.create(
+            registration=registration, role="captain", name="Captain", email="coach@example.edu", phone="555"
+        )
+        RegistrationEventEnrollment.objects.create(registration=registration, event=event)
+        url, data = reverse("registration_assign_teams", args=[event.pk]), {}
+    else:
+        url = reverse("school_info_add")
+        data = {"school_name": "Example University", "contact_email": "coach@example.edu"}
+
+    check = OrangeCheck.objects.create(title="Example check")
+
+    def post():
+        try:
+            return client.post(url, data, follow=True)
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool, transaction.atomic():
+        assignment = OrangeAssignment.objects.create(orange_check=check, team=team, user=gold, status="submitted")
+        response = pool.submit(post).result(timeout=5)
+
+    assert response.status_code == 200
+    assert b"Scoring data is being saved" in response.content
+    assert not event.team_assignments.exists()
+    assert not SchoolInfo.objects.exists()
+    assert OrangeAssignment.objects.get(pk=assignment.pk).status == "submitted"
+
+
 def test_clearing_the_list_takes_the_lock_with_no_event_or_season(team):
     set_team_school(team, "Example University", contact_email="c@example.edu")
 

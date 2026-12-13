@@ -7,6 +7,7 @@ from django.test import Client
 from django.urls import reverse
 from registration.models import Event, EventTeamAssignment, Season
 from registration.services import set_team_school
+from scoring.models import ServiceScore
 
 from team.models import SchoolInfo, Team
 
@@ -89,6 +90,27 @@ def test_refused_when_no_team_is_free(client, event, teams):
     assert response.status_code == 200
     assert "No team is free" in response.content.decode()
     assert SchoolInfo.objects.count() == 3
+
+
+def test_add_refuses_a_scored_slot_that_school_info_can_reconcile(client, event):
+    team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
+    ServiceScore.objects.create(team=team, service_points=5)
+
+    response = _add(client, name="Late College")
+
+    assert response.status_code == 200
+    assert b"use School Info to assign only its original school" in response.content
+    assert not event.team_assignments.exists()
+    assert not SchoolInfo.objects.exists()
+
+    response = client.post(
+        reverse("school_info_edit", args=[team.team_number]),
+        {"school_name": "Original School", "contact_email": "coach@example.edu"},
+    )
+
+    assert response.status_code == 302
+    assert event.team_assignments.get().school.name == "Original School"
+    assert ServiceScore.objects.get(team=team).service_points == 5
 
 
 @pytest.mark.parametrize(

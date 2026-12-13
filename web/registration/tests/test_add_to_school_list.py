@@ -174,6 +174,61 @@ def test_a_team_still_carrying_per_team_data_is_not_free(event, teams, leftover)
         add_to_school_list(event, [_row(2, "School Two")], "gold")
 
 
+@pytest.mark.parametrize("change", ["replace-school", "remove", "clear", "replace-list"])
+def test_started_orange_grading_cannot_pass_to_another_school(event, teams, django_user_model, change):
+    from orange_team.models import OrangeAssignment, OrangeCheck
+
+    from registration.models import EventRosterLockedError
+    from registration.services import clear_school_list, close_out_problem, import_school_list, remove_team_school
+    from registration.stage import event_stage
+
+    team = teams[0]
+    _school_on(team, "Original School")
+    assignment = OrangeAssignment.objects.create(
+        orange_check=OrangeCheck.objects.create(title="Example check"),
+        user=django_user_model.objects.create_user(username="grader"),
+        team=team,
+        status="submitted",
+    )
+
+    with pytest.raises(ImportBlockedError if change == "replace-list" else EventRosterLockedError):
+        match change:
+            case "replace-school":
+                _school_on(team, "Next School")
+            case "remove":
+                remove_team_school(team)
+            case "clear":
+                clear_school_list()
+            case "replace-list":
+                import_school_list(event, [_row(1, "Next School")], "gold")
+
+    assert event.team_assignments.get().school.name == "Original School"
+    assert _holders() == {1: "Original School"}
+    assert OrangeAssignment.objects.get(pk=assignment.pk).status == "submitted"
+    assert close_out_problem(event_stage()).startswith("Nothing to close out")
+
+
+@pytest.mark.parametrize("status", ["pending", "in_progress"])
+def test_only_started_orange_grading_reserves_an_unassigned_slot(event, teams, django_user_model, status):
+    from orange_team.models import OrangeAssignment, OrangeCheck
+
+    team = teams[0]
+    OrangeAssignment.objects.create(
+        orange_check=OrangeCheck.objects.create(title="Example check"),
+        user=django_user_model.objects.create_user(username="grader"),
+        team=team,
+        status=status,
+    )
+
+    if status == "pending":
+        add_to_school_list(event, [_row(1, "Late School")], "gold")
+        assert event.team_assignments.get().school.name == "Late School"
+    else:
+        with pytest.raises(ImportBlockedError, match="Team 1 is no longer free"):
+            add_to_school_list(event, [_row(1, "Late School")], "gold")
+        assert not event.team_assignments.exists()
+
+
 def test_held_schools_are_those_on_the_list_or_at_the_event(event, teams):
     _school_on(teams[0], "School One")
     EventTeamAssignment.objects.create(event=event, team=teams[1], school=School.for_name("School Two"))

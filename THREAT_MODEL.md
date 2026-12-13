@@ -39,6 +39,11 @@ during an event.
    and the worker sends scorecards. Anyone holding the credential can submit mail independently of Gold permissions,
    subject to the relay's sender policy. GitOps injects it via a Kubernetes Secret into the process environment.
 6. **Scoring integrity**: point adjustments, inject grades, incident and red team scores that decide placings.
+   School changes must not transfer live scores or started Orange grading. Replacement and vacancy checks
+   hold the school-list lock and lock grading evidence (`web/registration/services.py`, `web/registration/stage.py`).
+   Inject grading and service sync check the school mapping again under the roster lock before writing
+   (`web/scoring/views/injects.py`, `web/scoring/quotient_sync.py`). A matching roster does not establish
+   that the scoring engine has data for the right competition.
    School scorecard mail also contains private scores, approved feedback, Gold's advisory and recipient addresses.
    Mail records (`web/scoring/models.py` `ScorecardPayload`, `ScorecardRecipient`, `ScorecardAttempt`) remain in
    PostgreSQL after Close Out; protect database backups as school records. The event delivery page and its status
@@ -69,8 +74,8 @@ during an event.
    is written before the wipe. It includes the close-time roster, approved inject feedback on approved grades,
    ticket comments/history and attachment metadata, not the attached files (`web/scoring/export.py`).
    A CSRF-protected Gold/admin POST must match the signed preview before any wipe. Unresolved school
-   attribution blocks live capture. Without a locked roster, including recovery without an open event, the
-   operator must also attest that the live scores belong to the listed schools and slots
+   attribution blocks live capture. When capturing live cards without a locked roster, including recovery
+   without an open event, the operator must attest that the scores belong to the listed schools and slots
    (`web/core/admin_views/competition.py`, `web/registration/services.py`).
    `EventArchive.data` is the retained older ZIP, if any, and is not overwritten. Only Gold Team downloads
    either ZIP (`web/registration/views.py` `event_archive`). Pre-wipe raw service scores and per-service details
@@ -163,7 +168,7 @@ queue Zulip fills with the messages in the streams the bot is subscribed to, so 
 | 1 | Browser to web | S: a spoofed client address dodges the limit | `CF-Connecting-IP` counts only with `TRUST_CF_CONNECTING_IP=true`, else the connecting address does (`web/core/utils.py` `client_ip`; `web/portal/settings.py` `TRUST_CF_CONNECTING_IP`) |
 | 1 | Browser to web | I: the public health check reveals the database | It answers only healthy or unhealthy and logs the error server-side (`web/core/views.py` `health_check`) |
 | 1 | Browser to web | T: a red team finding scored at an access level it never claimed | The access level is one required choice, scored once from its access outcome (`web/scoring/models.py` `RedTeamScore.ACCESS_OUTCOMES`, `RedTeamScore.scored_outcomes`); a form missing it is refused, not scored as no access (`web/scoring/tests/test_red_access_level.py`) |
-| 1 | Browser to web | T: an autosave or reassignment changes an orange score already submitted or approved | Each change locks the assignment row and checks the status table (`web/orange_team/models.py` `OrangeAssignmentQuerySet.locked_for`, `OrangeAssignment.STATUSES`), and a volunteer reaches only their own assignments (`web/orange_team/views.py` `assignment_save`, `assignment_submit`); concurrent edits of one check take their locks in one order (`web/orange_team/tests/test_lock_order.py`). When the open roster is locked, assignment grading, submission and approval, manual approval and Django admin score adds and edits reject unassigned slots under the school-list lock (`web/orange_team/services.py`, `web/orange_team/views.py`, `web/scoring/views/orange.py`, `web/scoring/admin.py`). |
+| 1 | Browser to web | T: an autosave or reassignment changes an orange score already submitted or approved | Changes lock the assignment and check its status (`web/orange_team/models.py` `OrangeAssignmentQuerySet.locked_for`, `OrangeAssignment.STATUSES`). Volunteers grade only their own assignments (`web/orange_team/views.py` `assignment_save`, `assignment_submit`). When the open roster is locked, assignment grading, submission and approval, manual approval and Django admin score adds and edits reject unassigned slots under the school-list lock. Rubric edits hold the same lock and refuse the whole change if a started assignment or linked score belongs to an unassigned slot (`web/orange_team/services.py` `update_check_criteria`, `web/orange_team/views.py`, `web/scoring/views/orange.py`, `web/scoring/admin.py`, `web/orange_team/tests/test_lock_order.py`). |
 | 1 | Browser to web | T: a refusal that still changes something | A refused or 4xx request writes no row, sends no mail and calls no service (the views harness rules, `web/core/tests/views_harness.py`) |
 | 1 | Browser to web | I: a team lists or downloads another team's packet, or one not sent | A team sees and downloads only its own distribution of a packet sent (distributing or completed) for the open event, with web access on for the packet and the distribution; a download of anything else is a 404. Gold team downloads any sent packet with web access on (`web/packets/models.py` `PacketDistributionQuerySet.visible_to`, `PacketQuerySet.downloadable`; `web/packets/views.py` `team_packet`, `download_packet`; `web/packets/tests/test_permissions.py`, `web/packets/tests/test_packet_events.py`) |
 | 2 | OIDC | S: login CSRF or state replay | State is signed with a 300 s lifetime and its nonce is compared in constant time against the session (`web/core/oauth.py` `oauth_callback`) |

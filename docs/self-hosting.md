@@ -471,6 +471,11 @@ processes before migrating. The migration locks any already-open event, even in 
 reconcile scored slots with no assigned school on the previous release. Resume writes and scheduled Starts only
 with roster-aware processes.
 
+Do not reuse a team number that still has scores or Orange grading in progress. If scores have no school,
+check the original roster before assigning the school in School Info. Add schools and automatic assignment
+skip those slots when looking for free team numbers. If the roster changes during grading or service sync,
+reload the grading page or repeat the sync after checking the assignments.
+
 Before upgrading an open event, stop roster and score changes, Close Out and mail while replacing processes.
 If the event page flags team numbers, Gold must check those schools against the original competition roster
 before using live scores for mail or Close Out. Confirm only if all flagged assignments match. If any do not,
@@ -480,7 +485,7 @@ copies already queued or sent.
 
 When closing live results without a locked roster, verify that the scores and feedback belong to the school
 shown for each team number. Type **schools verified** only after checking the grading records and roster.
-If they disagree, leave the event open and reconcile the records first.
+If they disagree, do not close out. Reconcile the records first.
 
 On an open event with a locked roster, **Send Scorecards** queues eligible school contacts without an attempt or
 earlier delivery receipt. It skips edited addresses. An address may receive another copy if earlier mail went unrecorded.

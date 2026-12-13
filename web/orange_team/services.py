@@ -1,6 +1,6 @@
 import random
-from functools import cached_property
-from typing import Self
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 
 from django.contrib.auth.models import User
 from django.db import transaction
@@ -83,23 +83,44 @@ def rebalance_unstarted(check: OrangeCheck, checked_in_users: list[User]) -> int
     return count
 
 
-def update_check_criteria(check: OrangeCheck, criteria: list[CriterionInput], **fields: object) -> str | None:
-    """Save a check and its rubric together, preserving grading on criteria that stay."""
+@contextmanager
+def scoring_roster() -> Iterator[Callable[[int], str | None] | None]:
+    """Hold the school-list lock for a scoring mutation; yield None if it is busy."""
+    omitted: dict[int, int] | None = None
+
+    def team_problem(team_id: int) -> str | None:
+        nonlocal omitted
+        if omitted is None:
+            omitted = dict(Event.objects.omitted_slots().order_by().values_list("pk", "team_number"))
+        if (team_number := omitted.get(team_id)) is not None:
+            return f"Team {team_number:02d} has no school in the locked event roster."
+        return None
+
     with transaction.atomic():
-        roster = LockedScoringRoster.try_lock(batch=True)
-        if roster is None:
+        yield team_problem if try_school_list_read_lock() else None
+
+
+def update_check_criteria(
+    check: OrangeCheck, criteria: list[CriterionInput], fields: Mapping[str, object]
+) -> str | None:
+    """Save a check and its rubric together, preserving grading on criteria that stay."""
+    with scoring_roster() as team_problem:
+        if team_problem is None:
             return SCHOOL_LIST_BUSY
-        # The check, then its assignments, then criteria and results: auto-assign and autosave lock in this order.
         _lock_check(check)
-        assignments = list(check.assignments.select_related("team").select_for_update(of=("self",)).order_by("pk"))
+        assignments = list(check.assignments.select_for_update(of=("self",)).order_by("pk"))
         for assignment in assignments:
-            if not assignment.status_info.unstarted and (problem := roster.problem(assignment.team)):
+            if not assignment.status_info.unstarted and (problem := team_problem(assignment.team_id)):
                 return problem
 
-        if fields:
-            for name, value in fields.items():
-                setattr(check, name, value)
-            check.save(update_fields=fields)
+        linked_team_ids = check.orange_scores.order_by().values_list("team_id", flat=True).distinct()
+        for team_id in linked_team_ids:
+            if problem := team_problem(team_id):
+                return problem
+
+        for name, value in fields.items():
+            setattr(check, name, value)
+        check.save(update_fields=fields)
         existing = {c.pk: c for c in check.criteria.select_for_update()}
         posted_ids = {c["id"] for c in criteria if c["id"] in existing}
         check.criteria.exclude(pk__in=posted_ids).delete()
@@ -136,7 +157,7 @@ def update_check_criteria(check: OrangeCheck, criteria: list[CriterionInput], **
                 if assignment.status == "approved":
                     OrangeTeamScore.objects.filter(
                         orange_check=check,
-                        team=assignment.team,
+                        team_id=assignment.team_id,
                     ).update(
                         points_awarded=assignment.score or 0,
                     )
@@ -144,46 +165,13 @@ def update_check_criteria(check: OrangeCheck, criteria: list[CriterionInput], **
     return None
 
 
-class LockedScoringRoster:
-    """Take the shared school-list lock before checking Orange score writes in the caller's transaction."""
-
-    def __init__(self, *, batch: bool) -> None:
-        self._batch = batch
-
-    @classmethod
-    def try_lock(cls, *, batch: bool = False) -> Self | None:
-        if not try_school_list_read_lock():
-            return None
-        return cls(batch=batch)
-
-    @cached_property
-    def _team_ids(self) -> set[int | None]:
-        # No active locked event yields no rows; a locked but empty roster yields one NULL via the left join.
-        return set(
-            Event.objects.active_with_locked_roster()
-            .order_by()
-            .values_list("team_assignments__team_id", flat=True)
-            .iterator()
-        )
-
-    def problem(self, team: Team) -> str | None:
-        if self._batch:
-            team_ids = self._team_ids
-            omitted = bool(team_ids) and team.pk not in team_ids
-        else:
-            omitted = Event.objects.active_with_locked_roster().exclude(team_assignments__team_id=team.pk).exists()
-        if omitted:
-            return f"Team {team.team_number:02d} has no school in the locked event roster."
-        return None
-
-
 def approve_assignment(
     assignment: OrangeAssignment,
     approver: User,
-    roster: LockedScoringRoster,
+    team_problem: Callable[[int], str | None],
 ) -> str | None:
     """Approve a locked assignment while holding the school-list lock, or return the roster refusal."""
-    if problem := roster.problem(assignment.team):
+    if problem := team_problem(assignment.team_id):
         return problem
     assignment.status = "approved"
     assignment.reviewed_by = approver
@@ -191,7 +179,7 @@ def approve_assignment(
     assignment.save(update_fields=["status", "reviewed_by", "reviewed_at"])
     OrangeTeamScore.objects.update_or_create(
         orange_check=assignment.orange_check,
-        team=assignment.team,
+        team_id=assignment.team_id,
         defaults={
             "submitted_by": assignment.user,
             "description": f"Check: {assignment.orange_check.title}",

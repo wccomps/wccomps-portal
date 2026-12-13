@@ -154,11 +154,15 @@ function rememberRegions(root) {
 
 function replaceRegion(current, next) {
     const active = document.activeElement;
-    const focused = current.contains(active) && (active.matches(scorecardAddress) ? `${current.id}-heading` : active.id);
+    const focused = current.contains(active);
     const open = new Set(Array.from(current.querySelectorAll('details[open]'), detail => detail.id));
     for (const detail of next.querySelectorAll('details')) detail.open = open.has(detail.id);
     current.replaceWith(next);
-    if (focused) document.getElementById(focused)?.focus({preventScroll: true});
+    if (!focused) return;
+    const row = next.closest('[data-scorecard-row]');
+    const control = active.id && !active.matches(scorecardAddress) && document.getElementById(active.id);
+    const target = control || (row && document.getElementById(`${row.id}-heading`));
+    target?.focus({preventScroll: true});
 }
 
 function refreshRegion(current, next) {

@@ -187,7 +187,8 @@ def _decline_discard(page, button):
     assert "Discard unsaved address edits for Team 02?" in questions[0]
 
 
-def test_auth_pause_poll_keeps_advisory_and_shows_stale_address_draft_separately(delivery_page):
+@pytest.mark.parametrize("focused", ["address", "send"])
+def test_auth_pause_poll_keeps_advisory_and_shows_stale_address_draft_separately(delivery_page, focused):
     page, origin, event, info = delivery_page
     team = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
     school = School.for_name("Other Example School")
@@ -211,7 +212,7 @@ def test_auth_pause_poll_keeps_advisory_and_shows_stale_address_draft_separately
     expect(stale_draft).to_be_visible()
     expect(email).to_have_value(replacement)
     expect(advisory).to_be_focused()
-    email.focus()
+    (email if focused == "address" else _team_send(other_row)).focus()
     with transaction.atomic():
         ScorecardDispatch.objects.filter(event=event).update(paused_at=timezone.now(), revision=1)
         ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)

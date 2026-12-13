@@ -40,6 +40,7 @@ from .models import (
     normalize_school_name,
 )
 from .services import (
+    ORPHANED_SCORE_ADVICE,
     EventKeptError,
     PacketsSentError,
     SchoolChangedError,
@@ -607,16 +608,21 @@ def assign_teams(request: HttpRequest, event_id: int) -> HttpResponse:
             warn_skipped()
             messages.error(
                 request,
-                f"Not enough teams available. Need {len(registrations_to_assign)}, have {len(available_teams)}.",
+                f"Not enough teams available. Need {len(registrations_to_assign)}, have {len(available_teams)}. "
+                f"{ORPHANED_SCORE_ADVICE}",
             )
             return redirect("registration_event_detail", event_id=event_id)
 
         random.shuffle(available_teams)
-        assigned, taken_schools, team_taken = assign_registered_schools(
-            event,
-            list(zip(available_teams, registrations_to_assign, strict=False)),
-            request.user.get_username(),
-        )
+        try:
+            assigned, taken_schools, team_taken = assign_registered_schools(
+                event,
+                list(zip(available_teams, registrations_to_assign, strict=False)),
+                request.user.get_username(),
+            )
+        except EventRosterLockedError as refused:
+            messages.error(request, str(refused))
+            return redirect("registration_event_detail", event_id=event_id)
         skipped.extend(taken_schools)
 
     warn_skipped()

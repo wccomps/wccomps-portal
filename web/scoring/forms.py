@@ -408,6 +408,7 @@ class ScoringTemplateForm(forms.ModelForm[ScoringTemplate]):
 
 class InjectGradingForm(forms.Form):
     inject_id = forms.CharField(max_length=100)
+    school_binding = forms.CharField(max_length=64, widget=forms.HiddenInput)
 
     def __init__(self, *args: object, team_numbers: list[int] | None = None, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)  # type: ignore[arg-type]

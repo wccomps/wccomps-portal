@@ -164,6 +164,42 @@ def test_rubric_edit_of_unrostered_assignment_is_atomic(client, gold_team_user, 
             assert list(check.orange_scores.values_list("description", "points_awarded")) == [("Check: Phones", 8)]
 
 
+@pytest.mark.parametrize("rostered", [False, True], ids=["omitted", "rostered"])
+def test_rubric_edit_checks_linked_manual_scores(client, gold_team_user, current_event, rostered):
+    team = Team.objects.create(team_number=2, team_name="T2")
+    if rostered:
+        current_event.team_assignments.create(team=team, school=School.for_name("Example School"))
+    check = OrangeCheck.objects.create(title="Phones")
+    criterion = OrangeCheckCriterion.objects.create(orange_check=check, label="Polite", points=5)
+    score = OrangeTeamScore.objects.create(
+        orange_check=check, team=team, description="Check: Phones", points_awarded=3, is_approved=True
+    )
+    current_event.roster_state = Event.RosterState.FROZEN
+    current_event.save(update_fields=["roster_state"])
+    client.force_login(gold_team_user)
+
+    response = client.post(
+        f"/orange-team/checks/{check.pk}/edit/",
+        {
+            "title": "Phones (updated)",
+            "criterion_id_0": criterion.pk,
+            "criterion_label_0": "Polite",
+            "criterion_points_0": "7",
+        },
+    )
+
+    check.refresh_from_db()
+    score.refresh_from_db()
+    assert score.points_awarded == 3
+    if rostered:
+        assert response.status_code == 302
+        assert (check.title, score.description, score.max_points) == ("Phones (updated)", "Check: Phones (updated)", 7)
+    else:
+        assert response.status_code == 200
+        assert b"Team 02 has no school in the locked event roster." in response.content
+        assert (check.title, score.description, score.max_points) == ("Phones", "Check: Phones", 5)
+
+
 @pytest.mark.django_db(transaction=True)
 def test_rubric_edit_fails_fast_while_the_school_list_is_being_updated(client, gold_team_user, graded_check):
     check, keep, _ = graded_check

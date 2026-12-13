@@ -500,6 +500,25 @@ def test_assign_teams_skips_a_team_that_got_a_school_after_it_was_picked(gold_te
     assert "Skipped Example University: the team picked for it is no longer free" in response.content.decode()
 
 
+def test_assign_teams_rechecks_scoring_after_picking_a_slot(gold_team_user, event, monkeypatch):
+    from scoring.models import InjectScore
+
+    from registration import views
+
+    team = Team.objects.create(team_number=4, team_name="Team 04")
+    _enrolled(event, "Example University")
+
+    def score_after_selection(_teams):
+        InjectScore.objects.create(team=team, inject_id="1", inject_name="Memo", points_awarded=5)
+
+    monkeypatch.setattr(views.random, "shuffle", score_after_selection)
+    response = _client(gold_team_user).post(reverse("registration_assign_teams", args=[event.pk]), follow=True)
+
+    assert b"the team picked for it is no longer free" in response.content
+    assert not event.team_assignments.exists()
+    assert not SchoolInfo.objects.exists()
+
+
 def test_assign_teams_names_every_school_whose_picked_team_got_a_school_meanwhile(gold_team_user, event, monkeypatch):
     from registration import views
 

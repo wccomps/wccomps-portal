@@ -10,7 +10,9 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.utils.crypto import constant_time_compare
 from quotient.client import QuotientClient, ServiceCheck, TeamServiceExport
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 from registration.models import Event
 
 from core.models import CompetitionConfig
@@ -19,6 +21,7 @@ from team.models import MAX_TEAMS, Team
 
 from .maxes import inject_max_from_titles, service_max_from_export, set_template_max
 from .models import QuotientMetadataCache, ScoringTemplate, ServiceCorrectionBatch, ServiceDetail, ServiceScore
+from .school_binding import school_binding
 from .service_corrections import (
     CorrectionConflictError,
     check_legacy_service_scale,
@@ -329,6 +332,7 @@ def sync_service_scores(user: User | None = None) -> ServiceSyncResult:
         if not locked:
             raise ValueError("A competition transition or score sync is in progress.")
         event_id = Event.objects.filter(is_active=True).values_list("pk", flat=True).first()
+        binding = school_binding(event_id, Team.objects.only("team_number", "is_active"))
         client = QuotientClient()
         export_data = client.get_service_export()
         if export_data is None:
@@ -339,11 +343,15 @@ def sync_service_scores(user: User | None = None) -> ServiceSyncResult:
         uptimes_by_team = {tu.team_number: tu.uptimes for tu in uptimes_data}
 
         with guarded_service_sync(event_id):
+            if not try_school_list_read_lock():
+                raise ValueError(SCHOOL_LIST_BUSY)
             CompetitionConfig.locked()
             event = Event.objects.filter(is_active=True).first()
             if (event.pk if event is not None else None) != event_id:
                 raise ValueError("The active event changed during score sync.")
             teams = {t.team_number: t for t in Team.objects.select_for_update(no_key=True).order_by("pk")}
+            if not constant_time_compare(binding, school_binding(event_id, teams.values())):
+                raise ValueError("The school roster changed during score sync. Sync again.")
             if event is not None and event.roster_is_locked:
                 assigned = set(event.team_assignments.values_list("team_id", flat=True))
                 unmatched = sorted(

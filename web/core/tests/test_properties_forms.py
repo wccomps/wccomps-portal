@@ -74,6 +74,7 @@ from scoring.models import (
     RedTeamScore,
     ScoringTemplate,
 )
+from scoring.school_binding import school_binding
 from scoring.views.red_team import _create_red_score
 
 from core.authentik_utils import MAX_TEAMS
@@ -719,6 +720,10 @@ CASES = [
     FormCase(
         InjectGradingForm,
         make=lambda w, draw: lambda data, files: InjectGradingForm(data, team_numbers=[t.team_number for t in w.teams]),
+        hints=lambda w: {
+            "inject_id": st.just("1"),
+            "school_binding": st.just(school_binding(w.open_event.pk, w.teams)),
+        },
         use=_inject_grading_through_the_view,
     ),
     FormCase(

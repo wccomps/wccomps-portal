@@ -30,8 +30,9 @@ class SchoolInfoEditForm(forms.Form):
         required=False,
         widget=forms.RadioSelect,
         help_text="A rename keeps the team's members, Discord channels and password. A different school "
-        "unlinks the team's Discord members, removes its Discord role and channels, and resets its Authentik password "
-        "and sessions. Teams with tickets or incident reports cannot be given to a different school.",
+        "unlinks Discord members and schedules channel cleanup as needed. For a single account, Portal also tries "
+        "to reset the password and end Authentik sessions. For multiple accounts, do both in Authentik. "
+        "A slot with scores, grading work, tickets or incident reports cannot pass to another school.",
     )
     # The columns' lengths: a form EmailField alone accepts 320 characters
     contact_email = forms.EmailField(

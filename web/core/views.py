@@ -17,6 +17,7 @@ from registration.forms import ShownSchoolForm
 from registration.models import Event, EventRosterLockedError, Season
 from registration.services import (
     ADD_NEEDS_OPEN_EVENT,
+    ORPHANED_SCORE_ADVICE,
     ImportBlockedError,
     NewEvent,
     PacketsSentError,
@@ -281,7 +282,7 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
         elif problem := roster_edit_problem(event):
             error = problem
         elif (team := free_teams(event).order_by("team_number").first()) is None:
-            error = "No team is free to give this school."
+            error = f"No team is free to give this school. {ORPHANED_SCORE_ADVICE}"
         else:
             row = SchoolListRow(
                 team_number=team.team_number,

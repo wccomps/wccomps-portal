@@ -7,6 +7,7 @@
             <c-form x-data="clearableForm">
                 {% csrf_token %}
                 <input type="hidden" name="inject_id" value="{{ selected_inject_id }}">
+                <input type="hidden" name="school_binding" value="{{ school_binding }}">
                 <c-table aria_label="Team grades">
                     <c-slot name="headers">
                         <tr>

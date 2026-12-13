@@ -6,7 +6,7 @@ from django.db.models import Count, JSONField, QuerySet
 from django.forms import ModelForm
 from django.http import HttpRequest, HttpResponse
 from django.utils.html import format_html
-from orange_team.services import LockedScoringRoster
+from orange_team.services import scoring_roster
 from registration.locks import SCHOOL_LIST_BUSY
 
 from core.admin import PortalModelAdmin, PortalTabularInline
@@ -244,13 +244,12 @@ class OrangeTeamScoreAdmin(PortalModelAdmin[OrangeTeamScore]):
     def save_model(
         self, request: HttpRequest, obj: OrangeTeamScore, form: ModelForm[OrangeTeamScore], change: bool
     ) -> None:
-        # Django's change form transaction holds the roster lock through the save.
-        roster = LockedScoringRoster.try_lock()
-        if roster is None:
-            raise PermissionDenied(SCHOOL_LIST_BUSY)
-        if problem := roster.problem(obj.team):
-            raise PermissionDenied(problem)
-        super().save_model(request, obj, form, change)
+        with scoring_roster() as team_problem:
+            if team_problem is None:
+                raise PermissionDenied(SCHOOL_LIST_BUSY)
+            if problem := team_problem(obj.team_id):
+                raise PermissionDenied(problem)
+            super().save_model(request, obj, form, change)
 
     @admin.display(description="Description")
     def description_short(self, obj: OrangeTeamScore) -> str:

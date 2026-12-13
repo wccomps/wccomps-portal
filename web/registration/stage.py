@@ -5,7 +5,7 @@ from enum import StrEnum
 from functools import cached_property
 from typing import ClassVar
 
-from django.db import connection, transaction
+from django.db import OperationalError, connection, transaction
 from django.db.models import Exists, Model, OuterRef, Q, QuerySet
 from orange_team.models import OrangeAssignment, OrangeAssignmentResult
 from packets.models import packets_sent
@@ -141,6 +141,17 @@ def _score_sources(team: OuterRef) -> tuple[_EvidenceSource, ...]:
     )
 
 
+def _scoring_evidence_sources(team: OuterRef) -> tuple[_EvidenceSource, ...]:
+    return (
+        *_score_sources(team),
+        (OrangeAssignment.objects.filter(team=team).exclude(status="pending"), (OrangeAssignmentResult,)),
+    )
+
+
+class ScoringEvidenceBusyError(Exception):
+    """A concurrent transaction is writing scoring evidence."""
+
+
 def _teams_with_evidence(sources: tuple[_EvidenceSource, ...]) -> QuerySet[Team]:
     return Team.objects.filter(Q(*(Exists(rows) for rows, _ in sources), _connector=Q.OR))
 
@@ -150,38 +161,42 @@ def scored_teams() -> QuerySet[Team]:
     return _teams_with_evidence(_score_sources(OuterRef("pk")))
 
 
+def teams_with_scoring_evidence() -> QuerySet[Team]:
+    """Slots with scores or grading already underway."""
+    return _teams_with_evidence(_scoring_evidence_sources(OuterRef("pk")))
+
+
 def _lock_evidence(sources: tuple[_EvidenceSource, ...]) -> None:
     tables = {model._meta.db_table for rows, related in sources for model in (rows.model, *related)}
-    with connection.cursor() as cursor:
-        names = ", ".join(connection.ops.quote_name(table) for table in sorted(tables))
-        cursor.execute(f"LOCK TABLE {names} IN SHARE MODE NOWAIT")
+    names = ", ".join(connection.ops.quote_name(table) for table in sorted(tables))
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(f"LOCK TABLE {names} IN SHARE MODE NOWAIT")
+    except OperationalError as exc:
+        if getattr(exc.__cause__, "pgcode", None) != "55P03":
+            raise
+        raise ScoringEvidenceBusyError from exc
 
 
 def lock_scoring_evidence() -> None:
-    """Keep live score inputs stable through a roster change, including writers outside the school list lock."""
-    _lock_evidence(_score_sources(OuterRef("pk")))
+    """Keep score and grading inputs stable through a roster change."""
+    _lock_evidence(_scoring_evidence_sources(OuterRef("pk")))
 
 
 @transaction.atomic
 def freeze_roster(event: Event) -> str:
     """Freeze the setup roster under the school list lock, or explain why Start cannot proceed."""
-    team = OuterRef("pk")
-    play: tuple[_EvidenceSource, ...] = (
-        *_score_sources(team),
-        (OrangeAssignment.objects.filter(team=team).exclude(status="pending"), (OrangeAssignmentResult,)),
-    )
-    # An existing ticket can become a charge, even if its current status or points don't count.
-    tickets = Ticket.objects.filter(team=OuterRef("team_id"))
-    _lock_evidence((*play, (tickets, ())))
+    lock_scoring_evidence()
 
     assignments = event.team_assignments
-    earlier = _teams_with_evidence(play)
+    earlier = teams_with_scoring_evidence()
     if earlier.exclude(pk__in=assignments.values("team_id")).exists():
         return (
             "Some teams with scoring or incident activity have no school in this event. "
             "Reconcile those slots before starting."
         )
     if not event.results.exists():
+        tickets = Ticket.objects.filter(team=OuterRef("team_id"))
         assignments.filter(Q(team_id__in=earlier.values("pk")) | Exists(tickets)).update(needs_score_review=True)
     event.roster_state = Event.RosterState.FROZEN
     event.save(update_fields=["roster_state", "updated_at"])

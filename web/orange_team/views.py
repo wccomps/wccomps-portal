@@ -47,10 +47,10 @@ from orange_team.models import (
     scores_total_problem,
 )
 from orange_team.services import (
-    LockedScoringRoster,
     approve_assignment,
     auto_assign_check,
     rebalance_unstarted,
+    scoring_roster,
     update_check_criteria,
 )
 from team.models import Team
@@ -315,7 +315,7 @@ def check_edit(request: HttpRequest, check_id: int) -> HttpResponse:
         # Show what was posted, rubric included: a page without the rows would save an empty rubric next time
         return _check_page(request, orange_check, form, criterion_rows(request.POST))
 
-    if problem := update_check_criteria(orange_check, criteria, **form.model_fields()):
+    if problem := update_check_criteria(orange_check, criteria, form.model_fields()):
         form.add_error(None, problem)
         return _check_page(request, orange_check, form, criterion_rows(request.POST))
 
@@ -511,20 +511,17 @@ def _criterion_result(body: bytes) -> tuple[int, bool | None, int | None] | None
 @require_POST
 def assignment_save(request: HttpRequest, assignment_id: int) -> HttpResponse:
     user = cast(User, request.user)
-    with transaction.atomic():
-        roster = LockedScoringRoster.try_lock()
-        if roster is None:
+    with scoring_roster() as team_problem:
+        if team_problem is None:
             raise BadRequest(SCHOOL_LIST_BUSY)
-        assignment, moved = _locked_for(
-            OrangeAssignment.objects.filter(user=user).select_related("team"), "save", assignment_id
-        )
+        assignment, moved = _locked_for(OrangeAssignment.objects.filter(user=user), "save", assignment_id)
         posted = _criterion_result(request.body)
         if posted is None:
             raise BadRequest("Invalid data")
         criterion_id, met, points = posted
         if not moved:
             raise BadRequest("Assignment already submitted")
-        if problem := roster.problem(assignment.team):
+        if problem := team_problem(assignment.team_id):
             raise BadRequest(problem)
         result = get_object_or_404(
             OrangeAssignmentResult.objects.select_related("criterion"),
@@ -543,79 +540,78 @@ def assignment_save(request: HttpRequest, assignment_id: int) -> HttpResponse:
 
 @require_permission("orange_team", "orange_team_lead", error_message="Only Orange Team members can access this page")
 @require_POST
-@transaction.atomic
 def assignment_submit(request: HttpRequest, assignment_id: int) -> HttpResponse:
     user = cast(User, request.user)
-    roster = LockedScoringRoster.try_lock()
-    if roster is None:
-        messages.error(request, SCHOOL_LIST_BUSY)
-        return redirect("orange_team:dashboard")
-    assignment, moved = _locked_for(
-        OrangeAssignment.objects.filter(user=user).select_related("team"), "submit", assignment_id
-    )
-    if not moved:
-        messages.error(request, "Assignment already submitted.")
-        return redirect("orange_team:dashboard")
-    if problem := roster.problem(assignment.team):
-        messages.error(request, problem)
-        return redirect("orange_team:dashboard")
-
-    score_form = SubmitScoreForm(request.POST)
-    if not score_form.is_valid():
-        messages.error(request, f"Score must be between 0 and {assignment.orange_check.max_score}.")
-        return redirect("orange_team:dashboard")
-
-    if assignment.orange_check.criteria.exists():
-        assignment.score = assignment.calculate_score()
-    else:
-        posted = score_form.cleaned_data.get("score")
-        if posted is not None:
-            if posted > assignment.orange_check.max_score:
-                messages.error(request, f"Score must be between 0 and {assignment.orange_check.max_score}.")
-                return redirect("orange_team:dashboard")
-            assignment.score = posted
-        elif assignment.score is None:
-            messages.error(request, "Please enter a score before submitting.")
+    with scoring_roster() as team_problem:
+        if team_problem is None:
+            messages.error(request, SCHOOL_LIST_BUSY)
             return redirect("orange_team:dashboard")
+        assignment, moved = _locked_for(
+            OrangeAssignment.objects.filter(user=user).select_related("team"), "submit", assignment_id
+        )
+        if not moved:
+            messages.error(request, "Assignment already submitted.")
+            return redirect("orange_team:dashboard")
+        if problem := team_problem(assignment.team_id):
+            messages.error(request, problem)
+            return redirect("orange_team:dashboard")
+
+        score_form = SubmitScoreForm(request.POST)
+        if not score_form.is_valid():
+            messages.error(request, f"Score must be between 0 and {assignment.orange_check.max_score}.")
+            return redirect("orange_team:dashboard")
+
+        if assignment.orange_check.criteria.exists():
+            assignment.score = assignment.calculate_score()
         else:
-            # A score kept from before a rejection can't outlast a lowered maximum
-            assignment.score = min(assignment.score, assignment.orange_check.max_score)
+            posted = score_form.cleaned_data.get("score")
+            if posted is not None:
+                if posted > assignment.orange_check.max_score:
+                    messages.error(request, f"Score must be between 0 and {assignment.orange_check.max_score}.")
+                    return redirect("orange_team:dashboard")
+                assignment.score = posted
+            elif assignment.score is None:
+                messages.error(request, "Please enter a score before submitting.")
+                return redirect("orange_team:dashboard")
+            else:
+                # A score kept from before a rejection can't outlast a lowered maximum
+                assignment.score = min(assignment.score, assignment.orange_check.max_score)
 
-    try:
-        screenshots = read_screenshots(request.FILES.getlist("screenshots"), OrangeAssignmentScreenshot)
-    except UploadError as e:
-        messages.error(request, f"File upload failed: {e}")
+        try:
+            screenshots = read_screenshots(request.FILES.getlist("screenshots"), OrangeAssignmentScreenshot)
+        except UploadError as e:
+            messages.error(request, f"File upload failed: {e}")
+            return redirect("orange_team:dashboard")
+
+        assignment.evaluator_notes = score_form.cleaned_data.get("evaluator_notes", "")
+        assignment.submitted_at = timezone.now()
+        # A resubmit after a rejection waits for a new review
+        assignment.reviewed_by, assignment.reviewed_at, assignment.notes = None, None, ""
+        assignment.save(
+            update_fields=[
+                "score",
+                "evaluator_notes",
+                "status",
+                "submitted_at",
+                "reviewed_by",
+                "reviewed_at",
+                "notes",
+            ]
+        )
+
+        for screenshot in screenshots:
+            screenshot.assignment = assignment
+        if screenshots:
+            assignment.screenshots.all().delete()
+            OrangeAssignmentScreenshot.objects.bulk_create(screenshots)
+
+        messages.success(
+            request,
+            f"Assignment submitted: {assignment.orange_check.title}"
+            f" for Team {assignment.team.team_number}"
+            f" ({assignment.score}/{assignment.orange_check.max_score})",
+        )
         return redirect("orange_team:dashboard")
-
-    assignment.evaluator_notes = score_form.cleaned_data.get("evaluator_notes", "")
-    assignment.submitted_at = timezone.now()
-    # A resubmit after a rejection waits for a new review
-    assignment.reviewed_by, assignment.reviewed_at, assignment.notes = None, None, ""
-    assignment.save(
-        update_fields=[
-            "score",
-            "evaluator_notes",
-            "status",
-            "submitted_at",
-            "reviewed_by",
-            "reviewed_at",
-            "notes",
-        ]
-    )
-
-    for screenshot in screenshots:
-        screenshot.assignment = assignment
-    if screenshots:
-        assignment.screenshots.all().delete()
-        OrangeAssignmentScreenshot.objects.bulk_create(screenshots)
-
-    messages.success(
-        request,
-        f"Assignment submitted: {assignment.orange_check.title}"
-        f" for Team {assignment.team.team_number}"
-        f" ({assignment.score}/{assignment.orange_check.max_score})",
-    )
-    return redirect("orange_team:dashboard")
 
 
 @require_permission("orange_team", "orange_team_lead", error_message="Only Orange Team members can access this page")
@@ -665,9 +661,8 @@ def followup_dismiss(request: HttpRequest, followup_id: int) -> HttpResponse:
 def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse:
     user = cast(User, request.user)
     # Locked so a double submit or a racing reject can't act on the same submission twice.
-    with transaction.atomic():
-        roster = LockedScoringRoster.try_lock()
-        if roster is None:
+    with scoring_roster() as team_problem:
+        if team_problem is None:
             messages.error(request, SCHOOL_LIST_BUSY)
             return redirect("orange_team:review_queue")
         assignment, moved = _locked_for(
@@ -677,7 +672,7 @@ def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse
             messages.error(request, "Only submitted assignments can be approved.")
             return redirect("orange_team:review_queue")
 
-        if problem := approve_assignment(assignment, user, roster):
+        if problem := approve_assignment(assignment, user, team_problem):
             messages.error(request, problem)
             return redirect("orange_team:review_queue")
 
@@ -690,23 +685,22 @@ def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse
 
 @require_permission("orange_team_lead", error_message="Only leads can approve assignments")
 @require_POST
-@transaction.atomic
 def assignment_bulk_approve(request: HttpRequest) -> HttpResponse:
     user = cast(User, request.user)
-    roster = LockedScoringRoster.try_lock(batch=True)
-    if roster is None:
-        messages.error(request, SCHOOL_LIST_BUSY)
-        return redirect("orange_team:review_queue")
-    return bulk_approve(
-        request,
-        field_name="assignment_ids",
-        queryset=OrangeAssignment.objects.filter(status__in=OrangeAssignment.APPROVABLE_STATUSES)
-        .select_related("orange_check", "team", "user")
-        .order_by("pk"),
-        redirect_url="orange_team:review_queue",
-        item_label="assignment",
-        on_item=lambda assignment: approve_assignment(assignment, user, roster),
-    )
+    with scoring_roster() as team_problem:
+        if team_problem is None:
+            messages.error(request, SCHOOL_LIST_BUSY)
+            return redirect("orange_team:review_queue")
+        return bulk_approve(
+            request,
+            field_name="assignment_ids",
+            queryset=OrangeAssignment.objects.filter(status__in=OrangeAssignment.APPROVABLE_STATUSES)
+            .select_related("orange_check", "user")
+            .order_by("pk"),
+            redirect_url="orange_team:review_queue",
+            item_label="assignment",
+            on_item=lambda assignment: approve_assignment(assignment, user, team_problem),
+        )
 
 
 @require_permission("orange_team_lead", error_message="Only leads can reject assignments")

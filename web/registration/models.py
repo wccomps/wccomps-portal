@@ -13,6 +13,7 @@ from django.utils import timezone
 from django_stubs_ext import WithAnnotations
 
 from core.utils import IPAddress, advisory_xact_lock
+from team.models import Team
 
 from .locks import school_list_lock
 
@@ -195,8 +196,10 @@ class EventManager(models.Manager["Event"]):
         """Events whose rosters are locked, including past events."""
         return self.exclude(roster_state=Event.RosterState.SETUP)
 
-    def active_with_locked_roster(self) -> models.QuerySet[Event]:
-        return self.with_locked_roster().filter(is_active=True)
+    def omitted_slots(self) -> models.QuerySet[Team]:
+        """Slots with no school in the active locked roster; none while it is unlocked."""
+        locked_event = self.with_locked_roster().filter(is_active=True)
+        return Team.objects.filter(models.Exists(locked_event.exclude(team_assignments__team_id=models.OuterRef("pk"))))
 
     @staticmethod
     def _open_for_registration() -> models.Q:

@@ -2,11 +2,10 @@ from typing import cast
 
 from django.contrib import messages
 from django.contrib.auth.models import User
-from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_http_methods
-from orange_team.services import LockedScoringRoster
+from orange_team.services import scoring_roster
 from registration.locks import SCHOOL_LIST_BUSY
 
 from core.auth_utils import require_permission
@@ -72,26 +71,25 @@ def review_orange(request: HttpRequest) -> HttpResponse:
 
 
 @require_permission("orange_team", error_message="Only Orange Team or Gold Team members can approve checks")
-@transaction.atomic
 @require_http_methods(["POST"])
 def bulk_approve_orange_adjustments(request: HttpRequest) -> HttpResponse:
-    roster = LockedScoringRoster.try_lock(batch=True)
-    if roster is None:
-        messages.error(request, SCHOOL_LIST_BUSY)
-        return redirect("scoring:review_orange")
-    user = cast(User, request.user)
+    with scoring_roster() as team_problem:
+        if team_problem is None:
+            messages.error(request, SCHOOL_LIST_BUSY)
+            return redirect("scoring:review_orange")
+        user = cast(User, request.user)
 
-    def approve(item: OrangeTeamScore) -> str | None:
-        if problem := roster.problem(item.team):
-            return problem
-        item.approve(user)
-        return None
+        def approve(item: OrangeTeamScore) -> str | None:
+            if problem := team_problem(item.team_id):
+                return problem
+            item.approve(user)
+            return None
 
-    return bulk_approve(
-        request,
-        field_name="adjustment_ids",
-        queryset=OrangeTeamScore.objects.filter(is_approved=False).select_related("team"),
-        redirect_url="scoring:review_orange",
-        item_label="check",
-        on_item=approve,
-    )
+        return bulk_approve(
+            request,
+            field_name="adjustment_ids",
+            queryset=OrangeTeamScore.objects.filter(is_approved=False),
+            redirect_url="scoring:review_orange",
+            item_label="check",
+            on_item=approve,
+        )
