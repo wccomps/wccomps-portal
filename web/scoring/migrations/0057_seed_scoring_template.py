@@ -9,5 +9,15 @@ def seed_scoring_template(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [("scoring", "0056_orange_adjustment_origin")]
-    # A seeded template may have been edited before a rollback.
-    operations = [migrations.RunPython(seed_scoring_template, migrations.RunPython.noop)]
+    operations = [
+        migrations.AlterModelOptions(
+            name="scoringtemplate",
+            options={
+                "get_latest_by": "pk",
+                "verbose_name": "Scoring Template",
+                "verbose_name_plural": "Scoring Templates",
+            },
+        ),
+        # A seeded template may have been edited before a rollback.
+        migrations.RunPython(seed_scoring_template, migrations.RunPython.noop),
+    ]

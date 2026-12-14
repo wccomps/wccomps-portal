@@ -229,7 +229,7 @@ def compute_standings() -> list[Standing]:
     """
     teams = list(Team.objects.filter(is_active=True).select_related("school_info__school").order_by("team_number"))
     raw = _raw_scores(teams)
-    template = ScoringTemplate.objects.earliest("pk")
+    template = ScoringTemplate.objects.earliest()
     modifiers = _get_modifiers(template)
     credits = current_credits([team.pk for team in teams], modifiers[0])
     excluded_team_ids = set(ScoringExclusion.objects.values_list("team_id", flat=True))

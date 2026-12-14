@@ -10,7 +10,7 @@ Weighted Scoring (modifier derived from weights + raw maxes):
     total = (service × svc_mod) + (inject × inj_mod) + (orange × ora_mod)
           + sla + point_adjustments + red_deductions + incident_recovery
 
-Default Weights / Raw Maxes:
+Weights / raw maxima with the 160-point Orange fixture:
     service: 40% / 11454     inject: 40% / 3060     orange: 20% / 160
 """
 

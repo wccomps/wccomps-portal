@@ -15,7 +15,7 @@ from ..quotient_sync import sync_service_scores
 
 @require_permission("gold_team", error_message="Only Gold Team members can access this")
 def scoring_config(request: HttpRequest) -> HttpResponse:
-    template = ScoringTemplate.objects.earliest("pk")
+    template = ScoringTemplate.objects.earliest()
 
     if request.method == "POST":
         form = ScoringTemplateForm(request.POST, instance=template)

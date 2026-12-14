@@ -400,7 +400,8 @@ stop's score sync step fails (the stop still completes), and the worker logs the
 
 Database setup installs the default scoring weights and raw maximums if there is no saved scoring setup.
 Service scores and the inject maximum can sync without a Gold member first visiting **Scoring setup**.
-Before grading injects, select **Sync Now** under **Competition setup → Scoring engine (Quotient)**.
+Before grading, verify the inject maximum. To refresh it, select **Sync Now** under
+**Competition setup → Scoring engine (Quotient)**. If no maximum can be derived, the previous value stays.
 
 A service sync publishes the team scores, service detail and scaling maximum in one transaction. The maximum
 is the sum of each service's highest reported `max_points` among active portal teams. An export with actual

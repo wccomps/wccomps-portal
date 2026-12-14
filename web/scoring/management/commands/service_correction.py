@@ -171,7 +171,7 @@ class Command(BaseCommand):
             CompetitionConfig.locked()
             teams = self._checked_teams(event_id, service, sources)
             if expect_service_max is not None and (
-                ScoringTemplate.objects.values_list("service_max", flat=True).earliest("pk") != expect_service_max
+                ScoringTemplate.objects.values_list("service_max", flat=True).earliest() != expect_service_max
             ):
                 raise ValueError("The portal service maximum does not match the expected denominator.")
             batches = ServiceCorrectionBatch.objects.filter(event_id=event_id)

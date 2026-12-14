@@ -47,7 +47,7 @@ def set_template_max(field: TemplateMaxField, value: Decimal | None) -> bool:
     """Store a derived maximum if present and representable, keeping the last value otherwise."""
     if value is None:
         return False
-    template = ScoringTemplate.objects.earliest("pk")
+    template = ScoringTemplate.objects.earliest()
     setattr(template, field, value)
     try:
         template.clean_fields(exclude=[f.name for f in ScoringTemplate._meta.fields if f.name != field])
