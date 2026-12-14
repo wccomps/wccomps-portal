@@ -159,16 +159,6 @@ class QueuedTask(models.Model):
     def __str__(self) -> str:
         return f"{self.task_type} ({self.status})"
 
-    def clean(self) -> None:
-        from django.core.exceptions import ValidationError
-
-        if self.task_type not in queued_tasks.PAYLOAD_TYPES:
-            return  # task_type's choices report it
-        try:
-            self.typed_payload()
-        except InvalidPayloadError as e:
-            raise ValidationError(f"Payload for {self.task_type} is invalid: {e}") from e
-
     def typed_payload(self) -> queued_tasks.TaskPayload:
         """The payload built from the stored row; raises InvalidPayloadError when it can't be.
 

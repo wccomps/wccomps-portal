@@ -73,7 +73,9 @@ during an event.
    once the reset commits, and neither is retried, by the queue or by the
    admin's Retry failed tasks (`web/registration/services.py` `_reset_for_next_event`; `web/core/task_queue.py`
    `QueueProcessor._record`, `TaskProgress.still_running`, `TaskProgress.while_running`; `web/core/admin.py`
-   `QueuedTaskAdmin.retry_failed_tasks`). For broadcasts queued before starts recorded them,
+   `QueuedTaskAdmin.retry_failed_tasks`). Django admin allows inspection and retry of eligible failed tasks,
+   not direct creation, editing or deletion (`web/core/admin.py` `QueuedTaskAdmin`). Scorecard tasks are
+   excluded from this retry action. For broadcasts queued before starts recorded them,
    `web/core/migrations/0024_scrub_start_broadcasts.py` scrubs the finished ones and hands unfinished ones to the next reset.
 11. **Event records kept after Close Out**: the Gold ZIP (`EventArchive.close_out_data`, `web/registration/models.py`)
    is written before the wipe. It includes the close-time roster, approved inject feedback on approved grades,
