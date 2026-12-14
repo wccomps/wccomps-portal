@@ -97,7 +97,7 @@ class PortalModelAdmin[ModelT: Model](admin.ModelAdmin[ModelT]):
 
 
 class InspectionOnly[ObjectT: Model]:
-    """Deny writes while retaining Django's view permission on an admin or inline."""
+    """Disallow add, change and delete without restricting views or custom actions."""
 
     def has_add_permission(self, request: HttpRequest, obj: ObjectT | None = None) -> bool:
         return False
@@ -145,7 +145,7 @@ class QueuedTaskAdmin(InspectionOnly[QueuedTask], PortalModelAdmin[QueuedTask]):
     list_filter = ["status", "task_type"]
     search_fields = ["task_type", "error_message"]
     ordering = ["-created_at"]
-    readonly_fields = ["created_at", "completed_at"]
+    readonly_fields = ["created_at"]
     actions = ["retry_failed_tasks"]
 
     @admin.action(description="Retry failed tasks")
