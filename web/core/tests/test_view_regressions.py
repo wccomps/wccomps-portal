@@ -432,7 +432,7 @@ def test_stale_admin_grade_cannot_follow_a_reassigned_slot(admin_site_client, or
     data = {
         "orange_check": check.pk,
         "team": blue_team.pk,
-        "status": "pending",
+        "status": "approved",
         "user": orange_team_user.pk,
         "results-TOTAL_FORMS": "1",
         "results-INITIAL_FORMS": "1",
@@ -444,13 +444,31 @@ def test_stale_admin_grade_cannot_follow_a_reassigned_slot(admin_site_client, or
     blue_team.school_revision += 1
     blue_team.save(update_fields=["school_revision"])
     response = admin_site_client.post(page, data)
-    assert b"Reload before grading" in response.content
+    assert b"Reload before saving" in response.content
     result.refresh_from_db()
     assert not result.met
     data["roster"] = admin_site_client.get(page).context["adminform"].form["roster"].value()
     assert admin_site_client.post(page, data).status_code == 302
     result.refresh_from_db()
     assert result.met
+    assignment.refresh_from_db()
+    assert assignment.status == "pending"
+
+    assignment.status = "approved"
+    assignment.score = 5
+    assignment.evaluator_notes = "Submitted notes"
+    assignment.save()
+    assert b"Reload before saving" in admin_site_client.post(page, data).content
+    assignment.refresh_from_db()
+    assert assignment.evaluator_notes == "Submitted notes"
+    data["roster"] = admin_site_client.get(page).context["adminform"].form["roster"].value()
+    correction = {**data, "status": "pending", "score": "0", "evaluator_notes": "Clarified"}
+    correction.pop("results-0-met")
+    assert admin_site_client.post(page, correction).status_code == 302
+    assignment.refresh_from_db()
+    result.refresh_from_db()
+    assert result.met
+    assert (assignment.status, assignment.score, assignment.evaluator_notes) == ("approved", 5, "Clarified")
 
 
 def test_django_still_fails_on_a_text_prefill_for_a_date(admin_user: User) -> None:

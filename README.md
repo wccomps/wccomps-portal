@@ -12,9 +12,9 @@ Competition management platform for WRCCDC: Discord bot, Django web app, and Aut
 
 ## Run with Docker
 
-```bash
-cp .env.example .env && docker compose up -d
-```
+1. Copy the settings template: `cp .env.example .env`.
+2. Fill in the required settings in `.env`, including a new random `DJANGO_SECRET_KEY` and `DB_PASSWORD`.
+3. Start Postgres, web and the worker: `docker compose up -d`.
 
 [docs/self-hosting.md](docs/self-hosting.md) covers running your own: the processes, Compose and a plain run, the
 reverse proxy, the Authentik setup, team accounts and permission groups, Quotient, Proxmox, Nextcloud and aweful-proxy,

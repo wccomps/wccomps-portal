@@ -231,6 +231,10 @@ class OrangeAssignmentQuerySet(models.QuerySet["OrangeAssignment"]):
         """Assignments still on the teamer's dashboard (OrangeAssignment.STATUSES)."""
         return self.exclude(status__in=OrangeAssignment.FINISHED_STATUSES)
 
+    def published(self) -> OrangeAssignmentQuerySet:
+        """Approved scores whose authority is the assignment, not the pre-cutover score table."""
+        return self.filter(status="approved", uses_historical_score=False)
+
     def with_grading_work(self) -> OrangeAssignmentQuerySet:
         """Admin-entered results can predate the volunteer's first save."""
         unstarted = [key for key, state in OrangeAssignment.STATUSES.items() if state.unstarted]
@@ -304,7 +308,7 @@ class OrangeAssignment(models.Model):
     APPROVABLE_STATUSES = tuple(status for status, row in STATUSES.items() if "approve" in row.moves)
 
     orange_check = models.ForeignKey(OrangeCheck, on_delete=models.CASCADE, related_name="assignments")
-    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="orange_assignments")
+    user = models.ForeignKey(User, on_delete=models.SET_NULL, related_name="orange_assignments", null=True, blank=True)
     team = models.ForeignKey("team.Team", on_delete=models.CASCADE, related_name="orange_assignments")
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="pending")
     score = models.PositiveIntegerField(null=True, blank=True)
@@ -317,6 +321,8 @@ class OrangeAssignment(models.Model):
         User, on_delete=models.SET_NULL, null=True, blank=True, related_name="reviewed_assignments"
     )
     reviewed_at = models.DateTimeField(null=True, blank=True)
+    # Pre-cutover approval did not itself publish a score: only existing score rows count for it.
+    uses_historical_score = models.BooleanField(default=False, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -327,7 +333,8 @@ class OrangeAssignment(models.Model):
         ordering = ["team__team_number"]
 
     def __str__(self) -> str:
-        return f"{self.orange_check.title} for Team {self.team.team_number} ({self.user.username})"
+        volunteer = self.user.username if self.user else "Unassigned"
+        return f"{self.orange_check.title} for Team {self.team.team_number} ({volunteer})"
 
     @property
     def status_info(self) -> AssignmentStatus:

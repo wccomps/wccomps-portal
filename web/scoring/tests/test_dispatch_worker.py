@@ -601,7 +601,7 @@ async def test_worker_heartbeat_advances_between_slow_smtp_phases(dispatch, rela
 
     async def process():
         heartbeat.beat_for(heartbeat.QUEUE_WORKER)
-        await WorkerQueueProcessor(on_pass=heartbeat.beat).process_pending()
+        await WorkerQueueProcessor().process_pending()
 
     relay.release_login.clear()
     relay.release_354.clear()

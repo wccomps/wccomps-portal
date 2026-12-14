@@ -11,7 +11,7 @@ from django.conf import settings
 from core.chat_notices import Field
 from core.heartbeat import beat
 from core.task_queue import StepsState, TaskProgress
-from core.utils import missing_discord_settings, split_message
+from core.utils import fit, missing_discord_settings, split_message
 from team.models import MAX_TEAMS, Team
 
 logger = logging.getLogger(__name__)
@@ -37,11 +37,6 @@ def pinging(
 ) -> discord.AllowedMentions:
     """Allowed mentions for a message meant to ping these users or roles, and no one else its text names."""
     return discord.AllowedMentions(everyone=False, users=users or False, roles=roles or False, replied_user=False)
-
-
-def fit(text: str, limit: int) -> str:
-    """text cut to at most limit characters (with "…", unlike core.utils.shorten, never past limit)."""
-    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 # Discord's limit on a command's description and on a choice's name and value

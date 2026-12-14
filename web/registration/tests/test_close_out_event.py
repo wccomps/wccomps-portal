@@ -15,6 +15,7 @@ from django.contrib.auth.models import User
 from django.db import OperationalError, connection
 from django.urls import reverse
 from django.utils import timezone
+from orange_team.models import OrangeCheck
 from packets.models import Packet
 from scoring.export import DATASETS
 from scoring.models import InjectScore, OrangeTeamScore, QuotientMetadataCache, RedTeamScore, ServiceScore
@@ -74,32 +75,16 @@ def _assert_nothing_written(event=None, scores=2):
         assert event.is_active and not event.is_finalized
 
 
-def test_live_card_needs_review_of_the_exact_school_before_mail_or_close_out(event, client, gold_team_user):
+def test_locked_roster_is_enough_for_live_scorecards_and_close_out(event):
     from scoring.dispatch import dispatch_overview
 
     event.roster_state = Event.RosterState.LEGACY
     event.save(update_fields=["roster_state"])
-    preview = close_out_capture(event).preview(event)
-    assignment = event.team_assignments.get(team__team_number=1)
-    assignment.needs_score_review = True
-    assignment.save(update_fields=["needs_score_review"])
-    with pytest.raises(CloseOutError, match="Verify"):
-        close_out_event(event, "gold", preview=preview, roster_reviewed=True)
-    _assert_nothing_written(event)
-    assert not dispatch_overview().rows[0].can_send_team
-
-    client.force_login(gold_team_user)
-    url = reverse("registration_event_detail", args=[event.pk])
-    token = client.get(url).context["score_review"]
-    School.objects.filter(pk=assignment.school_id).update(name="Corrected School")
-    client.post(url, {"score_review": token})
-    assert event.team_assignments.get(pk=assignment.pk).needs_score_review
-    current = client.get(url).context["score_review"]
-    for _ in range(2):
-        client.post(url, {"score_review": current})
-    assert AuditLog.objects.filter(action="score_owners_verified", target_id=event.pk).count() == 1
+    assignments = set(event.team_assignments.values_list("school_id", "team__team_number"))
     assert dispatch_overview().rows[0].can_send_team
-    assert close_reviewed_event(event, "gold").results == 2
+    preview = close_out_capture(event).preview(event)
+    assert close_out_event(event, "gold", preview=preview, roster_reviewed=False).results == 2
+    assert set(event.results.values_list("school_id", "team_number")) == assignments
 
 
 def test_close_out_freezes_wipes_closes_and_queues_the_cleanup(event):
@@ -306,11 +291,17 @@ def test_a_close_out_while_a_start_or_stop_runs_is_refused(event):
     _assert_nothing_written(event)
 
 
-def test_a_finding_for_an_unassigned_team_does_not_silently_close_a_frozen_event(event):
+@pytest.mark.parametrize("category", ["red", "orange"])
+def test_a_score_for_an_unassigned_team_does_not_silently_close_a_frozen_event(event, category):
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.FROZEN)
     unlisted = Team.objects.create(team_number=3, team_name="Team 03", is_active=True)
-    finding = RedTeamScore.objects.create(points_per_team=Decimal(10), submitted_by=User.objects.create_user("red"))
-    finding.affected_teams.add(unlisted)
+    grader = User.objects.create_user("grader")
+    if category == "orange":
+        check = OrangeCheck.objects.create(title="Synthetic check", max_points=10)
+        check.assignments.create(team=unlisted, user=grader, status="approved", score=0)
+    else:
+        finding = RedTeamScore.objects.create(points_per_team=Decimal(10), submitted_by=grader)
+        finding.affected_teams.add(unlisted)
 
     with pytest.raises(CloseOutError, match="Team 3 has scores but no school.*reconcile the unmatched scores"):
         close_reviewed_event(event, "gold")

@@ -200,7 +200,7 @@ def check_list(request: HttpRequest) -> HttpResponse:
         checks = [c for c in checks if c.state_at(now) == filters["status"]]
 
     checkins = list(OrangeCheckIn.objects.filter(is_active=True).select_related("user").order_by("checked_in_at"))
-    by_user: dict[int, list[OrangeAssignment]] = defaultdict(list)
+    by_user: dict[int | None, list[OrangeAssignment]] = defaultdict(list)
     for assignment in (
         OrangeAssignment.objects.filter(user_id__in=[ci.user_id for ci in checkins])
         .unfinished()
@@ -667,7 +667,7 @@ def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse
             messages.error(request, SCHOOL_LIST_BUSY)
             return redirect("orange_team:review_queue")
         assignment = get_object_or_404(
-            OrangeAssignment.objects.select_for_update(of=("self",)).select_related("orange_check", "team", "user"),
+            OrangeAssignment.objects.select_for_update(of=("self",)).select_related("orange_check", "team"),
             pk=assignment_id,
         )
         if problem := roster.approve_assignment(assignment, user):
@@ -692,9 +692,7 @@ def assignment_bulk_approve(request: HttpRequest) -> HttpResponse:
         return bulk_approve(
             request,
             field_name="assignment_ids",
-            queryset=OrangeAssignment.objects.filter(status__in=OrangeAssignment.APPROVABLE_STATUSES)
-            .select_related("orange_check", "user")
-            .order_by("pk"),
+            queryset=OrangeAssignment.objects.filter(status__in=OrangeAssignment.APPROVABLE_STATUSES).order_by("pk"),
             redirect_url="orange_team:review_queue",
             item_label="assignment",
             on_item=lambda assignment: roster.approve_assignment(assignment, user),
@@ -761,7 +759,7 @@ def export_scores(request: HttpRequest) -> HttpResponse:
                 a.orange_check.title,
                 a.team.team_number,
                 a.team.team_name,
-                a.user.username,
+                a.user.username if a.user else "",
                 a.score or 0,
                 a.orange_check.max_score,
                 a.evaluator_notes,

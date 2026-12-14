@@ -9,13 +9,8 @@ from discord.ext import commands
 from django.conf import settings
 
 from bot.ticket_input import file_ticket
-from bot.utils import (
-    DISCORD_EMBED_DESCRIPTION_CHAR_LIMIT,
-    DISCORD_SELECT_OPTION_LIMIT,
-    fit,
-    fit_lines,
-)
-from core.utils import run_blocking
+from bot.utils import DISCORD_EMBED_DESCRIPTION_CHAR_LIMIT, DISCORD_SELECT_OPTION_LIMIT, fit_lines
+from core.utils import fit, run_blocking
 from ticketing.models import TicketCategory
 
 logger = logging.getLogger(__name__)

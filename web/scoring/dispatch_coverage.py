@@ -5,7 +5,7 @@ from django.db.models import Prefetch, prefetch_related_objects
 from registration.models import Event
 
 from .calculator import get_leaderboard
-from .dispatch import current_delivery_address_keys, scorecard_address_key
+from .dispatch import current_delivery_history
 from .models import ScorecardAttempt, ScorecardDelivery, ScorecardRecipient
 
 
@@ -38,40 +38,31 @@ def dispatch_coverage(event: Event, *, ranked: Set[tuple[int | None, int]] | Non
         for card in ScorecardDelivery.objects.filter(dispatch__event=event).only("school_id", "team_id", "team_number")
         if (card.school_id, card.team_number) in ranked
     ]
-    deliveries = {card.pk: card.school_id for card in cards}
-    attempts = attempts.filter(recipient__delivery_id__in=deliveries)
-    latest: dict[tuple[int, str], tuple[str, str]] = {}
-    accepted: dict[tuple[int, str], str] = {}
-    # Attempts keep the reviewed spelling; match them to recipients by the exact SMTP destination.
-    for delivery, address, status, resolution, fingerprint in (
-        attempts.order_by("-pk")
-        .values_list("recipient__delivery_id", "address", "status", "reconciliation", "payload__fingerprint")
-        .iterator()
-    ):
-        key = (delivery, scorecard_address_key(address))
-        recorded_status = resolution or status
-        latest.setdefault(key, (recorded_status, fingerprint))
-        # A refused resend does not take back an earlier acceptance of the same content.
-        if recorded_status == ScorecardAttempt.Status.ACCEPTED:
-            accepted.setdefault(key, fingerprint)
-    coverage = DispatchCoverage(untracked=len(ranked) - len(deliveries))
-    addressed = set()
-    prefetch_related_objects(cards, Prefetch("recipients", queryset=ScorecardRecipient.objects.order_by("pk")))
-    keys = current_delivery_address_keys(cards)
-    for key in keys:
-        delivery, _ = key
-        addressed.add(delivery)
-        delivered = accepted.get(key)
-        if delivered is not None:
-            coverage.accepted.setdefault(deliveries[delivery], set()).add(delivered)
-        outcome = latest.get(key)
-        if outcome is None or (
-            outcome[0] != ScorecardAttempt.Status.ACCEPTED
-            and not (
-                outcome[0] in {ScorecardAttempt.Status.FAILED, ScorecardAttempt.Status.CANCELED}
-                and outcome[1] == delivered
-            )
-        ):
-            coverage.outstanding += 1
-    coverage.without_address = len(deliveries.keys() - addressed)
+    coverage = DispatchCoverage(untracked=len(ranked) - len(cards))
+    recipients = ScorecardRecipient.objects.order_by("pk").prefetch_related(
+        Prefetch(
+            "attempts",
+            queryset=attempts.select_related("payload").only(
+                "recipient_id", "address", "status", "reconciliation", "payload__fingerprint"
+            ),
+        )
+    )
+    prefetch_related_objects(cards, Prefetch("recipients", queryset=recipients))
+    for school_id, destinations in current_delivery_history(cards):
+        if not destinations:
+            coverage.without_address += 1
+        for history in destinations:
+            if history is None or history.accepted is None:
+                coverage.outstanding += 1
+                continue
+            delivered = history.accepted.payload.fingerprint
+            coverage.accepted.setdefault(school_id, set()).add(delivered)
+            latest = history.latest
+            status = latest.reconciliation or latest.status
+            # A refused resend does not take back an earlier acceptance of the same content.
+            if status != ScorecardAttempt.Status.ACCEPTED and not (
+                status in {ScorecardAttempt.Status.FAILED, ScorecardAttempt.Status.CANCELED}
+                and latest.payload.fingerprint == delivered
+            ):
+                coverage.outstanding += 1
     return coverage

@@ -248,7 +248,7 @@ CODE_EXCEPTIONS = {
     "*/management/commands/*:handle": "manage.py calls Command.handle",
     "*/management/commands/*:help": "manage.py help prints a command's help text",
     "*:clean_*": "Django form validation calls clean_<field>",
-    "*:has_*_permission": "Django admin calls its permission hooks",
+    "web/registration/models.py:LEGACY": "RosterState.choices validates the stored value of pre-lock events",
     "*:label_from_instance": "Django model choice fields call it for each option",
     "*:get_readonly_fields": "Django admin calls it on the change form",
     "*:abstract": DJANGO_MODEL_OPTION,

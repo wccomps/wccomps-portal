@@ -295,6 +295,8 @@ def sort_key(row: object, field: str) -> object:
     """The value a row sorts by for an order_by field, as the database orders it: a__b follows the relation, and a
     related row sorts by its model's default ordering, or its pk without one. The ticket pages list
     {"ticket": ticket, ...} rows; the event list wraps each event in an (event, ...) tuple."""
+    if isinstance(row, dict) and "ticket" not in row:
+        return row[field.rsplit("__", 1)[-1]]
     value = row[0] if isinstance(row, tuple) else row["ticket"] if isinstance(row, dict) else row
     for part in field.split("__"):
         value = getattr(value, part)

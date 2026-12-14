@@ -1,15 +1,19 @@
 """The packet admin can't set a packet's event or status: sending a packet records them."""
 
 from datetime import date
+from unittest.mock import patch
 
 import pytest
 from django.contrib.auth.models import User
+from django.contrib.messages import get_messages
+from django.core import mail
 from django.test import Client
 from django.urls import reverse
-from registration.models import Event, Season
+from registration.models import Event, School, Season
 
 from core.models import UserGroups
 from packets.models import Packet
+from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
 
@@ -68,6 +72,47 @@ def test_the_change_page_has_no_event_or_status_input(staff_client):
     assert packet.title == "Renamed"
     assert packet.status == "draft"
     assert packet.event is None
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("missing_address", [False, True])
+def test_distributing_from_admin_records_delivery_and_completion(staff_client, current_event, missing_address):
+    packet = _packet()
+    unselected = _packet("Unselected")
+    for number in (1, 2):
+        team = Team.objects.create(team_number=number, team_name=f"Team {number}", is_active=True)
+        SchoolInfo.objects.create(
+            team=team,
+            school=School.for_name(f"School {number}"),
+            contact_email="" if missing_address and number == 2 else f"team{number}@example.edu",
+            password="pw",
+        )
+
+    with patch("packets.services.enable_team_account"):
+        response = staff_client.post(
+            reverse("admin:packets_packet_changelist"),
+            {"action": "distribute_now", "_selected_action": [packet.pk]},
+        )
+
+    assert response.status_code == 302
+    warnings = [str(message) for message in get_messages(response.wsgi_request) if message.tags == "warning"]
+    assert warnings == ([f"{packet.title}: 1 email(s) failed."] if missing_address else [])
+    packet.refresh_from_db()
+    unselected.refresh_from_db()
+    assert packet.event == current_event
+    assert packet.actual_distribution_time is not None
+    assert packet.status == ("distributing" if missing_address else "completed")
+    assert unselected.status == "draft"
+    first, second = packet.distributions.all()
+    assert (first.team.team_number, first.email_status) == (1, "sent")
+    assert second.team.team_number == 2
+    if missing_address:
+        assert second.email_status == "failed"
+        assert second.email_error_message == "No email address for team 2"
+    else:
+        assert second.email_status == "sent"
+    expected = [["team1@example.edu"]] if missing_address else [["team1@example.edu"], ["team2@example.edu"]]
+    assert sorted(message.to for message in mail.outbox) == expected
 
 
 def test_marking_completed_completes_only_packets_being_sent(staff_client):

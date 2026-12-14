@@ -17,7 +17,6 @@ django.setup()
 
 from portal.required import refuse_to_start
 
-from core.heartbeat import beat, beat_for
 from core.worker_tasks import WorkerQueueProcessor
 from worker.jobs import competition_timer_loop, group_refresh_loop, quotient_sync_loop, session_cleanup_loop
 
@@ -25,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 async def run() -> None:
-    queue = WorkerQueueProcessor(on_start=beat_for, on_pass=beat)
+    queue = WorkerQueueProcessor()
     async with asyncio.TaskGroup() as group:
         group.create_task(competition_timer_loop())
         group.create_task(group_refresh_loop())

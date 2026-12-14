@@ -29,7 +29,7 @@ from django.urls import reverse
 from django.utils import timezone
 from hypothesis import given
 from hypothesis import strategies as st
-from orange_team.admin import _AssignmentAdminForm, _grading_roster
+from orange_team.admin import _AssignmentAdminForm, _grading_version
 from orange_team.forms import (
     AssignmentRejectForm,
     CriterionForm,
@@ -47,7 +47,6 @@ from registration.forms import (
     NewEventFields,
     RegistrationForm,
     RejectRegistrationForm,
-    ScoreReviewForm,
     SeasonForm,
     ShownSchoolForm,
 )
@@ -671,7 +670,6 @@ CASES = [
         ),
     ),
     FormCase(RejectRegistrationForm, use=lambda w, f: w.registration.reject(f.cleaned_data["reason"])),
-    FormCase(ScoreReviewForm, use=lambda w, f: f.confirms("a" * 64), examples=({"score_review": "a" * 64},)),
     FormCase(ShownSchoolForm, use=lambda w, f: School.objects.filter(pk=f.expected_school_id()).exists()),
     FormCase(
         NewEventFields,
@@ -796,9 +794,8 @@ CASES = [
                 "team": str(w.pending.team_id),
                 "user": str(w.pending.user_id),
                 "orange_check": str(w.pending.orange_check_id),
-                "status": "pending",
                 "score": "0",
-                "roster": _grading_roster(),
+                "roster": _grading_version(w.pending),
             },
         ),
     ),

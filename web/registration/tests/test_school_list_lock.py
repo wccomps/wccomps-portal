@@ -296,7 +296,7 @@ def test_resending_failed_emails_takes_the_lock(_send, team):
     packet = _sent_packet(team)
 
     with CaptureQueriesContext(connection) as queries:
-        list(PacketDistributionService().stream_resend_failed(packet))
+        list(PacketDistributionService().stream_resend(packet, "failed"))
 
     _assert_locks_before_reading_the_open_event(queries)
 

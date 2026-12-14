@@ -9,8 +9,8 @@ from html import unescape
 import pytest
 from django.core.exceptions import ValidationError
 from django.db import OperationalError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
 from django.template.loader import render_to_string
-from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import strip_tags
 from orange_team.models import OrangeCheck, OrangeCheckCriterion
@@ -139,22 +139,29 @@ def _settle(status: ScorecardAttempt.Status, address: str | None = None) -> Scor
     return attempt
 
 
-def test_verifying_a_school_does_not_reuse_a_pre_review_card(event, client, gold_team_user):
+@pytest.mark.parametrize("flagged", [True, False])
+def test_upgrade_keeps_prior_attempts_and_recaptures_only_flagged_bulk_copies(event, flagged):
     assert _bulk(event, dispatch_overview().roster_token) == 1
     first = _settle(ScorecardAttempt.Status.ACCEPTED)
-    event.team_assignments.update(needs_score_review=True)
-    ServiceScore.objects.update(service_points=Decimal("250"))
+    ServiceScore.objects.update(service_points=250)
     SchoolInfo.objects.update(secondary_email=SECONDARY)
-    assert not _row().bulk_recipients
 
-    client.force_login(gold_team_user)
-    roster = reverse("registration_event_detail", args=[event.pk])
-    client.post(roster, {"score_review": client.get(roster).context["score_review"]})
+    latest = MigrationExecutor(connection).loader.graph.leaf_nodes()
+    try:
+        apps = MigrationExecutor(connection).migrate([("registration", "0020_review_score_owners")]).apps
+        assignments = apps.get_model("registration", "EventTeamAssignment").objects
+        assignments.filter(event_id=event.pk).update(needs_score_review=flagged)
+    finally:
+        MigrationExecutor(connection).migrate(latest)
+
     assert _bulk(event, dispatch_overview().roster_token) == 1
     second = ScorecardAttempt.objects.get(status=ScorecardAttempt.Status.QUEUED)
     assert second.address == SECONDARY
-    assert "Total Score: 250.00" in second.payload.text_body
-    assert "Total Score: 400.00" in ScorecardAttempt.objects.get(pk=first.pk).payload.text_body
+    assert f"Total Score: {250 if flagged else 400}.00" in second.payload.text_body
+    original = ScorecardAttempt.objects.get(pk=first.pk)
+    assert original.status == ScorecardAttempt.Status.ACCEPTED
+    assert original.payload_id == first.payload_id
+    assert "Total Score: 400.00" in original.payload.text_body
 
 
 @pytest.mark.parametrize("roster_state", LOCKED_ROSTER_STATES)
@@ -850,22 +857,18 @@ def test_partial_official_cohort_never_sends_live_cards_for_omitted_schools(
     ServiceScore.objects.create(team=other, service_points=Decimal(275))
     event = setup_event
     Event.objects.filter(pk=event.pk).update(roster_state=roster_state)
-    event.team_assignments.filter(team__team_number=1).update(needs_score_review=True)
     overview = dispatch_overview()
     assert overview.rows[1].can_send_team
     standings = compute_standings()
-    blocked = overview.rows[0]
-    with pytest.raises(DispatchConflictError, match="Verify the school"):
-        _team_action(event, blocked)
-    assert not blocked.bulk_recipients
-    assert _bulk(event, overview.roster_token) == 1
+    saved, other_row = overview.rows
+    _team_action(event, other_row)
     assert _settle(ScorecardAttempt.Status.ACCEPTED).address == SECONDARY
     token_before_result = dispatch_overview().roster_token
-    standing = next(score for score in standings if score.team.team_number == blocked.team_number)
+    standing = next(score for score in standings if score.team.team_number == saved.team_number)
     EventResult.objects.create(
         event=event,
-        school_id=blocked.school_id,
-        team_number=blocked.team_number,
+        school_id=saved.school_id,
+        team_number=saved.team_number,
         rank=standing.rank,
         total_score=standing.total_score,
         scorecard=serialize_scorecard(build_scorecard_context(standing, standings)),

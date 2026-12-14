@@ -6,6 +6,7 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
 from django.db.models import Q, QuerySet, Sum
 from django.http import Http404
+from orange_team.models import OrangeAssignment
 
 from team.models import Team
 from ticketing.models import Ticket
@@ -120,6 +121,15 @@ def _raw_scores(teams: list[Team]) -> dict[int, _RawScores]:
         raw[team_id]["inject"] = total.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
     for team_id, total in approved_totals(OrangeTeamScore, "team", "points_awarded").items():
         raw[team_id]["orange"] = total
+    for team_id, total in (
+        OrangeAssignment.objects.published()
+        .filter(team_id__in=team_ids)
+        .order_by()
+        .values("team_id")
+        .annotate(total=Sum("score", default=0))
+        .values_list("team_id", "total")
+    ):
+        raw[team_id]["orange"] += total
     for team_id, total in approved_totals(RedTeamScore, "affected_teams", "points_per_team").items():
         raw[team_id]["red"] = zero - total
     for team_id, total in approved_totals(IncidentReport, "team", "points_returned").items():

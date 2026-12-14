@@ -12,9 +12,9 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from bot.tests.discord_fakes import competition_thread
-from bot.utils import DISCORD_MESSAGE_CHAR_LIMIT, fit
+from bot.utils import DISCORD_MESSAGE_CHAR_LIMIT
 from core.task_queue import TaskProgress
-from core.utils import split_message
+from core.utils import fit, split_message
 
 
 @given(st.text(alphabet=st.characters(codec="utf-8") | st.just("\n"), max_size=7000))

@@ -36,13 +36,17 @@ def test_the_comment_poll_swaps_only_when_a_comment_arrives(live_server, pw_brow
         region.evaluate(WATCH)
 
         def poll():
+            region.evaluate("""region => {
+                window.commentsPollDone = false;
+                region.addEventListener('htmx:afterRequest', () => { window.commentsPollDone = true; }, {once: true});
+            }""")
             with page.expect_response(lambda r: "/dynamic/?comments_version=" in r.url) as response:
                 page.clock.run_for("00:31")
+            page.wait_for_function("window.commentsPollDone")
             return response.value
 
         quiet = poll()
         assert quiet.status == 204
-        page.wait_for_timeout(200)
         assert page.evaluate("window.regionMutations") == 0
 
         TicketComment.objects.create(ticket=ticket, author=viewer, comment_text="Box is back up")

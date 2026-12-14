@@ -12,10 +12,6 @@ DISCORD_TIMESTAMP_RE = re.compile(r"<t:(-?\d+)(?::[tTdDfFR])?>")
 MENTION_RE = re.compile(r"@(?=\*)")
 
 
-def fit(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
 def zulip_time(moment: datetime) -> str:
     """The time in each reader's own timezone."""
     return f"<time:{moment.astimezone(UTC).isoformat()}>"

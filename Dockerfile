@@ -30,8 +30,7 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN --mount=from=uv,source=/uv,target=/bin/uv \
     UV_PYTHON_DOWNLOADS=never uv sync --frozen --no-dev --no-build
 
-COPY web/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+COPY --chmod=0755 web/entrypoint.sh /entrypoint.sh
 
 COPY bot/ ./bot/
 COPY chat/ ./chat/

@@ -158,7 +158,9 @@ def _teams_with_evidence(sources: tuple[_EvidenceSource, ...]) -> QuerySet[Team]
 
 def scored_teams() -> QuerySet[Team]:
     """Teams whose live score rows must be covered by Close Out."""
-    return _teams_with_evidence(_score_sources(OuterRef("pk")))
+    return _teams_with_evidence(
+        (*_score_sources(OuterRef("pk")), (OrangeAssignment.objects.published().filter(team=OuterRef("pk")), ()))
+    )
 
 
 def teams_with_scoring_evidence() -> QuerySet[Team]:
@@ -185,16 +187,11 @@ def freeze_roster(event: Event) -> str:
     """Freeze the setup roster under the school list lock, or explain why Start cannot proceed."""
     lock_scoring_evidence()
 
-    assignments = event.team_assignments
-    earlier = teams_with_scoring_evidence()
-    if earlier.exclude(pk__in=assignments.values("team_id")).exists():
+    if teams_with_scoring_evidence().exclude(pk__in=event.team_assignments.values("team_id")).exists():
         return (
             "Some teams with scoring or incident activity have no school in this event. "
             "Reconcile those slots before starting."
         )
-    if not event.results.exists():
-        tickets = Ticket.objects.filter(team=OuterRef("team_id"))
-        assignments.filter(Q(team_id__in=earlier.values("pk")) | Exists(tickets)).update(needs_score_review=True)
     event.roster_state = Event.RosterState.FROZEN
     event.save(update_fields=["roster_state", "updated_at"])
     return ""

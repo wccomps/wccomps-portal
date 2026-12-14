@@ -104,6 +104,11 @@ def format_competition_time(moment: datetime) -> str:
     return f"{local.strftime('%b')} {local.day}, {local.year}, {time_str}"
 
 
+def fit(text: str, limit: int) -> str:
+    """Cut text to at most limit characters, including the ellipsis if cut."""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def shorten(text: str, limit: int) -> str:
     """A preview of the text: its first `limit` characters, back to the last whitespace in their second half (inside a
     word when there is none), then "..." and a ")" for each parenthesis the cut left open. truncatechars and

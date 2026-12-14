@@ -16,6 +16,7 @@ from django.db import transaction
 from django.db.models import Model, Q, QuerySet
 from django.utils import timezone
 
+from core.heartbeat import beat, beat_for
 from core.models import QueuedTask
 from core.queued_tasks import BACKEND_TASKS, PermanentTaskError, TaskPayload
 from core.task_backends import TaskBackend
@@ -105,15 +106,11 @@ async def _target[M: Model](queryset: QuerySet[M], **lookup: object) -> M:
         raise PermanentTaskError(f"{queryset.model.__name__} {lookup} does not exist") from None
 
 
-def _nothing(*_args: object) -> None:
-    pass
-
-
 class QueueProcessor[P: TaskPayload](ABC):
-    """Runs the pending rows of one backend. on_start is called with heartbeat_name in the loop's own asyncio task
-    before its first poll, and on_pass after each poll and each task, so the process hosting the loop can tie them to
-    its liveness heartbeat. P is the payload groups core.queued_tasks.BACKEND_TASKS gives the backend: a row of any
-    other type fails at once."""
+    """Run one backend's pending rows and beat its heartbeat as polls and tasks make progress.
+
+    P is the payload groups core.queued_tasks.BACKEND_TASKS gives the backend: a row of any other type fails at once.
+    """
 
     backend: ClassVar[TaskBackend]
     heartbeat_name: ClassVar[str]
@@ -125,9 +122,8 @@ class QueueProcessor[P: TaskPayload](ABC):
     # These types can resume even after a lost claim or outcome write, regardless of age.
     RECOVERABLE_CLAIMS: ClassVar[tuple[str, ...]] = ()
 
-    def __init__(self, *, on_start: Callable[[str], None] = _nothing, on_pass: Callable[[], None] = _nothing) -> None:
-        self.on_start = on_start
-        self.on_pass = on_pass
+    def __init__(self, *, heartbeat_alive: Callable[[], bool] | None = None) -> None:
+        self._heartbeat_alive = heartbeat_alive
         self.task: asyncio.Task[None] | None = None
         self._interrupted_claims: set[int] = set()
 
@@ -155,7 +151,10 @@ class QueueProcessor[P: TaskPayload](ABC):
 
     async def run(self) -> None:
         """Recover stranded rows, then poll until cancelled; a failed poll is logged and the next one tried."""
-        self.on_start(self.heartbeat_name)
+        if self._heartbeat_alive is None:
+            beat_for(self.heartbeat_name)
+        else:
+            beat_for(self.heartbeat_name, self._heartbeat_alive)
         recovered = False
         while True:
             try:
@@ -226,14 +225,13 @@ class QueueProcessor[P: TaskPayload](ABC):
                 .order_by("created_at")[:batch]
             )
 
-        await self._process_batch(await get_pending_tasks())
+        tasks = await get_pending_tasks()
+        beat()
+        await self._process_batch(tasks)
 
     async def _process_batch(self, tasks: list[QueuedTask]) -> None:
-        self.on_pass()
-
         for task in tasks:
             await self._process_task(task)
-            self.on_pass()
 
     def _payload(self, task: QueuedTask) -> P:
         payload = task.typed_payload()
@@ -253,6 +251,7 @@ class QueueProcessor[P: TaskPayload](ABC):
             if task.task_type in self.RECOVERABLE_CLAIMS:
                 self._interrupted_claims.add(task.pk)
             raise
+        beat()
 
     async def _run_claimed_task(self, task: QueuedTask) -> None:
         try:

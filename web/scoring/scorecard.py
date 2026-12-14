@@ -8,8 +8,11 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TypedDict
 
+from orange_team.models import OrangeAssignment
+
 from .calculator import Standing, get_leaderboard
 from .models import InjectScore, OrangeTeamScore, RedTeamScore, ServiceDetail
+from .orange_scores import orange_score_rows
 
 
 @dataclass(frozen=True)
@@ -258,10 +261,11 @@ def build_scorecard_context(
 
     stats = _compute_scorecard_stats(score, standings, peer_context=peer_context)
 
-    orange_scores = (
-        OrangeTeamScore.objects.filter(team=team, is_approved=True)
-        .select_related("orange_check")
-        .order_by("description", "pk")
+    orange_scores = list(
+        orange_score_rows(
+            OrangeTeamScore.objects.filter(team=team, is_approved=True),
+            OrangeAssignment.objects.published().filter(team=team),
+        ).order_by("description", "source", "id")
     )
 
     return {
@@ -272,7 +276,7 @@ def build_scorecard_context(
         "red_total": sum(r.points_per_team for r in red_scores),
         "inject_total": sum(i["points"] for i in stats["inject_stats"]),
         "orange_scores": orange_scores,
-        "orange_total": sum(o.points_awarded for o in orange_scores),
+        "orange_total": sum(o["points_awarded"] for o in orange_scores),
         "service_total": sum(s["points"] for s in stats["service_stats"]),
         "service_sla_total": sum(s["sla_violations"] for s in stats["service_stats"]),
         "scaling": score.scaling,

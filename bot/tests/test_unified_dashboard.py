@@ -1,5 +1,6 @@
 """Tests for unified dashboard functionality."""
 
+import asyncio
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -18,44 +19,6 @@ from ticketing.models import Ticket
 @pytest.mark.django_db(transaction=True)
 class TestUnifiedDashboard:
     """Test unified dashboard functionality."""
-
-    async def test_start_creates_task(self) -> None:
-        """Test that start() creates background task."""
-        bot = AsyncMock(spec=discord.Client)
-        dashboard = UnifiedDashboard(bot)
-
-        with patch("asyncio.create_task") as mock_create_task:
-            mock_task = Mock()
-            mock_task.cancel = Mock()
-            mock_create_task.return_value = mock_task
-
-            dashboard.start()
-
-            assert dashboard.running is True
-            assert dashboard.task is mock_task
-            mock_create_task.assert_called_once()
-
-            # Close the coroutine that was passed to the mocked create_task
-            # to prevent "coroutine was never awaited" warning
-            coro = mock_create_task.call_args[0][0]
-            coro.close()
-
-            dashboard.stop()
-
-    async def test_stop_cancels_task(self) -> None:
-        """Test that stop() cancels background task."""
-        bot = AsyncMock(spec=discord.Client)
-        dashboard = UnifiedDashboard(bot)
-
-        mock_task = Mock()
-        mock_task.cancel = Mock()
-        dashboard.task = mock_task
-        dashboard.running = True
-
-        dashboard.stop()
-
-        assert dashboard.running is False
-        mock_task.cancel.assert_called_once()
 
     async def test_triggers_between_passes_cost_one_update(self) -> None:
         dashboard = UnifiedDashboard(AsyncMock(spec=discord.Client))
@@ -871,15 +834,24 @@ class TestDashboardMessage:
         dashboard.bot.wait_until_ready = AsyncMock()
         beats: list[str] = []
 
-        async def one_pass(_seconds: float) -> None:
-            dashboard.running = False
+        pass_finished = asyncio.Event()
+
+        async def wait_for_next_pass(_seconds: float) -> None:
+            pass_finished.set()
+            await asyncio.Future()
 
         monkeypatch.setattr(module, "recycle_db_connection", AsyncMock())
         monkeypatch.setattr("core.heartbeat.record", lambda name, _alive: beats.append(name))
         monkeypatch.setattr(module, "log_to_ops_channel", AsyncMock())
-        monkeypatch.setattr(module.asyncio, "sleep", one_pass)
-        dashboard.running = True
+        monkeypatch.setattr(module.asyncio, "sleep", wait_for_next_pass)
 
-        await dashboard._dashboard_loop()
+        dashboard.start()
+        try:
+            await asyncio.wait_for(pass_finished.wait(), timeout=2)
+        finally:
+            dashboard.stop()
+            assert dashboard.task is not None
+            with pytest.raises(asyncio.CancelledError):
+                await dashboard.task
 
         assert beats == ["dashboard"]

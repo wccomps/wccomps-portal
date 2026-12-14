@@ -13,10 +13,9 @@ from bot.utils import (
     add_field,
     choices,
     find_team,
-    fit,
     log_to_ops_channel,
 )
-from core.utils import run_blocking
+from core.utils import fit, run_blocking
 from team.models import MAX_TEAMS
 from ticketing.access import TICKET_STAFF
 from ticketing.models import Ticket, TicketCategory, TicketHistory

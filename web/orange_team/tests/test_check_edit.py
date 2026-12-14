@@ -13,9 +13,11 @@ from django.test import Client
 from registration.locks import SCHOOL_LIST_BUSY, school_list_lock
 from registration.models import Event, School
 from scoring.models import OrangeTeamScore
+from scoring.views.leaderboard import _scorecard_context
 
 from orange_team.forms import extract_criteria
 from orange_team.models import OrangeAssignment, OrangeAssignmentResult, OrangeCheck, OrangeCheckCriterion
+from orange_team.services import update_check_criteria
 from team.models import Team
 
 pytestmark = pytest.mark.django_db
@@ -70,8 +72,7 @@ def test_edit_recomputes_started_scores(gold_team_user, current_event, graded_ch
     client = Client()
     client.force_login(gold_team_user)
     client.post(f"/orange-team/assignments/{assignment.pk}/approve/")
-    score = OrangeTeamScore.objects.get(orange_check=check, team=assignment.team)
-    assert (assignment.score, int(score.points_awarded)) == (8, 8)
+    assert _scorecard_context(assignment.team.team_number)["orange_total"] == 8
 
     team2 = Team.objects.create(team_number=5, team_name="Team 05")
     sub = OrangeAssignment.objects.create(orange_check=check, user=gold_team_user, team=team2, status="submitted")
@@ -108,13 +109,15 @@ def test_edit_recomputes_started_scores(gold_team_user, current_event, graded_ch
     assignment.refresh_from_db()
     sub.refresh_from_db()
     in_prog.refresh_from_db()
-    score.refresh_from_db()
+    approved = _scorecard_context(assignment.team.team_number)
     assert assignment.score == 10
     assert sub.score == 10
     assert in_prog.score == 10
-    assert int(score.points_awarded) == 10
-    assert score.description == "Check: Phones (updated)"
-    assert OrangeTeamScore.objects.filter(orange_check=check, team=assignment.team).count() == 1
+    assert [(row["description"], row["points_awarded"]) for row in approved["orange_scores"]] == [
+        ("Check: Phones (updated)", 10)
+    ]
+    assert _scorecard_context(team2.team_number)["orange_scores"] == []
+    assert _scorecard_context(team3.team_number)["orange_scores"] == []
 
 
 @pytest.mark.parametrize(
@@ -131,14 +134,6 @@ def test_rubric_edit_of_unrostered_assignment_is_atomic(
     assignment.save(update_fields=["status", "score"])
     if not graded:
         assignment.results.update(met=False)
-    if status == "approved":
-        OrangeTeamScore.objects.create(
-            orange_check=check,
-            team=assignment.team,
-            description="Check: Phones",
-            points_awarded=8,
-            is_approved=True,
-        )
     current_event.roster_state = Event.RosterState.FROZEN
     current_event.save(update_fields=["roster_state"])
     client.force_login(gold_team_user)
@@ -167,8 +162,6 @@ def test_rubric_edit_of_unrostered_assignment_is_atomic(
         assert list(check.criteria.values_list("pk", "points")) == [(keep.pk, 5), (drop.pk, 3)]
         assert _results(check) == {"Polite": True, "Fast": True}
         assert (assignment.status, assignment.score) == (status, None if status == "pending" else 8)
-        if status == "approved":
-            assert list(check.orange_scores.values_list("description", "points_awarded")) == [("Check: Phones", 8)]
 
 
 @pytest.mark.parametrize("rostered", [False, True], ids=["omitted", "rostered"])
@@ -179,7 +172,7 @@ def test_rubric_edit_checks_linked_manual_scores(client, gold_team_user, current
     check = OrangeCheck.objects.create(title="Phones")
     criterion = OrangeCheckCriterion.objects.create(orange_check=check, label="Polite", points=5)
     score = OrangeTeamScore.objects.create(
-        orange_check=check, team=team, description="Check: Phones", points_awarded=3, is_approved=True
+        orange_check=check, team=team, description="Custom text", points_awarded=3, is_approved=True
     )
     current_event.roster_state = Event.RosterState.FROZEN
     current_event.save(update_fields=["roster_state"])
@@ -200,11 +193,67 @@ def test_rubric_edit_checks_linked_manual_scores(client, gold_team_user, current
     assert score.points_awarded == 3
     if rostered:
         assert response.status_code == 302
-        assert (check.title, score.description, score.max_points) == ("Phones (updated)", "Check: Phones (updated)", 7)
+        assert (check.title, score.description, score.max_points) == ("Phones (updated)", "Custom text", 7)
     else:
         assert response.status_code == 200
         assert b"Team 02 has no school in the locked event roster." in response.content
-        assert (check.title, score.description, score.max_points) == ("Phones", "Check: Phones", 5)
+        assert (check.title, score.description, score.max_points) == ("Phones", "Custom text", 5)
+
+
+def test_edit_compares_the_limit_to_the_locked_check(gold_team_user):
+    stale = OrangeCheck.objects.create(title="Phones", max_points=20)
+    OrangeCheck.objects.filter(pk=stale.pk).update(max_points=30)
+    team = Team.objects.create(team_number=4, team_name="Team 04")
+    award = stale.assignments.create(team=team, user=gold_team_user, status="approved", score=25)
+
+    assert update_check_criteria(stale, [], {"max_points": 20}) is None
+    award.refresh_from_db()
+    assert award.score == _scorecard_context(4)["orange_total"] == 20
+
+
+def test_historical_approval_prevents_only_grading_changes(client, gold_team_user, graded_check):
+    check, keep, drop = graded_check
+    assignment = check.assignments.get()
+    assignment.status = "approved"
+    assignment.score = 8
+    assignment.uses_historical_score = True
+    assignment.save()
+    recorded = OrangeTeamScore.objects.create(
+        orange_check=check,
+        team=assignment.team,
+        description="Historical award",
+        points_awarded=6,
+        is_approved=True,
+        approved_by=gold_team_user,
+    )
+    client.force_login(gold_team_user)
+    url = f"/orange-team/checks/{check.pk}/edit/"
+    fields = {
+        "title": "Phones (updated)",
+        "criterion_id_0": keep.pk,
+        "criterion_label_0": "Polite and calm",
+        "criterion_points_0": "5",
+        "criterion_id_1": drop.pk,
+        "criterion_label_1": "Fast",
+        "criterion_points_1": "3",
+    }
+    response = client.post(url, {**fields, "criterion_points_0": "10"})
+    assert b"historically approved scores" in response.content
+    check.refresh_from_db()
+    keep.refresh_from_db()
+    assert (check.title, keep.label, keep.points) == ("Phones", "Polite", 5)
+
+    assert client.post(url, fields).status_code == 302
+    keep.refresh_from_db()
+    assignment.refresh_from_db()
+    recorded.refresh_from_db()
+    assert (keep.label, assignment.score) == ("Polite and calm", 8)
+    assert (recorded.description, recorded.points_awarded, recorded.approved_by) == (
+        "Historical award",
+        6,
+        gold_team_user,
+    )
+    assert _scorecard_context(assignment.team.team_number)["orange_total"] == 6
 
 
 @pytest.mark.django_db(transaction=True)

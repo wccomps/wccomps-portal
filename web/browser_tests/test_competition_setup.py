@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.urls import reverse
 
 from core.tests.roles import role_user
 
@@ -111,5 +112,40 @@ def test_the_readiness_results_are_a_standard_table_with_result_badges(live_serv
             assert "button" in fix.get_attribute("class").split()
             assert page.locator(".btn, .btn-sm, .ms-auto").count() == 0
             assert not errors, errors
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize(
+    ("tail", "error"),
+    [
+        ('{"done":true,"success":true,"message":"Checks complete."}', None),
+        ("", "Stream ended unexpectedly"),
+        ('{"done":true,"success":true,"message":"Checks complete."}\n{"step":', "Readiness check failed:"),
+    ],
+    ids=["no-final-newline", "no-terminal-message", "truncated-after-terminal"],
+)
+def test_readiness_shows_a_summary_only_after_a_complete_stream(live_server, pw_browser, tail, error):
+    context = create_session_context(pw_browser, live_server, role_user("gold_team"))
+    page = context.new_page()
+    page.add_init_script("delete ReadableStream.prototype[Symbol.asyncIterator]")
+    try:
+        page.route("**" + reverse("admin_competition_apps"), lambda route: route.fulfill(json={"apps": []}))
+        page.route(
+            "**" + reverse("admin_competition_action"),
+            lambda route: route.fulfill(
+                content_type="application/x-ndjson",
+                body='{"step":"Scoring","severity":"pass","detail":"Résumé checked"}\n' + tail,
+            ),
+        )
+        page.goto(live_server.url + reverse("admin_competition_setup"))
+        page.get_by_role("button", name="Run Checks").click()
+        page.get_by_role("cell", name="Résumé checked").wait_for()
+        summary = page.get_by_text("Checks complete.", exact=True)
+        if error:
+            page.get_by_role("alert").filter(has_text=error).wait_for()
+            assert summary.count() == 0
+        else:
+            summary.wait_for()
     finally:
         context.close()

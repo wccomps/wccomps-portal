@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Literal, TypedDict
+from typing import Literal
 
 import discord
 from asgiref.sync import sync_to_async
@@ -21,7 +21,15 @@ from bot.utils import (
     send_parts,
     team_chat_channel,
 )
-from core.broadcast import AllTeams, Announcements, BroadcastTarget, Teams, target_teams
+from core.broadcast import (
+    AllTeams,
+    Announcements,
+    BroadcastProgress,
+    BroadcastState,
+    BroadcastTarget,
+    Teams,
+    target_teams,
+)
 from core.chat_notices import CompetitionStatus, status_card
 from core.heartbeat import beat
 from core.models import AuditLog, CompetitionConfig, QueuedAnnouncement
@@ -245,12 +253,9 @@ class _BroadcastStoppedError(Exception):
     pass
 
 
-class BroadcastState(TypedDict, total=False):
-    """A broadcast's progress: recipients reached, refused for good (with why), the counts, and the parts sent to each
-    recipient it failed on partway."""
+class DiscordBroadcastState(BroadcastState, total=False):
+    """Discord also records delivery counts and parts sent to each recipient it failed on partway."""
 
-    reached: list[int]
-    refused: dict[str, str]
     sent: int
     queued: int
     parts: dict[str, int]
@@ -262,17 +267,18 @@ type Recipient = tuple[int, str, Callable[[TaskProgress[StepsState]], Awaitable[
 
 
 async def deliver_broadcast(
-    guild: discord.Guild, target: BroadcastTarget, message: str, sender: str, progress: TaskProgress[BroadcastState]
+    guild: discord.Guild,
+    target: BroadcastTarget,
+    message: str,
+    sender: str,
+    progress: TaskProgress[DiscordBroadcastState],
 ) -> BroadcastResult:
     """Send a broadcast to each recipient, listing those it fails for; progress lets a retry try only the rest. Once
     its task no longer runs (asked before each team, and when queueing a team's copy) it stops: the teams not reached
     are listed as failed."""
     state = progress.state
-    reached, refused, parts = (
-        state.setdefault("reached", []),
-        state.setdefault("refused", {}),
-        state.setdefault("parts", {}),
-    )
+    recipients_done = BroadcastProgress(progress)
+    parts = state.setdefault("parts", {})
 
     def parts_sent(key: str) -> TaskProgress[StepsState]:
         async def save(part: StepsState) -> None:
@@ -284,7 +290,7 @@ async def deliver_broadcast(
     result = BroadcastResult()
     recipients = await _recipients(guild, target, message, sender, result, progress)
     for index, (key, label, deliver) in enumerate(recipients):
-        if key in reached or str(key) in refused:
+        if recipients_done.settled(key):
             continue
         try:
             if key != 0 and not await progress.still_running():
@@ -294,7 +300,7 @@ async def deliver_broadcast(
             result.failed += [
                 f"{rest_label} (not sent: the broadcast was stopped)"
                 for rest_key, rest_label, _ in recipients[index:]
-                if rest_key not in reached and str(rest_key) not in refused
+                if not recipients_done.settled(rest_key)
             ]
             break
         except Exception as e:
@@ -302,19 +308,17 @@ async def deliver_broadcast(
             reason = f"{label} ({shorten(str(e), 50)})"
             # NotFound is retried: a recreate may be replacing the team's channel
             if isinstance(e, discord.Forbidden | PermanentTaskError):
-                refused[str(key)] = reason
-                await progress.saved()
+                await recipients_done.refuse(key, reason)
             else:
                 result.failed.append(reason)
                 result.retryable = True
         else:
             parts.pop(str(key), None)
-            reached.append(key)
             state[delivery] = state.get(delivery, 0) + 1
-            await progress.saved()
+            await recipients_done.reach(key)
         beat()
     result.sent, result.queued = state.get("sent", 0), state.get("queued", 0)
-    result.failed += refused.values()
+    result.failed += recipients_done.refused.values()
     return result
 
 
@@ -324,7 +328,7 @@ async def _recipients(
     message: str,
     sender: str,
     result: BroadcastResult,
-    progress: TaskProgress[BroadcastState],
+    progress: TaskProgress[DiscordBroadcastState],
 ) -> list[Recipient]:
     async def to_announcements(parts: TaskProgress[StepsState]) -> Delivery:
         channel = guild.get_channel(settings.DISCORD_ANNOUNCEMENT_CHANNEL_ID)

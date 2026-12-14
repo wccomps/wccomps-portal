@@ -35,6 +35,20 @@ tasks its backend left half done (`recover_stranded` in `web/core/task_queue.py`
 first is still running and run it twice, and the worker's timer and sync loops would run twice too. Web can have
 several replicas.
 
+### Upgrading Orange grading
+
+Drain older processes before applying scoring migration 0056 and Orange migration 0013. Earlier approvals keep
+their recorded scores and descriptions. On checks that still have an assignment approved before the upgrade,
+you can edit labels but not scoring rules. Newly approved assignments count directly toward scores. In the
+Scoring export's `orange_checks` dataset, use the source and ID together to identify a score.
+
+If an earlier score for the same team and check blocks approval, compare the original grading records first.
+Keep the existing award if it already covers that work. Only for a separate adjustment, check **Independent
+adjustment** on the old score in Django admin, save and retry approval.
+
+Older readers omit assignment-only awards. Orange 0013 refuses reversal once such awards exist or an assignment
+has no assignee. Keep a pre-upgrade backup.
+
 ### With Docker Compose
 
 `docker-compose.yml` runs Postgres, web and the worker; the chat process is under the `chat` profile.
@@ -61,19 +75,26 @@ uses, so a flaw in the code that reads Discord and Zulip messages can't reach th
 
 ### Without Docker
 
-With Python 3.14 and [uv](https://docs.astral.sh/uv/), from the repository root, with the settings in the environment
-(the settings read the environment; nothing loads `.env` itself):
+Install Python 3.14 and [uv](https://docs.astral.sh/uv/), then run `uv sync --no-dev` from the repository root.
+In **each terminal**, start at the repository root and load the same environment (the app doesn't load `.env`):
 
 ```bash
-uv sync --no-dev
 set -a; . ./.env; set +a
 export PYTHONPATH="$PWD/web" BOT_HEARTBEAT_DIR="$PWD/run/heartbeat"
+```
+
+Prepare the database and static files, then start web:
+
+```bash
 (cd web && uv run python manage.py prepare_database && uv run python manage.py collectstatic --noinput)
 (cd web && uv run gunicorn portal.wsgi:application)   # web/gunicorn.conf.py binds 0.0.0.0:8000
-uv run python -m worker                               # in another shell
-uv run python -m chat                                 # in another shell
-uv run python -m core.health worker                   # exits 0 while the worker's heartbeats are fresh
 ```
+
+In separate terminals, after loading the environment above:
+
+- Start the worker with `uv run python -m worker`.
+- Start `uv run python -m chat` only if Discord or Zulip is configured.
+- To check the worker, run `uv run python -m core.health worker`. It exits 0 while the worker's heartbeats are fresh.
 
 WeasyPrint (scorecard PDFs) needs Pango, Cairo and GDK-Pixbuf from the system; the `Dockerfile` lists the Debian
 packages.
@@ -444,13 +465,17 @@ address and network access required by the relay. The relay must support SMTP AU
 `EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` on the worker. If the relay restricts senders by IP, check the
 worker's egress.
 
-**Scorecard delivery**
+#### Scorecard delivery
 
 Gold can queue eligible scorecards and resume paused deliveries from Scorecard Delivery. Upgrading does not queue
 new mail or resume paused deliveries; already queued mail can still go out. The old `SCORECARD_DELIVERY_ENABLED=false`
 setting no longer blocks submissions.
 
-Before mixing sender versions or rolling back a worker:
+The sender checklist below applies only to schema-compatible versions. Draining mail alone does not make a
+rollback safe. After registration migration 0021, older workers can still try to write the removed school
+verification flag at Start. See also [Upgrading Orange grading](#upgrading-orange-grading).
+
+Before mixing compatible sender versions or rolling back a compatible worker:
 
 1. Block all scorecard POSTs under `/scoring/`: `email-scorecards/send/`, `email-scorecards/resume/`,
    `team/<number>/scorecard/email/` and its `address/` and retired `send/` actions, and the retired
@@ -477,11 +502,15 @@ its original school in School Info. Add schools and automatic assignment skip sl
 After a school change, reload the grading page or repeat an interrupted sync after verifying the assignments.
 
 Before upgrading an open event, stop roster and score changes, Close Out and mail while replacing processes.
-If the event page flags team numbers, Gold must check those schools against the original competition roster
-before using live scores for mail or Close Out. Confirm only if all flagged assignments match. If any do not,
-keep the event open for reconciliation. Saved school cards do not require this step.
-Verification discards the bulk sender's reusable copy for each verified school and slot. It does not replace
-copies already queued or sent.
+Drain the old web, worker and chat processes. If upgrading from before registration migration 0020, stop at
+0020 before starting the new web process, whose entrypoint applies all pending migrations. With the new
+image in Compose, run `docker compose run --rm --entrypoint python web manage.py migrate registration 0020`;
+from a configured checkout, run `python web/manage.py migrate registration 0020`. Before continuing to 0021,
+compare flagged slots (`needs_score_review`) against the original roster and grading records. A roster
+locked at upgrade records the assignment then, not who earned earlier scores. Resolve differences before
+proceeding. Migration 0021
+removes the flag and clears reusable bulk copies for flagged assignments on the open event. Queued and previous
+attempts keep their original copies. Live cards use the locked school assignments.
 
 When closing live results without a locked roster, verify that the scores and feedback belong to the school
 shown for each team number. Type **schools verified** only after checking the grading records and roster.
@@ -496,7 +525,8 @@ and send the current card to every filled email field (up to ten), including ear
 Close Out prevents new sends. Queued jobs can finish and Gold can still resume paused attempts.
 
 On **Scorecard Delivery**, unresolved or paused requests can take priority over newer activity for the same
-mailbox. Counts describe the status shown, not lifetime deliveries. Editing an address affects only scorecard delivery.
+mailbox. Address totals cover only enabled addresses on the current roster, not inactive addresses or historical rows.
+Editing an address affects only scorecard delivery.
 **Accepted** means the relay acknowledged the message,
 not that it arrived in an inbox. If a send is interrupted after submission may have started, check the relay's
 records before reconciling it. Match the Message-ID when available; if the outcome is unclear, leave it unknown.

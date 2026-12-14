@@ -1,7 +1,6 @@
 """A ticket's Discord thread: finding it, and giving an open or claimed ticket one with its ticket message, team
 and assignee."""
 
-import asyncio
 import logging
 
 import discord
@@ -10,17 +9,16 @@ from django.conf import settings
 from django.db.models import Q
 
 from bot.ticket_dashboard import TicketActionView, format_ticket_embed
-from bot.utils import DISCORD_THREAD_NAME_CHAR_LIMIT, THREAD_AUTO_ARCHIVE_MINUTES, fit, team_chat_channel
+from bot.utils import DISCORD_THREAD_NAME_CHAR_LIMIT, THREAD_AUTO_ARCHIVE_MINUTES, team_chat_channel
 from core.auth_utils import get_user_team
 from core.queued_tasks import PermanentTaskError
+from core.utils import fit
 from team.models import DiscordLink
 from ticketing.models import Ticket
 
 logger = logging.getLogger(__name__)
 
 LIVE_STATUSES = (Ticket.STATUS_OPEN, Ticket.STATUS_CLAIMED)
-# How long a task whose thread lost the race waits for the winner's ticket message
-RACE_POLLS, RACE_POLL_SECONDS = 10, 0.5
 
 
 class NotATicketThreadError(PermanentTaskError):
@@ -54,23 +52,19 @@ async def ticket_thread(bot: discord.Client, ticket: Ticket) -> discord.Thread |
 
 
 async def ensure_ticket_thread(bot: discord.Client, guild: discord.Guild, ticket: Ticket) -> discord.Thread | None:
-    """The ticket's thread, created for an open or claimed ticket that has none; until its message ID is stored, the
-    team and assignee are added and the message posted or adopted. Needs ``ticket.team``."""
+    """Call only from the serial Discord queue, with ``ticket.team`` loaded."""
     thread = await ticket_thread(bot, ticket)
     if ticket.status not in LIVE_STATUSES:
         return thread
-    created = lost = False
     if thread is None:
-        thread, created = await _create_thread(bot, guild, ticket)
+        thread = await _create_thread(guild, ticket)
         if thread is None:
             return None
-        lost = not created
-    if ticket.discord_ticket_message_id:
-        return thread
-    found = None if created else await _find_ticket_message(bot, thread, ticket)
-    # Another task may be posting it; one slower than the wait still leads to two
-    if not created and not found and await _recorded_message_id(ticket, polls=RACE_POLLS if lost else 1):
-        return thread
+        found = None
+    else:
+        if ticket.discord_ticket_message_id:
+            return thread
+        found = await _find_ticket_message(bot, thread, ticket)
 
     for member_id in await _member_ids(ticket):
         member = guild.get_member(member_id)
@@ -119,31 +113,17 @@ async def _find_ticket_message(bot: discord.Client, thread: discord.Thread, tick
     return None
 
 
-async def _recorded_message_id(ticket: Ticket, polls: int) -> int | None:
-    for poll in range(polls):
-        if poll:
-            await asyncio.sleep(RACE_POLL_SECONDS)
-        await ticket.arefresh_from_db(fields=["discord_ticket_message_id"])
-        if ticket.discord_ticket_message_id:
-            break
-    return ticket.discord_ticket_message_id
-
-
 async def _store_ticket_message(ticket: Ticket, message_id: int) -> None:
     ticket.discord_ticket_message_id = message_id
     await Ticket.objects.filter(pk=ticket.pk).aupdate(discord_ticket_message_id=message_id)
 
 
-async def _create_thread(
-    bot: discord.Client, guild: discord.Guild, ticket: Ticket
-) -> tuple[discord.Thread | None, bool]:
-    """A new thread for the ticket, and whether it is the one stored: when another task stored one meanwhile,
-    that thread is the ticket's and the new one is deleted."""
+async def _create_thread(guild: discord.Guild, ticket: Ticket) -> discord.Thread | None:
     team = ticket.team
     chat_channel = team_chat_channel(guild, team)
     if not chat_channel:
         logger.warning(f"No chat channel found for {team.team_name} (category {team.discord_category_id})")
-        return None, False
+        return None
     thread = await chat_channel.create_thread(
         name=fit(
             f"{ticket.ticket_number}: Team {team.team_number:02d}, {ticket.title}", DISCORD_THREAD_NAME_CHAR_LIMIT
@@ -151,18 +131,12 @@ async def _create_thread(
         auto_archive_duration=THREAD_AUTO_ARCHIVE_MINUTES,
         invitable=False,
     )
-    stored = await Ticket.objects.filter(pk=ticket.pk, discord_thread_id__isnull=True).aupdate(
-        discord_thread_id=thread.id, discord_ticket_message_id=None
-    )
-    if stored:
-        ticket.discord_thread_id, ticket.discord_ticket_message_id = thread.id, None
-        # A claim made while the thread was being created
-        await ticket.arefresh_from_db(fields=["assigned_to"])
-        logger.info(f"Created thread {thread.id} for ticket #{ticket.ticket_number}")
-        return thread, True
-    await thread.delete()
-    await ticket.arefresh_from_db(fields=["discord_thread_id", "discord_ticket_message_id"])
-    return await ticket_thread(bot, ticket), False
+    await Ticket.objects.filter(pk=ticket.pk).aupdate(discord_thread_id=thread.id, discord_ticket_message_id=None)
+    ticket.discord_thread_id, ticket.discord_ticket_message_id = thread.id, None
+    # A claim made while the thread was being created
+    await ticket.arefresh_from_db(fields=["assigned_to"])
+    logger.info(f"Created thread {thread.id} for ticket #{ticket.ticket_number}")
+    return thread
 
 
 @sync_to_async

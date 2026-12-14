@@ -4,6 +4,7 @@ from django.test import Client
 from django.utils import timezone
 from registration.models import Event, School
 from scoring.models import OrangeTeamScore
+from scoring.views.leaderboard import _scorecard_context
 
 from core.models import UserGroups
 from orange_team.models import (
@@ -18,7 +19,7 @@ pytestmark = pytest.mark.django_db
 
 
 class TestAssignmentApprove:
-    def test_approve_creates_score(self) -> None:
+    def test_approval_adds_to_an_independent_check_adjustment(self) -> None:
         lead = User.objects.create_user(username="gold1", password="test")
         UserGroups.objects.create(user=lead, authentik_id="g1", groups=["WCComps_GoldTeam"])
         orange = User.objects.create_user(username="orange1")
@@ -29,6 +30,13 @@ class TestAssignmentApprove:
             orange_check=check, user=orange, team=team, status="submitted", score=5
         )
         OrangeAssignmentResult.objects.create(assignment=assignment, criterion=c1, met=True)
+        adjustment = OrangeTeamScore.objects.create(
+            team=team,
+            orange_check=check,
+            description="Independent adjustment",
+            points_awarded=2,
+            is_approved=True,
+        )
         client = Client()
         client.force_login(User.objects.get(username="gold1"))
         response = client.post(f"/orange-team/assignments/{assignment.pk}/approve/")
@@ -36,10 +44,15 @@ class TestAssignmentApprove:
         assignment.refresh_from_db()
         assert assignment.status == "approved"
         assert assignment.reviewed_by == lead
-        score = OrangeTeamScore.objects.get(team=team)
-        assert score.points_awarded == 5
-        assert score.max_points == 5
-        assert score.is_approved
+        assert assignment.reviewed_at is not None
+        context = _scorecard_context(team.team_number)
+        assert context["orange_total"] == context["score"].scaling["orange_raw"] == 7
+        assert [(row["description"], row["points_awarded"], row["max_points"]) for row in context["orange_scores"]] == [
+            ("Check: Test", 5, 5),
+            ("Independent adjustment", 2, 5),
+        ]
+        adjustment.refresh_from_db()
+        assert adjustment.description == "Independent adjustment" and adjustment.points_awarded == 2
 
     def test_non_lead_cannot_approve(self) -> None:
         user = User.objects.create_user(username="orange1", password="test")
@@ -82,7 +95,7 @@ class TestAssignmentApprove:
         assert (a1.status, a1.reviewed_by) == ("approved", lead)
         assert (a2.status, a2.reviewed_by) == ("approved", lead)
         assert a3.status == "in_progress"
-        assert dict(OrangeTeamScore.objects.values_list("team__team_number", "points_awarded")) == {1: 8, 2: 6}
+        assert dict(OrangeAssignment.objects.published().values_list("team__team_number", "score")) == {1: 8, 2: 6}
 
 
 @pytest.mark.parametrize("bulk", [False, True], ids=["single", "bulk"])
@@ -113,7 +126,8 @@ def test_approval_refuses_submitted_work_for_an_omitted_slot(
     assert b"no school in the locked event roster" in response.content
     stale.refresh_from_db()
     assert (stale.status, stale.reviewed_by_id) == ("submitted", None)
-    assert list(OrangeTeamScore.objects.values_list("team_id", flat=True)) == ([included.pk] if bulk else [])
+    published = list(OrangeAssignment.objects.published().values_list("team_id", flat=True))
+    assert published == ([included.pk] if bulk else [])
 
 
 class TestAssignmentReject:

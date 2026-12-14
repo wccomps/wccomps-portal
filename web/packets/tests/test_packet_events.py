@@ -102,6 +102,7 @@ def test_distribute_packet_stamps_the_open_event(current_event):
 
     packet.refresh_from_db()
     assert packet.event == current_event
+    assert packet.status == "completed"
 
 
 def test_distribute_packet_with_no_open_event_is_refused():
@@ -139,7 +140,7 @@ def test_resending_an_earlier_events_packet_is_refused(current_event, team_1):
     packet = _packet(earlier)
     PacketDistribution.objects.create(packet=packet, team=team_1, email_status="failed")
 
-    result = json.loads(list(PacketDistributionService().stream_resend_failed(packet))[-1])
+    result = json.loads(list(PacketDistributionService().stream_resend(packet, "failed"))[-1])
 
     assert result["success"] is False
     assert "earlier event" in result["message"]
@@ -312,13 +313,13 @@ def test_two_overlapping_resends_send_each_email_once(current_event, team_1):
     def update(self, **kwargs):
         if self.model is PacketDistribution and not overlapped:
             overlapped.append(True)
-            list(PacketDistributionService().stream_resend_failed(packet))
+            list(PacketDistributionService().stream_resend(packet, "failed"))
         return original_update(self, **kwargs)
 
     with (
         patch.object(QuerySet, "update", update),
         patch.object(PacketDistributionService, "send_packet_email", side_effect=lambda dist: sent.append(dist.pk)),
     ):
-        list(PacketDistributionService().stream_resend_failed(packet))
+        list(PacketDistributionService().stream_resend(packet, "failed"))
 
     assert sorted(sent) == sorted(packet.distributions.values_list("pk", flat=True))
