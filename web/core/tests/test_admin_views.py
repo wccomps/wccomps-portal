@@ -219,6 +219,19 @@ def test_recreate_queues_each_selected_team_and_audits_only_for_ops(client, role
     assert audit.details["team_numbers"] == [7, 8, 9]
 
 
+def test_large_rebuild_results_fit_the_request_line_and_exclude_other_batches(client, gold_team_user, monkeypatch):
+    client.force_login(gold_team_user)
+    monkeypatch.setattr("core.authentik_utils.MAX_TEAMS", 500)
+    url = reverse("admin_teams_bulk_action")
+    client.post(url, {"action": "recreate", "team_numbers": "1"})
+    response = client.post(url, {"action": "recreate", "team_numbers": "1-500"})
+    status_url = response.json()["status_url"]
+    assert len(f"GET {status_url} HTTP/1.1") <= 4094
+    results = client.get(status_url)
+    assert results.content.count(b": Pending") == 500
+    assert b"Team 500: Pending" in results.content
+
+
 def test_gold_can_follow_a_rebuild_for_an_existing_team_above_the_new_limit(client, gold_team_user, monkeypatch):
     client.force_login(gold_team_user)
     Team.objects.create(team_number=8, team_name="Team 08")

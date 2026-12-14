@@ -1,5 +1,4 @@
 from typing import cast
-from urllib.parse import urlencode
 
 from django.contrib.auth.models import User
 from django.core.exceptions import BadRequest
@@ -60,9 +59,10 @@ def admin_teams(request: HttpRequest) -> HttpResponse:
     if request.headers.get("HX-Request"):
         return render(request, "admin/teams_table.html", context)
 
-    if ids := request.GET.getlist("rebuild"):
+    if rebuild := request.GET.get("rebuild"):
+        batch = get_object_or_404(AuditLog, pk=optional_int(rebuild), action="teams_recreate_requested")
         context["rebuilds"] = QueuedTask.objects.filter(
-            pk__in=[optional_int(value) for value in ids],
+            pk__in=batch.details.get("task_ids", []),
             task_type=SetupTeamInfrastructure.task_type,
             payload__recreate=True,
         )
@@ -228,12 +228,12 @@ def _recreate(team_numbers: list[int], actor: str) -> JsonResponse:
     for number in team_numbers:
         [task] = QueuedTask.enqueue(SetupTeamInfrastructure(team_number=number, recreate=True))
         ids.append(task.pk)
-    AuditLog.objects.create(
+    batch = AuditLog.objects.create(
         action="teams_recreate_requested",
         admin_user=actor,
         target_entity="teams",
         target_id=0,
         details={"team_numbers": team_numbers, "task_ids": ids},
     )
-    status_url = reverse("admin_teams") + "?" + urlencode({"rebuild": ids}, doseq=True)
+    status_url = reverse("admin_teams", query={"rebuild": batch.pk})
     return JsonResponse({"success": True, "message": "Discord rebuild queued", "status_url": status_url})
