@@ -356,10 +356,7 @@ class TestCSVValidation:
         result = validate_csv_data(rows)
 
         assert len(result["errors"]) == 0
-        assert len(result["teams_to_create"]) == 2
-        # Each row should have a team assigned
-        for row in result["teams_to_create"]:
-            assert "team_number" in row
+        assert sorted(row.team_number for row, _ in result["teams_to_create"]) == [1, 2]
 
     def test_validate_uses_teams_one_to_n_and_reports_what_it_replaces(self) -> None:
         """The CSV is the whole school list: teams 1..N regardless of state, existing info replaced."""
@@ -372,7 +369,7 @@ class TestCSVValidation:
         result = validate_csv_data([_row("University One"), _row("University Two"), _row("University Three")])
 
         assert result["errors"] == []
-        assert sorted(r["team_number"] for r in result["teams_to_create"]) == [1, 2, 3]
+        assert sorted(row.team_number for row, _ in result["teams_to_create"]) == [1, 2, 3]
         assert "Replaces the 1 existing school record(s)." in result["warnings"]
         assert "Activates team(s) 2, 3." in result["warnings"]
 
@@ -554,7 +551,7 @@ class TestImportOpensEvent:
 
         result = validate_csv_data([_row("university one"), _row("University Two")])
 
-        marks = {row["school_name"]: row["returning_events"] for row in result["teams_to_create"]}
+        marks = {row.school_name: past for row, past in result["teams_to_create"]}
         assert marks == {"university one": 1, "University Two": None}
 
     def test_reimporting_for_the_same_event_marks_its_only_school_as_new(self, setup_teams, season):
@@ -563,7 +560,7 @@ class TestImportOpensEvent:
 
         result = validate_csv_data([_row("University One")], event)
 
-        assert result["teams_to_create"][0]["returning_events"] is None
+        assert result["teams_to_create"][0][1] is None
 
     def test_a_school_with_a_different_past_event_is_returning_when_reimporting(self, setup_teams, season):
         past = self._event(season, "Past")
@@ -573,7 +570,7 @@ class TestImportOpensEvent:
 
         result = validate_csv_data([_row("University One")], event)
 
-        assert result["teams_to_create"][0]["returning_events"] == 1
+        assert result["teams_to_create"][0][1] == 1
 
     def test_a_school_without_assignments_is_new(self, setup_teams):
 
@@ -581,7 +578,7 @@ class TestImportOpensEvent:
 
         result = validate_csv_data([_row("University One")])
 
-        assert result["teams_to_create"][0]["returning_events"] is None
+        assert result["teams_to_create"][0][1] is None
 
     def test_preview_warns_when_the_event_already_has_assignments(self, setup_teams, season):
         event = self._event(season, "Invitational", active=True)

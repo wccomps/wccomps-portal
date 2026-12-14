@@ -46,16 +46,27 @@ def _season_and_event(name="Invitational", active=False):
     )
 
 
-def test_upload_then_confirm_imports(client):
-    Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
+def test_confirm_imports_the_previewed_schools_and_slots_not_posted_fields(client):
+    for number in (1, 2, 3):
+        Team.objects.create(team_number=number, team_name=f"Team {number:02}", is_active=True)
     event = _season_and_event()
-    csv = SimpleUploadedFile("schools.csv", b"school_name,contact_email\nExample University,coach@example.edu\n")
+    csv = SimpleUploadedFile(
+        "schools.csv",
+        b"school_name,contact_email\nExample University,coach@example.edu\nExample College,c@example.edu\n",
+    )
 
     preview = client.post(reverse("school_info_import"), {"upload": "true", "csv_file": csv, "event": str(event.pk)})
-    assert b"Example University" in preview.content
+    shown = preview.context["preview_data"]
+    expected = {row.team_number: row.school_name for row, _ in shown["teams_to_create"]}
+    assert set(expected) == {1, 2}
+    assert set(expected.values()) == {"Example University", "Example College"}
 
-    _confirm(client)
-    assert SchoolInfo.objects.filter(school__name="Example University").exists()
+    client.post(
+        reverse("school_info_import"),
+        {"confirm": "true", "preview": shown["token"], "event": "new", "mode": "add"},
+    )
+
+    assert dict(SchoolInfo.objects.values_list("team__team_number", "school__name")) == expected
 
 
 def test_confirm_after_the_upload_expired_says_so(client):
@@ -66,9 +77,15 @@ def test_confirm_after_the_upload_expired_says_so(client):
 @pytest.mark.parametrize(
     "stored",
     [
-        {"teams_to_create": "rows", "event": {}},
-        {"teams_to_create": [{"team": 1}], "event": {}},
-        {"teams_to_create": [], "event": "event"},
+        {"mode": "replace", "teams_to_create": "rows", "event": 1},
+        {"mode": "replace", "teams_to_create": [{"team": 1}], "event": 1},
+        {
+            "mode": "replace",
+            "teams_to_create": [
+                {"team_number": 1, "school_name": "Example University", "contact_email": "coach@example.edu"}
+            ],
+            "event": {"season": None, "date": "not-a-date"},
+        },
     ],
 )
 def test_confirm_with_a_malformed_stored_upload_asks_for_it_again(client, stored):
@@ -333,52 +350,25 @@ def test_confirming_a_reimport_of_the_open_event_is_refused_once_scores_appear(c
     assert not SchoolInfo.objects.exists()
 
 
-def test_the_session_keeps_the_raw_event_fields(client):
+def test_confirm_refuses_a_new_event_name_taken_since_the_preview(client):
     Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
     _season_and_event()
-    csv = SimpleUploadedFile("schools.csv", b"school_name,contact_email\nExample University,coach@example.edu\n")
-    fields = {
-        "event": "new",
-        "new_name": "Invitational 2",
-        "new_date": "2026-11-07",
-        "new_type": "invitational",
-        "current_season": _shown(),
-    }
-
-    client.post(reverse("school_info_import"), {"upload": "true", "csv_file": csv, **fields})
-
-    (stored,) = client.session["school_list_previews"].values()
-    assert stored["event"] == {
-        **fields,
-        "mode": "",
-        "new_season_name": "",
-        "new_season_year": "",
-    }
-
-
-def test_confirm_rechecks_a_new_events_fields(client):
-    from registration.models import Event
-
-    Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-    _season_and_event()
-    csv = SimpleUploadedFile("schools.csv", b"school_name,contact_email\nExample University,coach@example.edu\n")
-    fields = {
-        "event": "new",
-        "new_name": "Invitational 2",
-        "new_date": "2026-11-07",
-        "new_type": "invitational",
-        "current_season": _shown(),
-    }
-    client.post(reverse("school_info_import"), {"upload": "true", "csv_file": csv, **fields})
-    session = client.session
-    (stored,) = session["school_list_previews"].values()
-    stored["event"]["new_type"] = "bogus"
-    session.save()
+    page = _upload(
+        client,
+        event="new",
+        new_name="  Invitational 2  ",
+        new_date="2026-11-07",
+        new_type="invitational",
+        current_season=_shown(),
+    )
+    assert b"Confirm and Import" in page.content
+    existing = _season_and_event(name="Invitational 2")
 
     response = _confirm(client)
 
-    assert b"Upload the file again" in response.content
-    assert not Event.objects.filter(name="Invitational 2").exists()
+    assert b"already has an event named Invitational 2" in response.content
+    existing.refresh_from_db()
+    assert not existing.is_active
     assert not SchoolInfo.objects.exists()
 
 
@@ -535,7 +525,8 @@ def test_a_season_activated_since_the_preview_refuses_the_import(client):
 
     response = _confirm(client)
 
-    assert b"Upload the file again" in response.content
+    assert b"The active season changed since this page loaded" in response.content
+    assert b"Upload Again" in response.content
     assert not Season.objects.filter(year=2027).exists()
     assert not SchoolInfo.objects.exists()
 
