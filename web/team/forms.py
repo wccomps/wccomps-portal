@@ -102,13 +102,14 @@ def _infer_header_mapping(fieldnames: list[str]) -> dict[str, str]:
     return mapping
 
 
-class CSVRowData(TypedDict, total=False):
+class CSVRowData(TypedDict):
     school_name: str
     contact_email: str
     secondary_email: str
     notes: str
-    team_number: int
-    returning_events: int | None
+
+
+type PreviewRow = tuple[SchoolListRow, int | None]  # assignment and count of other events with an assignment, if any
 
 
 class CSVParseResult(TypedDict):
@@ -118,7 +119,7 @@ class CSVParseResult(TypedDict):
 
 
 class CSVValidationResult(TypedDict):
-    teams_to_create: list[CSVRowData]
+    teams_to_create: list[PreviewRow]
     errors: list[str]
     warnings: list[str]
 
@@ -319,20 +320,19 @@ def _repeated_schools(rows: list[CSVRowData]) -> list[str]:
     return [f"Each school can appear only once; repeated: {', '.join(repeated)}"] if repeated else []
 
 
-def _assign(rows: list[CSVRowData], teams: list[Team], event_id: int | None) -> list[CSVRowData]:
+def _assign(rows: list[CSVRowData], teams: list[Team], event_id: int | None) -> list[PreviewRow]:
     """Give the rows the teams in random order and mark returning schools.
 
     Other events only: the event being imported (a re-import) doesn't make its schools returning."""
     random.shuffle(teams)
-    for team, row in zip(teams, rows, strict=True):
-        row["team_number"] = team.team_number
     past = School.objects.filter(name_key__in=[normalize_school_name(r["school_name"]) for r in rows]).annotate(
         past=Count("assignments", filter=~Q(assignments__event_id=event_id) if event_id is not None else Q())
     )
     known = {school.name_key: school.past for school in past if school.past}
-    for row in rows:
-        row["returning_events"] = known.get(normalize_school_name(row["school_name"]))
-    return rows
+    return [
+        (SchoolListRow(team.team_number, **row), known.get(normalize_school_name(row["school_name"])))
+        for team, row in zip(teams, rows, strict=True)
+    ]
 
 
 def _team_warnings(teams: list[Team], renamed_teams: Iterable[Team]) -> list[str]:
@@ -416,7 +416,7 @@ class ImportMode:
     description: str
     problem: Callable[[Event | NewEvent], str]  # Why the event can't take the import now, or ''
     validate: Callable[[list[CSVRowData], Event | NewEvent], CSVValidationResult]
-    preview: Callable[[Event | NewEvent, list[CSVRowData]], str]  # A sentence on what the import keeps, or ''
+    preview: Callable[[Event | NewEvent, int], str]  # A sentence on what the import keeps, or ''
     apply: Callable[[Event | NewEvent, list[SchoolListRow], str], dict[str, int]]
     result: Callable[[Event | NewEvent, dict[str, int]], list[str]]  # The lines saying what it did
 
@@ -430,7 +430,7 @@ IMPORT_MODES = {
         ),
         problem=import_problem,
         validate=validate_csv_data,
-        preview=lambda event, rows: "",
+        preview=lambda event, count: "",
         apply=import_school_list,
         result=lambda event, counts: [
             "Import completed successfully!",
@@ -446,8 +446,8 @@ IMPORT_MODES = {
         ),
         problem=add_problem,
         validate=validate_csv_additions,
-        preview=lambda event, rows: (
-            f"Adds {len(rows)} school(s) to {event}; the {SchoolInfo.objects.count()} school(s) already on the list "
+        preview=lambda event, count: (
+            f"Adds {count} school(s) to {event}; the {SchoolInfo.objects.count()} school(s) already on the list "
             "keep their team numbers."
         ),
         apply=add_to_school_list,

@@ -565,11 +565,14 @@ class NewEvent:
         return f"New: {self.name}" + (f", in new season {self.season}" if self.season else "")
 
 
+SEASON_CHANGED = "The active season changed since this page loaded. Reopen the page and review the current season."
+
+
 def new_event_problem(new_event: NewEvent) -> str:
     """Why the new event (and its new season) can't be created now, or ''."""
     active = Season.objects.active()
     if (active.pk if active else None) != new_event.seen_season:
-        return "The active season changed since this page loaded. Reload the page."
+        return SEASON_CHANGED
     if new_event.season is None:
         if active is None:
             return "No season is active: give the new season a name and a year."
@@ -616,14 +619,13 @@ def import_problem(event: Event | NewEvent) -> str:
         return f"{open_now} is still open. {stage.instruction(instead)} Then import the list for another event."
     if stage.running:
         return _running_refusal(stage)
-    if open_now is not None:
-        if problem := roster_edit_problem(open_now):
-            return problem
-    elif isinstance(event, Event):
-        target = Event.objects.filter(pk=event.pk).first()
+    if isinstance(event, Event):
+        target = open_now or Event.objects.select_related("season").filter(pk=event.pk).first()
         if target is None:
             return "This event no longer exists."
-        if problem := target.reopen_problem():
+        if not target.season.is_active:
+            return SEASON_CHANGED
+        if problem := roster_edit_problem(target) if open_now else target.reopen_problem():
             return problem
     if packets_sent(open_now):
         return (
@@ -745,7 +747,9 @@ ORPHANED_SCORE_ADVICE = (
 def add_problem(event: Event | NewEvent) -> str:
     """Why schools can't be added to this event now, or ''. Only the open event's list can grow."""
     open_now = Event.objects.open()
-    return roster_edit_problem(open_now) if open_now == event else ADD_NEEDS_OPEN_EVENT
+    if open_now is None or open_now != event:
+        return ADD_NEEDS_OPEN_EVENT
+    return roster_edit_problem(open_now) if open_now.season.is_active else SEASON_CHANGED
 
 
 def free_teams(event: Event) -> QuerySet[Team]:

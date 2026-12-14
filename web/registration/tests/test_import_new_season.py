@@ -101,7 +101,8 @@ def test_a_new_season_refuses_when_the_active_season_is_not_the_one_the_page_sho
 
     problem = new_event_problem(NewEvent("Inv", date(2027, 10, 2), "invitational", shown.pk, NewSeason("2027", 2027)))
 
-    assert problem == "The active season changed since this page loaded. Reload the page."
+    assert "The active season changed" in problem
+    assert "Upload" not in problem
 
 
 def test_a_plain_new_event_refuses_when_the_active_season_changed_since_the_page_loaded():

@@ -6,7 +6,7 @@ from datetime import date
 import pytest
 
 from registration.models import Event, Season
-from registration.services import ImportBlockedError, SchoolListRow, import_school_list
+from registration.services import ImportBlockedError, SchoolListRow, add_to_school_list, import_school_list
 from registration.tests.shown import new_event
 from team.models import SchoolInfo, Team
 
@@ -39,6 +39,19 @@ def test_the_import_refuses_under_the_lock_when_another_event_opened_first(seaso
 
     assert not SchoolInfo.objects.exists()
     assert list(Event.objects.filter(is_active=True).values_list("name", flat=True)) == ["First"]
+
+
+@pytest.mark.parametrize("apply", [import_school_list, add_to_school_list])
+def test_existing_event_from_an_earlier_season_cannot_change_the_list(season, apply):
+    event = _event(season, "First", active=apply is add_to_school_list)
+    rows = _rows()
+    Season.objects.create(name="Next", year=2027).activate()
+
+    with pytest.raises(ImportBlockedError, match="active season changed"):
+        apply(event, rows, "gold")
+
+    assert not SchoolInfo.objects.exists()
+    assert Event.objects.open() == (event if apply is add_to_school_list else None)
 
 
 def test_a_new_event_is_saved_only_when_the_import_goes_ahead(season):

@@ -28,7 +28,7 @@ from orange_team.models import OrangeAssignment, OrangeAssignmentScreenshot, Ora
 from packets.forms import PacketUploadForm, parse_team_extras
 from packets.models import Packet
 from registration.models import Event, Season, normalize_school_name
-from registration.services import ImportBlockedError, SchoolListRow, import_school_list
+from registration.services import ImportBlockedError, import_school_list
 from scoring.models import IncidentScreenshot, RedTeamScreenshot, validate_file_size
 
 from core.csv_export import safe_cell
@@ -204,16 +204,7 @@ def test_school_list_import_stores_whatever_the_csv_gives(content: bytes, school
         checked = validate_csv_data(parsed["rows"], school_list_event)
         if checked["errors"]:
             return
-        rows = [
-            SchoolListRow(
-                team_number=r["team_number"],
-                school_name=r["school_name"],
-                contact_email=r["contact_email"],
-                secondary_email=r.get("secondary_email", ""),
-                notes=r.get("notes", ""),
-            )
-            for r in checked["teams_to_create"]
-        ]
+        rows = [row for row, _ in checked["teams_to_create"]]
         try:
             import_school_list(school_list_event, rows, "gold")
         except ImportBlockedError:
@@ -518,7 +509,7 @@ PARSERS: dict[str, list[Callable[..., None]]] = {
         test_school_list_csv_round_trips_valid_rows,
         test_school_list_import_stores_whatever_the_csv_gives,
     ],
-    "web/core/views.py:_parse_school_info_csv": [test_school_list_upload_view_answers_any_file],
+    "web/core/views.py:_school_info_preview": [test_school_list_upload_view_answers_any_file],
     "web/core/views.py:school_info_import": [test_school_list_upload_view_answers_any_file],
     "web/packets/forms.py:parse_team_extras": [
         test_team_extras_csv_gives_a_mapping_or_nothing_for_any_text,

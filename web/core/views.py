@@ -1,7 +1,7 @@
 import logging
 import secrets
-from contextlib import suppress
 from dataclasses import asdict
+from datetime import date
 from typing import cast
 from urllib.parse import urlencode
 
@@ -20,6 +20,7 @@ from registration.services import (
     ORPHANED_SCORE_ADVICE,
     ImportBlockedError,
     NewEvent,
+    NewSeason,
     PacketsSentError,
     SchoolChange,
     SchoolChangedError,
@@ -51,7 +52,6 @@ from team.forms import (
     CSVUploadForm,
     ImportConfirmForm,
     ImportEventForm,
-    ImportMode,
     parse_csv_file,
 )
 from team.models import SchoolInfo, Team, single_account
@@ -475,45 +475,31 @@ def _report_new_school(
             )
 
 
-def _parse_school_info_csv(
-    csv_file: UploadedFile[bytes], event: Event | NewEvent, mode: ImportMode
-) -> tuple[dict[str, object] | None, list[dict[str, object]]]:
-    """Parse and validate a school-info CSV for the import mode into (preview data, session rows; empty on errors)."""
-    parse_result = parse_csv_file(csv_file)
+def _school_info_preview(
+    request: HttpRequest, csv_file: UploadedFile[bytes], event: Event | NewEvent, mode_key: str
+) -> dict[str, object]:
+    parsed = parse_csv_file(csv_file)
+    if parsed["errors"]:
+        return {"errors": parsed["errors"], "warnings": parsed["warnings"]}
 
-    if parse_result["errors"]:
-        return {
-            "errors": parse_result["errors"],
-            "warnings": parse_result["warnings"],
-            "rows": [],
-        }, []
-
-    validation_result = mode.validate(parse_result["rows"], event)
-
-    preview_data: dict[str, object] = {
-        "summary": "" if validation_result["errors"] else mode.preview(event, validation_result["teams_to_create"]),
-        "errors": validation_result["errors"],
-        "warnings": parse_result["warnings"] + validation_result["warnings"],
-        "teams_to_create": validation_result["teams_to_create"],
-        "can_import": not validation_result["errors"],
-    }
-
-    session_rows: list[dict[str, object]] = []
-    if preview_data["can_import"]:
-        session_rows = [
-            asdict(
-                SchoolListRow(
-                    team_number=row["team_number"],
-                    school_name=row["school_name"],
-                    contact_email=row["contact_email"],
-                    secondary_email=row.get("secondary_email", ""),
-                    notes=row.get("notes", ""),
-                )
-            )
-            for row in validation_result["teams_to_create"]
-        ]
-
-    return preview_data, session_rows
+    mode = IMPORT_MODES[mode_key]
+    checked = mode.validate(parsed["rows"], event)
+    preview: dict[str, object] = {"errors": checked["errors"], "warnings": parsed["warnings"] + checked["warnings"]}
+    if not checked["errors"]:
+        rows = checked["teams_to_create"]
+        plan: dict[str, object] = {
+            "event": {**asdict(event), "date": event.date.isoformat()} if isinstance(event, NewEvent) else event.pk,
+            "mode": mode_key,
+            "teams_to_create": [asdict(row) for row, _ in rows],
+        }
+        preview.update(
+            token=_store_preview(request, plan),
+            event_label=str(event),
+            mode_label=mode.label.format(event=event),
+            summary=mode.preview(event, len(rows)),
+            teams_to_create=rows,
+        )
+    return preview
 
 
 # The session's import previews by token, so a confirm runs the preview on its page and not another tab's
@@ -521,50 +507,48 @@ PREVIEWS_KEY = "school_list_previews"
 PREVIEWS_KEPT = 5
 
 
-def _store_preview(request: HttpRequest, import_data: dict[str, object]) -> str:
-    """Keep the preview's rows and event fields for its confirm, dropping the oldest beyond PREVIEWS_KEPT; its token."""
+def _store_preview(request: HttpRequest, plan: dict[str, object]) -> str:
     token = secrets.token_urlsafe(16)
     previews = request.session.get(PREVIEWS_KEY)
     previews = dict(previews) if isinstance(previews, dict) else {}
-    previews[token] = import_data
+    previews[token] = plan
     request.session[PREVIEWS_KEY] = dict(list(previews.items())[-PREVIEWS_KEPT:])
     return token
 
 
-def _import_error(*errors: str) -> dict[str, object]:
-    return {"errors": list(errors), "warnings": [], "can_import": False}
-
-
-def _upload_again(*problems: str) -> tuple[dict[str, object], None]:
-    return _import_error(*problems, "Upload the file again."), None
-
-
-def _apply_school_info_import(
-    import_data: dict[str, object], authentik_username: str
-) -> tuple[dict[str, object] | None, dict[str, object] | None]:
-    """Re-check the event fields, then apply the stored mode (its service re-checks the event and the teams under the
-    school list lock): (preview_data, None) on errors, else (None, results)."""
-    stored_rows = import_data.get("teams_to_create")
-    event_fields = import_data.get("event")
-    rows = None
-    if isinstance(stored_rows, list):
-        with suppress(TypeError):
-            rows = [SchoolListRow(**row) for row in stored_rows]
-    if rows is None or not isinstance(event_fields, dict):
-        return _upload_again("The uploaded file is no longer available.")
-    event_form = ImportEventForm(event_fields, season=Season.objects.active())
-    if not event_form.is_valid():
-        return _upload_again(*(str(e) for errors in event_form.errors.values() for e in errors))
-    event = event_form.event_to_import
-    mode = IMPORT_MODES[event_form.import_mode]
+def _apply_school_info_import(plan: dict[str, object], event_form: ImportEventForm, actor: str) -> dict[str, object]:
+    target = plan.get("event")
+    stored_rows = plan.get("teams_to_create")
     try:
-        counts = mode.apply(event, rows, authentik_username)
-    except ImportBlockedError as blocked:
-        return _import_error(str(blocked)), None
+        mode = IMPORT_MODES[cast(str, plan["mode"])]
+        if not isinstance(stored_rows, list) or not stored_rows:
+            raise ValueError
+        rows = [SchoolListRow(**row) for row in stored_rows]
+        event: Event | NewEvent
+        if isinstance(target, dict):
+            season = target["season"]
+            event = NewEvent(
+                **dict(
+                    target,
+                    date=date.fromisoformat(target["date"]),
+                    season=NewSeason(**season) if season is not None else None,
+                )
+            )
+        elif type(target) is int:
+            if str(target) not in event_form.open_events:
+                problem = event_form.fields["event"].error_messages["invalid_choice"]
+                raise ImportBlockedError(f"{problem} Upload the file again.")
+            event = event_form.open_events[str(target)]
+        else:
+            raise ValueError
+    except KeyError, TypeError, ValueError:
+        raise ImportBlockedError("The uploaded file is no longer available. Upload the file again.") from None
+
+    counts = mode.apply(event, rows, actor)
     lines = mode.result(event, counts)
     if isinstance(event, NewEvent) and event.season is not None:
         lines.append(f"Created the {event.season} season and made it the active one.")
-    return None, {"lines": lines, **counts}
+    return {"lines": lines, **counts}
 
 
 @require_permission("gold_team")
@@ -591,17 +575,7 @@ def school_info_import(request: HttpRequest) -> HttpResponse:
                     event_form.add_error(None, problem)
                 else:
                     csv_file = cast(UploadedFile[bytes], request.FILES["csv_file"])
-                    preview_data, session_rows = _parse_school_info_csv(csv_file, event, mode)
-                    if preview_data is not None and session_rows:
-                        preview_data["token"] = _store_preview(
-                            request,
-                            {
-                                "teams_to_create": session_rows,
-                                "event": {name: event_form.data.get(name, "") for name in event_form.fields},
-                            },
-                        )
-                        preview_data["event_label"] = str(event)
-                        preview_data["mode_label"] = mode.label.format(event=event)
+                    preview_data = _school_info_preview(request, csv_file, event, event_form.import_mode)
             if preview_data is None:
                 ask_for_the_file_again(form, "csv_file")
 
@@ -610,10 +584,13 @@ def school_info_import(request: HttpRequest) -> HttpResponse:
             previews: dict[str, object] = stored if isinstance(stored, dict) else {}
             confirm_form = ImportConfirmForm(request.POST)
             token = confirm_form.cleaned_data["preview"] if confirm_form.is_valid() else ""
-            import_data = previews.get(token)
-            if isinstance(import_data, dict):
-                preview_data, import_results = _apply_school_info_import(import_data, authentik_username)
-                if import_results is not None:
+            plan = previews.get(token)
+            if isinstance(plan, dict):
+                try:
+                    import_results = _apply_school_info_import(plan, event_form, authentik_username)
+                except ImportBlockedError as blocked:
+                    preview_data = {"errors": [str(blocked)]}
+                else:
                     del previews[token]
                     request.session.modified = True
             else:

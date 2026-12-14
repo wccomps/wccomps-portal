@@ -19,7 +19,6 @@ from core.auth_utils import require_permission
 from core.form_errors import fields_with_errors
 from core.form_renderer import PortalFormRenderer
 from core.utils import client_ip, list_filters, optional_int, requested_sort, stable_order
-from team.models import SchoolInfo
 
 from .forms import EventForm, RegistrationForm, RejectRegistrationForm, SeasonForm, ShownSchoolForm
 from .locks import school_list_lock
@@ -47,6 +46,7 @@ from .services import (
     delete_season,
     event_delete_problem,
     free_teams,
+    held_schools,
     remove_team_school,
     roster_edit_problem,
     school_clashes,
@@ -534,13 +534,13 @@ def assign_teams(request: HttpRequest, event_id: int) -> HttpResponse:
             .order_by("enrolled_at", "pk")
         )
 
-        # A school holds one team, whether it was imported or assigned here
-        taken = set(SchoolInfo.objects.values_list("school__name_key", flat=True))
-        taken |= set(EventTeamAssignment.objects.filter(event=event).values_list("school__name_key", flat=True))
+        registrations = [
+            (normalize_school_name(entry.registration.school_name), entry.registration)
+            for entry in enrolled_registrations
+        ]
+        taken = held_schools((key for key, _ in registrations), event)
         by_school: defaultdict[str, list[TeamRegistration]] = defaultdict(list)
-        for enrollment in enrolled_registrations:
-            registration = enrollment.registration
-            key = normalize_school_name(registration.school_name)
+        for key, registration in registrations:
             if key in taken:
                 skipped.append(registration.school_name)
             else:
