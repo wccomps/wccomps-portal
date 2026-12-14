@@ -9,13 +9,13 @@ import httpx
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.utils.crypto import constant_time_compare
 from quotient.client import QuotientClient, ServiceCheck, TeamServiceExport
 from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 from registration.models import Event
 
-from core.models import CompetitionConfig
+from core.models import AuditLog, CompetitionConfig
 from core.services.competition import run_lock
 from team.models import MAX_TEAMS, Team
 
@@ -207,14 +207,37 @@ def _sync_aweful_proxy(client: QuotientClient, boxes_data: list[BoxData]) -> Non
         logger.warning(f"Failed to push config to aweful-proxy at {proxy_url}: {e}")
 
 
-def sync_quotient_metadata(user: User | None = None) -> QuotientMetadataCache:
-    """Sync the box, service and IP metadata behind the scoring form dropdowns from Quotient and Proxmox.
+def sync_quotient_metadata(user: User | None = None) -> Decimal | None:
+    """Refresh both kinds of metadata and return the inject maximum published by this sync, if any.
 
-    Raises ValueError if Quotient is unreachable, or its metadata can't be read or stored. The last synced metadata
-    stays: one failed fetch mid-competition must not empty the red-team and incident dropdowns. Competition cleanup
-    deletes it between events.
+    A failed infrastructure refresh raises ValueError without replacing the last dropdown metadata or preventing
+    publication of a fresh inject maximum.
     """
     client = QuotientClient()
+    injects = client.get_injects(force_refresh=True)
+    maximum = inject_max_from_titles(injects) if injects else None
+    if maximum is not None:
+        with transaction.atomic():
+            if not set_template_max("inject_max", maximum):
+                maximum = None
+            elif user is not None:
+                AuditLog.objects.create(
+                    action="inject_max_synced",
+                    admin_user=user.username,
+                    target_entity="quotient",
+                    target_id=0,
+                    details={"inject_max": str(maximum)},
+                )
+    try:
+        _sync_infrastructure(client, user)
+    except ValueError as e:
+        if maximum is not None:
+            raise ValueError(f"{e}. Inject maximum set to {maximum}.") from e
+        raise
+    return maximum
+
+
+def _sync_infrastructure(client: QuotientClient, user: User | None) -> None:
     # A sync is an explicit fetch; the client's 5-minute cache is for page renders
     infrastructure = client.get_infrastructure(force_refresh=True)
 
@@ -252,14 +275,7 @@ def sync_quotient_metadata(user: User | None = None) -> QuotientMetadataCache:
     _check_storable(metadata, "Quotient's metadata")
     metadata.save()
 
-    # Keep the reactive inject scaling current: inject point values live in the titles.
-    injects = client.get_injects(force_refresh=True)
-    if injects:
-        set_template_max("inject_max", inject_max_from_titles(injects))
-
     _sync_aweful_proxy(client, boxes_data)
-
-    return metadata
 
 
 UPTIME_PLACES = Decimal(10) ** -ServiceDetail._meta.get_field("uptime").decimal_places

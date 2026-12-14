@@ -36,16 +36,16 @@
                         <c-button variant="primary"
                                   @click="runStreamAction"
                                   data-action="distribute"
-                                  data-confirm="Email this packet to every team now? A team's first packet email for this event sets a new password for its team account and includes it."
+                                  data-confirm="Distribute this packet to every team using the selected methods?"
                                   ::disabled="loading">
                             Distribute
                         </c-button>
                     {% endif %}
-                    {% if packet.pending_count > 0 and packet.is_sent %}
+                    {% if packet.send_via_email and packet.retryable_pending and packet.is_sent %}
                         <c-button variant="warning"
                                   @click="runStreamAction"
                                   data-action="resend_pending"
-                                  data-confirm="Retry all pending distributions?"
+                                  data-confirm="Retry eligible pending emails? This skips emails marked for a delivery check."
                                   ::disabled="loading">
                             Retry Pending
                         </c-button>
@@ -63,9 +63,9 @@
                         <c-button variant="default"
                                   @click="runStreamAction"
                                   data-action="send_new_teams"
-                                  data-confirm="Email this packet to teams added since it was sent? Each gets a new password for its team account in the email. Teams whose send failed or is pending are not included (use Resend Failed / Retry Pending)."
+                                  data-confirm="Distribute only to teams without a distribution record for this packet?"
                                   ::disabled="loading"
-                                  title="Email teams added since this packet was sent; teams whose send failed or is pending are not included (use Resend Failed / Retry Pending)">
+                                  title="Send only to teams without a distribution for this packet">
                             Send to New Teams
                         </c-button>
                     {% endif %}
@@ -84,10 +84,12 @@
         <c-progress_bar class="mt-10 mb-10" />
         <c-toast />
         <c-fieldset heading="Distribution Status">
-            <p class="text-muted">
-                A team's first packet email for this event sets a new password for its team account and includes it.
-                Resends and later packets repeat that password.
-            </p>
+            {% if packet.send_via_email %}
+                <p class="text-muted">
+                    Packet emails include credentials only for teams with one account. An existing password is reused;
+                    a password is set if none is on file.
+                </p>
+            {% endif %}
             {% if distributions %}
                 <c-table aria_label="Distribution status by team">
                     <c-slot name="headers">
@@ -122,6 +124,9 @@
                                     <c-badge variant="{{ dist.email_status|badge_variant:'packet_email' }}">
                                         {{ dist.get_email_status_display }}
                                     </c-badge>
+                                    {% if dist.email_status == "pending" and dist.email_error_message %}
+                                        <div>{{ dist.email_error_message }}</div>
+                                    {% endif %}
                                 </td>
                                 <td>
                                     <input type="email"

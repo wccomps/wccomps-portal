@@ -308,28 +308,45 @@ class TestTaskRetry:
         await task.arefresh_from_db()
         assert (task.status, task.retry_count) == ("pending", 1)
 
-    async def test_a_recreate_retry_keeps_what_the_first_attempt_built(
-        self, mock_bot_with_guild: Any, test_team: Team
+    @pytest.mark.parametrize("clear_again", [False, True])
+    async def test_a_recreate_retry_reuses_teardown_unless_marked_for_clearing(
+        self, mock_bot_with_guild: Any, test_team: Team, clear_again: bool
     ) -> None:
         task = await QueuedTask.objects.acreate(
             task_type="setup_team_infrastructure", payload={"team_number": test_team.team_number, "recreate": True}
         )
         processor = DiscordQueueProcessor(mock_bot_with_guild)
-        processor._guild = MagicMock(return_value=MagicMock())
+        guild = MagicMock(spec=discord.Guild)
+        role = MagicMock(spec=discord.Role, id=1001)
+        category = MagicMock(spec=discord.CategoryChannel, id=2001, channels=[])
+        role.name = f"Team {test_team.team_number:02d}"
+        category.name = f"team {test_team.team_number:02d}"
+        replacement = MagicMock(spec=discord.Role, id=1002)
+        guild.roles = [role, replacement]
+        guild.categories = [category]
+        guild.get_role.side_effect = {role.id: role, replacement.id: replacement}.get
+        guild.get_channel.side_effect = {category.id: category}.get
+        processor._guild = MagicMock(return_value=guild)
         setup = AsyncMock(side_effect=[RuntimeError("Discord down"), MagicMock()])
 
-        with (
-            patch("bot.discord_manager.setup_team_infrastructure", setup),
-            patch("bot.discord_manager.delete_team_infrastructure", new_callable=AsyncMock) as delete,
-        ):
+        with patch("bot.discord_manager.setup_team_infrastructure", setup):
             await processor._process_task(task)
+            await Team.objects.filter(pk=test_team.pk).aupdate(
+                channels_need_clearing=clear_again, discord_role_id=replacement.id
+            )
             await QueuedTask.objects.filter(pk=task.pk).aupdate(next_retry_at=None)
             await task.arefresh_from_db()
             await processor._process_task(task)
 
         await task.arefresh_from_db()
         assert task.status == "completed"
-        delete.assert_awaited_once()
+        role.delete.assert_awaited_once()
+        category.delete.assert_awaited_once()
+        if clear_again:
+            replacement.delete.assert_awaited_once()
+        else:
+            replacement.delete.assert_not_awaited()
+        assert setup.await_args.kwargs["gone"] == ({1001, 1002, 2001} if clear_again else {1001, 2001})
 
     async def test_member_sync_for_someone_not_in_the_guild_completes_without_syncing(
         self, mock_bot_with_guild: Any

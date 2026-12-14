@@ -167,6 +167,8 @@ def test_assign_teams_adds_each_school_to_the_school_list_with_its_captain(gold_
     # The School Info page says who last changed it
     assert info.updated_by == gold_team_user.get_username()
     assert assignment.registration == registration
+    registration.refresh_from_db()
+    assert registration.school == assignment.school
 
 
 def test_assign_teams_uses_the_first_contact_without_a_captain(gold_team_user, event):
@@ -381,12 +383,19 @@ def test_assign_teams_picks_only_teams_with_no_school_in_the_list(gold_team_user
 
 @pytest.mark.parametrize("failure", ["taken", "integrity"])
 def test_assign_teams_skips_a_registration_that_fails_and_assigns_the_rest(gold_team_user, event, monkeypatch, failure):
+    from core.auth_utils import signed_out_since
+    from core.models import QueuedAnnouncement, QueuedTask
+    from core.tests.roles import make_user
     from registration import services
 
-    Team.objects.create(team_number=4, team_name="Team 04")
-    Team.objects.create(team_number=5, team_name="Team 05")
-    _enrolled(event, "Example University")
-    _enrolled(event, "Other College")
+    slots = [
+        Team.objects.create(team_number=n, team_name=f"Custom {n}", is_active=False, discord_role_id=n) for n in (4, 5)
+    ]
+    accounts = {slot.pk: make_user(f"team{slot.team_number:02d}", [slot.authentik_group]) for slot in slots}
+    for slot in slots:
+        QueuedAnnouncement.objects.create(team=slot, message="Previous school's message", sender_name="gold")
+    skipped = _enrolled(event, "Example University")
+    enrolled = _enrolled(event, "Other College")
     if failure == "taken":
         holder = Team.objects.create(team_number=6, team_name="Team 06")
         set_team_school(holder, "Example University", contact_email="held@example.edu")
@@ -410,6 +419,21 @@ def test_assign_teams_skips_a_registration_that_fails_and_assigns_the_rest(gold_
         assert SchoolInfo.objects.get(team=holder).school.name == "Example University"
     assert Counter(SchoolInfo.objects.values_list("school__name", flat=True)) == expected
     assert Counter(EventTeamAssignment.objects.values_list("school__name", flat=True)) == expected
+    assigned = event.team_assignments.get(school__name="Other College")
+    assert assigned.registration == enrolled
+    skipped.refresh_from_db()
+    assert skipped.school is None
+    for slot in slots:
+        was_assigned = slot.pk == assigned.team_id
+        slot.refresh_from_db()
+        assert slot.team_name == f"Custom {slot.team_number}"
+        assert slot.is_active == was_assigned
+        assert slot.channels_need_clearing == was_assigned
+        assert slot.queued_announcements.exists() != was_assigned
+        assert signed_out_since(accounts[slot.pk]) == was_assigned
+        assert set(
+            QueuedTask.objects.filter(payload__team_number=slot.team_number).values_list("task_type", flat=True)
+        ) == ({"clear_team_channels", "reset_nextcloud_team"} if was_assigned else set())
     content = response.content.decode()
     assert "Assigned 1 team" in content
     assert "Skipped Example University: that school already has a team." in content

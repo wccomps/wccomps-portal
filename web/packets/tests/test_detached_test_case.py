@@ -25,5 +25,5 @@ class DetachedViewInATestCase(TestCase):
         response = self.client.post(reverse("packet_action", args=[packet.pk]), {"action": "resend_failed"})
         done = json.loads(b"".join(response.streaming_content).decode().splitlines()[-1])
 
-        self.assertEqual(done["message"], "No failed distributions to resend")
+        self.assertEqual(done["message"], "No failed distributions eligible for retry")
         self.assertFalse([t for t in threading.enumerate() if t.name == "run-detached"])

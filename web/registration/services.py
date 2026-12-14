@@ -1,6 +1,6 @@
 import json
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -216,7 +216,7 @@ def lock_team_accounts(teams: Iterable[Team]) -> dict[int, list[User]]:
     return by_number
 
 
-def _sign_out_team_accounts(accounts: list[User]) -> int:
+def _sign_out_team_accounts(accounts: Collection[User]) -> int:
     """End the Portal sessions of the team accounts already locked in this transaction."""
     for account in accounts:
         sign_out_everywhere(account)
@@ -700,7 +700,10 @@ def _import_school_list(event: Event | NewEvent, rows: list[SchoolListRow], upda
         _clear_school_list(event, incoming=incoming, opening=opening)
     except TeamLinkedError as linked:
         raise ImportBlockedError(str(linked)) from linked
-    return _write_school_list(event, rows, teams, updated_by, reset_names=list(Team.objects.all()))
+    _reset_team_names(list(Team.objects.all()))
+    activated = activate_teams(list(teams.values()))
+    _write_school_rows(event, rows, teams, updated_by)
+    return {"created": len(rows), "activated": activated}
 
 
 def _import_teams(rows: list[SchoolListRow]) -> dict[int, Team]:
@@ -710,14 +713,13 @@ def _import_teams(rows: list[SchoolListRow]) -> dict[int, Team]:
     return teams
 
 
-def _write_school_list(
-    event: Event, rows: list[SchoolListRow], teams: dict[int, Team], updated_by: str, *, reset_names: list[Team]
-) -> dict[str, int]:
-    for team in reset_names:
+def _reset_team_names(teams: list[Team]) -> None:
+    for team in teams:
         team.team_name = default_team_name(team.team_number)
-    Team.objects.bulk_update(reset_names, ["team_name"])
-    activated = activate_teams(list(teams.values()))
+    Team.objects.bulk_update(teams, ["team_name"])
 
+
+def _write_school_rows(event: Event, rows: list[SchoolListRow], teams: dict[int, Team], updated_by: str) -> None:
     for row in rows:
         _save_team_school(
             teams[row.team_number],
@@ -730,7 +732,6 @@ def _write_school_list(
             notes=row.notes,
             updated_by=updated_by,
         )
-    return {"created": len(rows), "activated": activated}
 
 
 ADD_NEEDS_OPEN_EVENT = "Add schools needs the open event. Use Replace for an event's first school list."
@@ -792,11 +793,10 @@ def add_to_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updat
             raise ImportBlockedError(f"{row.school_name} is already on the list. Upload the file again.")
         held.add(key)
 
-    for account in {user for matching in accounts.values() for user in matching}:
-        sign_out_everywhere(account)
-    for team in new_teams:
-        _clean_handover(team)
-    return _write_school_list(event, rows, teams, updated_by, reset_names=new_teams)
+    _reset_team_names(new_teams)
+    _prepare_vacant_slots(new_teams, {user for matching in accounts.values() for user in matching})
+    _write_school_rows(event, rows, teams, updated_by)
+    return {"created": len(rows), "activated": activate_teams(new_teams)}
 
 
 def _lock_vacant_slots(event: Event, teams: list[Team]) -> tuple[dict[int, list[User]], set[int]]:
@@ -805,6 +805,13 @@ def _lock_vacant_slots(event: Event, teams: list[Team]) -> tuple[dict[int, list[
     locked = Team.objects.filter(pk__in=[team.pk for team in teams]).lock()
     _lock_live_scores()
     return accounts, set(free_teams(event).filter(pk__in=locked).values_list("pk", flat=True))
+
+
+def _prepare_vacant_slots(teams: Iterable[Team], accounts: Collection[User]) -> None:
+    """End the locked accounts' Portal sessions and queue resource cleanup before assigning the slots."""
+    _sign_out_team_accounts(accounts)
+    for team in teams:
+        _clean_handover(team)
 
 
 @transaction.atomic
@@ -825,8 +832,7 @@ def assign_registered_schools(
             continue
         try:
             with transaction.atomic():
-                _sign_out_team_accounts(accounts.get(team.team_number, []))
-                _clean_handover(team)
+                _prepare_vacant_slots([team], accounts.get(team.team_number, []))
                 _save_team_school(
                     team,
                     School.for_name(name),

@@ -148,12 +148,12 @@ class PacketAdmin(PortalModelAdmin[Packet]):
         count = 0
         for packet in queryset.filter(status="draft"):
             try:
-                failed = service.distribute_packet(packet)
+                errors = service.distribute_packet(packet)
             except ValueError as e:
                 self.message_user(request, f"{packet.title}: {e}", level=messages.ERROR)
                 continue
-            if failed:
-                self.message_user(request, f"{packet.title}: {failed} email(s) failed.", level=messages.WARNING)
+            if errors:
+                self.message_user(request, f"{packet.title}: {errors} email(s) had errors.", level=messages.WARNING)
             count += 1
 
         self.message_user(

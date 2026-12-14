@@ -293,10 +293,6 @@ document.addEventListener('alpine:init', () => {
         get closeOutStreaming() { return this.streamAction === 'close_out_event'; },
         get notCloseOutStreaming() { return !this.closeOutStreaming; },
         get hasCloseOutWarnings() { return this.closeOutWarnings.length > 0; },
-        get closeOutNotBlocked() { return !this.closeOutProblem; },
-        get closeOutNothingLeft() {
-            return this.closeOutPreview && this.closeOutWarnings.length === 0;
-        },
         get closeOutBlocked() { return this.loading || !this.closeOutPreview; },
         get closeOutCanRefresh() { return !this.loading && !this.closeOutChecking && !this.closeOutPreview; },
 
@@ -347,7 +343,10 @@ document.addEventListener('alpine:init', () => {
                 : '';
             const typed = typedConfirm('CLOSE OUT THE EVENT?\n\n' +
                 review +
-                'This archives the reviewed results and roster, then clears the live data and closes the event.\n' +
+                'This archives the reviewed cards and roster and closes the event. It deletes live scores, tickets, ' +
+                'orange assignments and check-ins, team Discord links and queued announcements. It resets ticket numbers, ' +
+                'clears the schedule, start message and Portal’s synced Quotient box and service metadata, ' +
+                'and queues configured Discord cleanup.\n\n' +
                 'If configured when cleanup runs, Nextcloud can delete team accounts and files. ' +
                 'Preserve required files separately before confirming. This cannot be undone.',
                 this.closeOutRosterConfirmation || 'yolo');

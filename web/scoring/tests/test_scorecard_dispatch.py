@@ -713,6 +713,43 @@ def _address_status(recipient: RecipientRow) -> str:
     return " ".join(unescape(strip_tags(rendered)).split())
 
 
+def test_finish_and_close_out_count_earlier_delivery_but_not_a_new_unconfirmed_send(
+    event: Event, legacy_delivery: ScorecardDelivery
+) -> None:
+    from registration.close_out_checks import CloseOutWarning, close_out_warnings
+    from registration.services import close_out_capture
+    from registration.stage import Action, event_stage
+
+    earlier = legacy_delivery.recipients.create(address=PRIMARY, address_key=PRIMARY)
+    _record_earlier_receipt(event.pk, earlier.pk)
+    coverage = dispatch_coverage(event)
+    assert coverage is not None and coverage.complete and not coverage.accepted
+    assert event_stage().next_action == Action.CLOSE_OUT
+    assert close_out_warnings(event, close_out_capture(event)) == []
+
+    _team_action(event, _row())
+    _settle(ScorecardAttempt.Status.UNKNOWN)
+    assert event_stage().next_action == Action.FINISH
+    assert close_out_warnings(event, close_out_capture(event)) == [
+        CloseOutWarning("1 address still needs delivery review.", "scoring:email_scorecards")
+    ]
+
+
+@pytest.mark.parametrize("status", [ScorecardAttempt.Status.FAILED, ScorecardAttempt.Status.CANCELED])
+def test_an_unsent_resend_preserves_prior_delivery_without_claiming_a_version(
+    event: Event, legacy_delivery: ScorecardDelivery, status: ScorecardAttempt.Status
+) -> None:
+    earlier = legacy_delivery.recipients.create(address=PRIMARY, address_key=PRIMARY)
+    _record_earlier_receipt(event.pk, earlier.pk)
+    _team_action(event, _row())
+    pending = dispatch_coverage(event)
+    assert pending is not None and pending.outstanding == 1
+    _settle(status)
+    coverage = dispatch_coverage(event)
+    assert coverage is not None and coverage.complete and not coverage.accepted
+    assert _recipient(_row()).latest.status == status
+
+
 def test_bulk_roster_token_refuses_to_replay_confirmed_earlier_delivery(
     event: Event, legacy_delivery: ScorecardDelivery
 ) -> None:
@@ -729,7 +766,8 @@ def test_bulk_roster_token_refuses_to_replay_confirmed_earlier_delivery(
     row = overview.rows[0]
     assert _address_status(_recipient(row)) == "Delivered"
     assert _address_status(_recipient(row, SECONDARY)) == "Unknown"
-    assert dispatch_coverage(event) is None
+    coverage = dispatch_coverage(event)
+    assert coverage is not None and coverage.outstanding == 1 and not coverage.complete
     assert not ScorecardPayload.objects.exists()
     assert not QueuedTask.objects.filter(task_type=SendScorecardTeam.task_type).exists()
 
@@ -737,8 +775,8 @@ def test_bulk_roster_token_refuses_to_replay_confirmed_earlier_delivery(
     attempt = _settle(ScorecardAttempt.Status.ACCEPTED)
     assert attempt.address == SECONDARY
     coverage = dispatch_coverage(event)
-    assert coverage is not None and not coverage.complete
-    assert coverage.outstanding == 1 and coverage.accepted == {row.school_id: {attempt.payload.fingerprint}}
+    assert coverage is not None and coverage.complete
+    assert coverage.outstanding == 0 and coverage.accepted == {row.school_id: {attempt.payload.fingerprint}}
     assert _bulk(event, dispatch_overview().roster_token) == 0
     assert ScorecardAttempt.objects.count() == 1
     assert _row().resend

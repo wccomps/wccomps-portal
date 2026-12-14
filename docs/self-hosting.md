@@ -531,6 +531,9 @@ Editing an address affects only scorecard delivery.
 not that it arrived in an inbox. If a send is interrupted after submission may have started, check the relay's
 records before reconciling it. Match the Message-ID when available; if the outcome is unclear, leave it unknown.
 Do not resend an entire event to recover one uncertain address.
+Finish and Close Out count earlier delivery receipts for the same event, school, slot and current address.
+An unsuccessful or canceled resend doesn't erase earlier delivery. A receipt doesn't identify the version
+sent or resolve an uncertain or unfinished submission.
 Earlier bulk totals are not per-address records. An explicit authentication refusal pauses new submissions for
 that event; work already submitted may still finish. Fix the worker or relay configuration before resuming.
 If a paused destination is no longer correct, cancel that paused attempt before resuming eligible deliveries.

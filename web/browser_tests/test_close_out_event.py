@@ -96,6 +96,7 @@ def test_close_out_requires_typed_roster_review_then_streams_to_done(live_server
             assert len(prompts) == 2
             for prompt in prompts:
                 assert "the live scores belong to the school and team slot shown" in prompt
+                assert "deletes live scores" in prompt and "Nextcloud can delete" in prompt
                 assert 'Type "schools verified" to confirm:' in prompt
 
         event.refresh_from_db()
@@ -234,7 +235,7 @@ def test_a_blocking_problem_comes_first_and_the_warnings_never_say_go_ahead(live
             text = section.inner_text()
             assert "has no schools on its list" in text
             assert text.index("has no schools on its list") < text.index("1 inject grade is not approved.")
-            assert "Also unfinished" in text
+            assert "Optional review" in text and "Nextcloud can delete" not in text
             assert "don't block" not in text
             assert page.get_by_role("button", name="Close Out Event").is_disabled()
     finally:

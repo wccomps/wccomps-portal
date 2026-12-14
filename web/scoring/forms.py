@@ -383,7 +383,7 @@ class IncidentMatchForm(forms.ModelForm[IncidentReport]):
 
 class ScoringTemplateForm(forms.ModelForm[ScoringTemplate]):
     """Form for configuring scoring weights. The raw maxima are derived from competition
-    data (service sync, inject grade/metadata sync, orange checks), so they are not edited
+    data (service sync, inject metadata sync, orange checks), so they are not edited
     here; the config page shows them read-only."""
 
     class Meta:
@@ -421,11 +421,13 @@ class InjectGradingForm(forms.Form):
                 # What the page showed when it loaded: a field the grader didn't change is left alone
                 self.fields[f"loaded_team_{num}"] = forms.DecimalField(required=False, max_digits=10, decimal_places=2)
                 self.fields[f"feedback_team_{num}"] = forms.CharField(required=False)
+                self.fields[f"loaded_feedback_team_{num}"] = forms.CharField(required=False)
 
 
 class SaveInjectFeedbackForm(forms.Form):
     score_id = forms.IntegerField()
     feedback = forms.CharField(required=False)
+    loaded_feedback = forms.CharField(required=False, widget=forms.HiddenInput)
 
 
 class ApproveInjectFeedbackForm(forms.Form):

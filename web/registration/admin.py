@@ -3,7 +3,7 @@ from django.db.models import QuerySet
 from django.forms import ModelForm
 from django.http import HttpRequest
 
-from core.admin import PortalModelAdmin, PortalTabularInline
+from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 
 from .models import (
     Event,
@@ -37,10 +37,28 @@ class TeamRegistrationAdmin(PortalModelAdmin[TeamRegistration]):
     ]
     list_filter = ["status", "submitted_at", "approved_at"]
     search_fields = ["school_name", "contacts__email", "contacts__name"]
-    # The school is set with the team's school through registration.services
-    readonly_fields = ["school", "submitted_at", "approved_at"]
+    readonly_fields = [
+        "school",
+        "school_name",
+        "submitted_at",
+        "status",
+        "approved_at",
+        "approved_by",
+        "rejection_reason",
+    ]
     ordering = ["-submitted_at"]
     inlines = [RegistrationContactInline, RegistrationEventEnrollmentInline]
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: TeamRegistration | None = None) -> bool:
+        return False
+
+    def save_model(
+        self, request: HttpRequest, obj: TeamRegistration, form: ModelForm[TeamRegistration], change: bool
+    ) -> None:
+        obj.save(update_fields=form.changed_data)
 
 
 @admin.register(Season)
@@ -78,20 +96,11 @@ class SeasonAdmin(PortalModelAdmin[Season]):
         return super().has_delete_permission(request, obj)
 
 
-class EventTeamAssignmentInline(PortalTabularInline[EventTeamAssignment, Event]):
+class EventTeamAssignmentInline(InspectionOnly[Event], PortalTabularInline[EventTeamAssignment, Event]):
     """Shown only: assignments are set through registration.services."""
 
     model = EventTeamAssignment
     extra = 0
-
-    def has_add_permission(self, request: HttpRequest, obj: Event | None = None) -> bool:
-        return False
-
-    def has_change_permission(self, request: HttpRequest, obj: Event | None = None) -> bool:
-        return False
-
-    def has_delete_permission(self, request: HttpRequest, obj: Event | None = None) -> bool:
-        return False
 
 
 @admin.register(Event)

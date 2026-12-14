@@ -1,5 +1,5 @@
 import random
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import cached_property
 
@@ -129,13 +129,34 @@ def scoring_roster() -> Iterator[_ScoringRoster | None]:
         yield _ScoringRoster() if try_school_list_read_lock() else None
 
 
-def save_manual_score(item: OrangeTeamScore) -> str | None:
+def save_manual_score(item: OrangeTeamScore, changed_fields: Sequence[str]) -> str | None:
     with scoring_roster() as roster:
         if roster is None:
             return SCHOOL_LIST_BUSY
-        if problem := roster.problem(item.team_id):
+        if item._state.adding:
+            if problem := roster.problem(item.team_id):
+                return problem
+            item.save()
+            return None
+
+        stored = OrangeTeamScore.objects.select_for_update().only("team", "is_approved", "independent_adjustment")
+        current = stored.filter(pk=item.pk).first()
+        if current is None:
+            return "This adjustment was removed while you were editing it."
+        if current.is_approved and {"team", "orange_check", "submitted_by", "points_awarded"}.intersection(
+            changed_fields
+        ):
+            return "This adjustment has already been approved. Reload it before editing."
+        if (
+            current.independent_adjustment
+            and "independent_adjustment" in changed_fields
+            and not item.independent_adjustment
+        ):
+            return "This historical adjustment has already been reconciled."
+        if problem := roster.problem(item.team_id if "team" in changed_fields else current.team_id):
             return problem
-        item.save()
+        if changed_fields:
+            item.save(update_fields=[*changed_fields, "updated_at"])
     return None
 
 

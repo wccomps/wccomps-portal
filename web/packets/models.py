@@ -21,6 +21,7 @@ class DistributionStats(TypedDict):
 
     total_distributions: int
     pending_count: int
+    retryable_pending: int
     sent_count: int
     failed_count: int
     downloaded_count: int
@@ -40,6 +41,9 @@ class PacketQuerySet(models.QuerySet["Packet"]):
         return self.annotate(
             total_distributions=Count("distributions"),
             pending_count=Count("distributions", filter=Q(distributions__email_status="pending")),
+            retryable_pending=Count(
+                "distributions", filter=Q(distributions__email_status="pending", distributions__email_error_message="")
+            ),
             sent_count=Count("distributions", filter=Q(distributions__email_status="sent")),
             failed_count=Count("distributions", filter=Q(distributions__email_status="failed")),
             downloaded_count=Count("distributions", filter=Q(distributions__downloaded_at__isnull=False)),
@@ -206,11 +210,13 @@ class PacketDistribution(models.Model):
         self.email_status = "sent"
         self.email_sent_to = email
         self.email_sent_at = timezone.now()
+        self.email_error_message = ""
         self.save(
             update_fields=[
                 "email_status",
                 "email_sent_to",
                 "email_sent_at",
+                "email_error_message",
                 "updated_at",
             ]
         )

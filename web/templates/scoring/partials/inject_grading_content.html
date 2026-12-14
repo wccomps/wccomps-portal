@@ -58,7 +58,10 @@
                                           class="vTextField w-full"
                                           rows="2"
                                           aria-label="Feedback for Team {{ item.team.team_number }}"
-                                          placeholder="Feedback for the team (optional)">{% if item.feedback %}{{ item.feedback }}{% endif %}</textarea>
+                                          placeholder="Feedback for the team (optional)">{{ item.feedback }}</textarea>
+                                <input type="hidden"
+                                       name="loaded_feedback_team_{{ item.team.team_number }}"
+                                       value="{{ item.feedback }}">
                             </td>
                         </tr>
                     {% endfor %}

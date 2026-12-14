@@ -8,9 +8,9 @@ from django.core.management import call_command
 from registration.models import Event, School
 
 from core.competition_utils import wipe_competition_data
-from core.models import QueuedTask
+from core.models import AuditLog, QueuedTask
 from team.models import MAX_TEAMS, DiscordLink, LinkAttempt, LinkToken, Team
-from ticketing.models import Ticket, TicketCategory, TicketHistory
+from ticketing.models import CommentRateLimit, Ticket, TicketCategory, TicketHistory
 
 pytestmark = pytest.mark.django_db
 
@@ -162,12 +162,24 @@ class TestWipeCompetitionData:
         assert not OrangeCheckIn.objects.exists()
         assert OrangeCheck.objects.filter(pk=check.pk).exists()  # rubrics are reusable setup
 
-    def test_reports_the_ticket_counter_reset_apart_from_the_deletions(self, populated_database):
+    def test_reports_ticket_children_and_counters_separately(self, populated_database):
+        ticket = Ticket.objects.get()
+        task = QueuedTask.objects.create(
+            task_type="ticket_created_web", ticket=ticket, payload={"ticket_id": ticket.pk}
+        )
+        CommentRateLimit.objects.create(ticket=ticket, actor_key="user:1")
+        unrelated_limit = CommentRateLimit.objects.create(actor_key="user:1")
+
         wiped = wipe_competition_data()
 
-        assert wiped.deleted["Ticket"] == 1
+        assert wiped.deleted["Ticket"] == 3  # ticket plus queued task and per-ticket comment limit
+        assert wiped.deleted["TicketHistory"] == 1
         assert "TeamTicketCounter" not in wiped.deleted
         assert wiped.ticket_counters_reset == 1
+        assert not QueuedTask.objects.filter(pk=task.pk).exists()
+        assert not CommentRateLimit.objects.filter(ticket=ticket).exists()
+        assert CommentRateLimit.objects.filter(pk=unrelated_limit.pk).exists()
+        assert not AuditLog.objects.filter(action="clear_tickets").exists()
 
     def test_handles_empty_database(self):
         wiped = wipe_competition_data()

@@ -1,4 +1,4 @@
-"""The event admin shows assignments without editing them: they follow the school list."""
+"""Django admin cannot change registration decisions or event assignments."""
 
 from datetime import date
 
@@ -37,22 +37,53 @@ def test_the_event_page_cannot_open_an_event(admin_client):
     assert 'name="is_active"' not in page
 
 
-def test_the_registration_page_cannot_change_the_school(admin_client):
+def test_registration_admin_can_correct_enrollments_and_contacts_but_not_decide(admin_client, admin_user):
     school = School.for_name("Example University")
     other = School.for_name("Other College")
-    registration = TeamRegistration.objects.create(school_name="Example University", status="approved", school=school)
-    url = reverse("admin:registration_teamregistration_change", args=[registration.pk])
+    registration = TeamRegistration.objects.create(school_name=school.name, status="approved", school=school)
+    season = Season.objects.create(name="2026", year=2026)
+    event = Event.objects.create(season=season, name="Inv", event_type="invitational", date=date(2026, 10, 3))
+    corrected_event = Event.objects.create(
+        season=season, name="Regional", event_type="regional", date=date(2026, 10, 10)
+    )
+    enrollment = registration.event_enrollments.create(event=event)
+    contact = registration.contacts.create(role="captain", name="Captain", email="old@example.com")
+    prefix = "admin:registration_teamregistration"
+    url = reverse(f"{prefix}_change", args=[registration.pk])
 
-    page = admin_client.get(url).content.decode()
+    response = admin_client.post(
+        url,
+        {
+            "region": "at_large",
+            "school": other.pk,
+            "school_name": other.name,
+            "status": "rejected",
+            "rejection_reason": "Forged rejection",
+            "approved_by": admin_user.pk,
+            "contacts-TOTAL_FORMS": 1,
+            "contacts-INITIAL_FORMS": 1,
+            "contacts-0-id": contact.pk,
+            "contacts-0-role": contact.role,
+            "contacts-0-name": contact.name,
+            "contacts-0-email": "corrected@example.com",
+            "event_enrollments-TOTAL_FORMS": 1,
+            "event_enrollments-INITIAL_FORMS": 1,
+            "event_enrollments-0-id": enrollment.pk,
+            "event_enrollments-0-event": corrected_event.pk,
+        },
+    )
 
-    assert 'name="school"' not in page
-    form = admin_client.get(url).context["adminform"].form
-    data = {name: form[name].value() or "" for name in form.fields}
-    data |= {"school": other.pk}
-    for prefix in ("contacts", "event_enrollments"):
-        data |= {f"{prefix}-TOTAL_FORMS": "0", f"{prefix}-INITIAL_FORMS": "0"}
-    response = admin_client.post(url, data)
-
-    assert response.status_code == 302, response.context["adminform"].form.errors if response.context else ""
+    assert response.status_code == 302
+    assert admin_client.post(reverse(f"{prefix}_add"), {"school_name": other.name}).status_code == 403
+    assert admin_client.post(reverse(f"{prefix}_delete", args=[registration.pk]), {"post": "yes"}).status_code == 403
+    admin_client.post(
+        reverse(f"{prefix}_changelist"),
+        {"action": "delete_selected", "_selected_action": registration.pk, "post": "yes"},
+    )
     registration.refresh_from_db()
-    assert registration.school == school
+    assert (registration.school, registration.school_name, registration.region) == (school, school.name, "at_large")
+    assert (registration.status, registration.rejection_reason, registration.approved_by_id) == ("approved", "", None)
+    enrollment.refresh_from_db()
+    contact.refresh_from_db()
+    assert enrollment.event_id == corrected_event.pk
+    assert contact.email == "corrected@example.com"

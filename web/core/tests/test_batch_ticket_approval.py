@@ -141,9 +141,7 @@ def _ticket_admin_edit_data(client: Client, url: str, ticket: Ticket) -> dict[st
     page = client.get(url)
     data = {
         "team": ticket.team_id,
-        "status": ticket.status,
         "title": ticket.title,
-        "points_charged": ticket.points_charged,
         "_save": "1",
     }
     for inline in page.context["inline_admin_formsets"]:
@@ -153,27 +151,37 @@ def _ticket_admin_edit_data(client: Client, url: str, ticket: Ticket) -> dict[st
     return data
 
 
-def test_django_admin_cannot_add_an_unassigned_charge_but_can_edit_ticket_text(
-    current_event, setup_resolved_tickets, admin_user
+def test_django_admin_can_edit_ticket_text_and_repair_the_thread_but_not_change_lifecycle_fields(
+    setup_resolved_tickets, admin_user, client
 ):
-    _, withdrawn, tickets = setup_resolved_tickets
+    _, _, tickets = setup_resolved_tickets
     ticket = tickets[3]
-    Team.objects.filter(pk=withdrawn.pk).update(is_active=False)
-    Event.objects.filter(pk=current_event.pk).update(roster_state=Event.RosterState.FROZEN)
-    client = Client()
+    Ticket.objects.filter(pk=ticket.pk).update(discord_thread_id=123, discord_ticket_message_id=456)
     client.force_login(admin_user)
     url = reverse("admin:ticketing_ticket_change", args=[ticket.pk])
-    data = {**_ticket_admin_edit_data(client, url, ticket), "title": "Updated wording", "points_charged": 5}
+    data = _ticket_admin_edit_data(client, url, ticket)
 
-    response = client.post(url, data)
-    assert "no school in the locked event roster" in response.context["adminform"].form.non_field_errors()[0]
-    ticket.refresh_from_db()
-    assert ticket.points_charged == 0 and ticket.title != "Updated wording"
+    response = client.post(
+        url,
+        {
+            **data,
+            "title": "Updated wording",
+            "ticket_number": "T001-999",
+            "discord_thread_id": 789,
+            "status": Ticket.STATUS_OPEN,
+            "points_charged": 5,
+            "is_approved": "",
+            "assigned_to": admin_user.pk,
+            "resolution_notes": "Forged resolution",
+        },
+    )
 
-    response = client.post(url, {**data, "points_charged": 0})
     assert response.status_code == 302
+    original = (ticket.ticket_number, ticket.status, ticket.assigned_to_id, ticket.resolution_notes)
     ticket.refresh_from_db()
-    assert ticket.is_approved and ticket.points_charged == 0 and ticket.title == "Updated wording"
+    assert (ticket.title, ticket.discord_thread_id, ticket.discord_ticket_message_id) == ("Updated wording", 789, None)
+    assert (ticket.ticket_number, ticket.status, ticket.assigned_to_id, ticket.resolution_notes) == original
+    assert ticket.is_approved and ticket.points_charged == 0
 
 
 @pytest.mark.parametrize(
@@ -212,6 +220,22 @@ def test_django_admin_can_move_existing_tickets_unless_the_open_event_roster_is_
     else:
         assert "team cannot be changed" in response.context["adminform"].form.errors["team"][0]
         assert ticket.team_id == source.pk
+
+
+def test_django_admin_cannot_transfer_an_approved_charge_to_another_team(setup_teams, admin_user, client):
+    source, target = setup_teams
+    ticket = Ticket.objects.create(
+        team=source, ticket_number="T001-004", title="Charged ticket", points_charged=10, is_approved=True
+    )
+    client.force_login(admin_user)
+    url = reverse("admin:ticketing_ticket_change", args=[ticket.pk])
+    data = _ticket_admin_edit_data(client, url, ticket)
+
+    response = client.post(url, {**data, "team": target.pk})
+
+    assert "approved charge" in response.context["adminform"].form.errors["team"][0]
+    ticket.refresh_from_db()
+    assert ticket.team_id == source.pk
 
 
 @pytest.mark.django_db(transaction=True)

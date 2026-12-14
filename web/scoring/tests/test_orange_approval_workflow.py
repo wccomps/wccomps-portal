@@ -13,6 +13,7 @@ from django.contrib.auth.models import User
 from django.test import Client, TestCase
 from django.urls import reverse
 from orange_team.models import OrangeCheck
+from orange_team.services import save_manual_score
 from registration.models import Event, School
 
 from core.models import UserGroups
@@ -194,12 +195,20 @@ def test_admin_orange_score_add_and_edit_follow_locked_roster(
 ) -> None:
     omitted = Team.objects.create(team_number=1, team_name="T1", is_active=False)
     included = Team.objects.create(team_number=2, team_name="T2", is_active=False)
-    data = {"team": omitted.pk, "description": "Manual check", "points_awarded": "3", "submitted_by": admin_user.pk}
+    data = {
+        "team": omitted.pk,
+        "description": "Manual check",
+        "points_awarded": "3",
+        "submitted_by": admin_user.pk,
+        "is_approved": "on",
+        "approved_by": admin_user.pk,
+    }
     client.force_login(admin_user)
     add = reverse("admin:scoring_orangeteamscore_add")
 
     assert client.post(add, data).status_code == 302
     score = OrangeTeamScore.objects.get(team=omitted)
+    assert not score.is_approved and score.approved_by_id is None
     edit = reverse("admin:scoring_orangeteamscore_change", args=[score.pk])
 
     current_event.team_assignments.create(team=included, school=School.for_name("Example School"))
@@ -214,6 +223,37 @@ def test_admin_orange_score_add_and_edit_follow_locked_roster(
     assert client.post(edit, {**data, "team": included.pk, "points_awarded": "5"}).status_code == 302
     score.refresh_from_db()
     assert (score.team_id, score.points_awarded) == (included.pk, 5)
+    assert not score.is_approved and score.approved_by_id is None
+
+    score.approve(admin_user)
+    assert client.post(edit, {**data, "points_awarded": "999", "is_approved": ""}).status_code == 302
+    deleted = client.post(reverse("admin:scoring_orangeteamscore_delete", args=[score.pk]), {"post": "yes"})
+    assert deleted.status_code == 403
+    score.refresh_from_db()
+    assert (score.team_id, score.points_awarded, score.is_approved, score.approved_by_id) == (
+        included.pk,
+        5,
+        True,
+        admin_user.pk,
+    )
+
+
+@pytest.mark.django_db
+def test_an_in_flight_adjustment_edit_cannot_change_points_after_approval(gold_team_user):
+    team = Team.objects.create(team_number=1, team_name="Team 01")
+    adjustment = OrangeTeamScore.objects.create(team=team, description="Manual check", points_awarded=3)
+    edited = OrangeTeamScore.objects.get(pk=adjustment.pk)
+    edited.points_awarded = 10
+
+    adjustment.approve(gold_team_user)
+    assert save_manual_score(edited, ["points_awarded"])
+
+    adjustment.refresh_from_db()
+    assert (adjustment.is_approved, adjustment.approved_by_id, adjustment.points_awarded) == (
+        True,
+        gold_team_user.pk,
+        3,
+    )
 
 
 class ReviewOrangePageTests(TestCase):

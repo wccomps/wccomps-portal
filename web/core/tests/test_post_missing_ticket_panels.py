@@ -22,8 +22,8 @@ def test_queues_a_setup_for_each_active_team_with_channels_not_being_cleared_and
     call_command("post_missing_ticket_panels", stdout=out)
 
     queued = QueuedTask.objects.filter(task_type="setup_team_infrastructure").order_by("pk")
-    assert [(t.backend, t.payload) for t in queued] == [
-        ("discord", {"team_number": 2, "recreate": False}),
-        ("discord", {"team_number": 5, "recreate": False}),
+    assert [(t.backend, t.payload["team_number"], t.payload["recreate"]) for t in queued] == [
+        ("discord", 2, False),
+        ("discord", 5, False),
     ]
     assert "2 team(s): 2, 5" in out.getvalue()

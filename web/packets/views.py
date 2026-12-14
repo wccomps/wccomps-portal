@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Iterator
 from typing import cast
 
@@ -15,7 +16,9 @@ from team.models import Team
 
 from .forms import PacketActionForm, PacketResendForm, PacketUploadForm
 from .models import Packet, PacketDistribution
-from .services import PacketDistributionService
+from .services import PacketDistributionService, PacketEmailOutcomeError, PacketNotSentError
+
+logger = logging.getLogger(__name__)
 
 
 @require_GET
@@ -205,8 +208,11 @@ def packet_action(request: HttpRequest, packet_id: int) -> HttpResponseBase:
                 yield ndjson_progress("Sent", 1, 1)
                 msg = f"Test email sent to {email} as Team {team.team_number}"
                 yield ndjson_done(msg)
-            except Exception as e:
+            except (PacketNotSentError, PacketEmailOutcomeError) as e:
                 yield ndjson_done(str(e), success=False)
+            except Exception as e:
+                logger.warning("Test email for packet %s, team %s failed (%s)", packet.pk, team.pk, type(e).__name__)
+                yield ndjson_done("Test email was not sent.", success=False)
 
         return StreamingHttpResponse(_stream_test(), content_type="application/x-ndjson")
 
@@ -229,12 +235,9 @@ def packet_resend_team(request: HttpRequest, packet_id: int, team_id: int) -> Ht
     secondary_email = form.cleaned_data.get("secondary_email", "")
 
     recipients = ", ".join(filter(None, [primary_email, secondary_email]))
-    try:
-        if refusal := PacketDistributionService().resend_to_team(packet, team, primary_email, secondary_email):
-            messages.error(request, refusal)
-        else:
-            messages.success(request, f"Email resent to Team {team.team_number} ({recipients}).")
-    except Exception as e:
-        messages.error(request, f"Failed to resend to Team {team.team_number}: {e}")
+    if error := PacketDistributionService().resend_to_team(packet, team, primary_email, secondary_email):
+        messages.error(request, error)
+    else:
+        messages.success(request, f"Email resent to Team {team.team_number} ({recipients}).")
 
     return redirect("packet_detail", packet_id=packet_id)

@@ -1,8 +1,4 @@
-"""Tests for Django admin ticketing interface.
-
-Covers: ticket creation via admin (auto-generated ticket numbers),
-readonly fields, CSV export, and CommentRateLimit permissions.
-"""
+"""Tests for ticket CSV export and model-admin permissions."""
 
 import csv
 import io
@@ -11,10 +7,11 @@ import pytest
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth.models import User
 from django.test import RequestFactory
+from django.urls import reverse
 
 from team.models import Team
 from ticketing.admin import CommentRateLimitAdmin, TicketAdmin
-from ticketing.models import CommentRateLimit, Ticket, TicketCategory
+from ticketing.models import CommentRateLimit, Ticket, TicketCategory, TicketHistory
 
 pytestmark = pytest.mark.django_db
 
@@ -43,102 +40,24 @@ def ticket(team: Team) -> Ticket:
     )
 
 
-class TestTicketAdminCreate:
-    """Test creating tickets via Django admin."""
+@pytest.mark.parametrize("model", ("ticket", "tickethistory"))
+def test_admin_cannot_create_or_erase_tickets_and_their_history(client, admin_user, ticket, model):
+    history = TicketHistory.objects.create(ticket=ticket, action="created")
+    obj = ticket if model == "ticket" else history
+    prefix = f"admin:ticketing_{model}"
+    client.force_login(admin_user)
 
-    def test_auto_generates_ticket_number(self, ticket_admin: TicketAdmin, admin_user: User, team: Team) -> None:
-        """Creating a ticket without a ticket_number auto-generates one."""
-        request = RequestFactory().post("/admin/ticketing/ticket/add/")
-        request.user = admin_user
-
-        obj = Ticket(team=team, category=TicketCategory.objects.get(pk=6), title="Admin ticket")
-        ticket_admin.save_model(request, obj, form=None, change=False)
-
-        assert obj.pk is not None
-        assert obj.ticket_number == "T005-001"
-
-    def test_auto_generate_increments_counter(self, ticket_admin: TicketAdmin, admin_user: User, team: Team) -> None:
-        """Each auto-generated ticket increments the team counter."""
-        request = RequestFactory().post("/admin/ticketing/ticket/add/")
-        request.user = admin_user
-
-        obj1 = Ticket(team=team, category=TicketCategory.objects.get(pk=6), title="First")
-        ticket_admin.save_model(request, obj1, form=None, change=False)
-
-        obj2 = Ticket(team=team, category=TicketCategory.objects.get(pk=6), title="Second")
-        ticket_admin.save_model(request, obj2, form=None, change=False)
-
-        assert obj1.ticket_number == "T005-001"
-        assert obj2.ticket_number == "T005-002"
-        team.refresh_from_db()
-        assert team.ticket_counter == 2
-
-    def test_manual_ticket_number_preserved(self, ticket_admin: TicketAdmin, admin_user: User, team: Team) -> None:
-        """Providing a ticket_number manually should not auto-generate."""
-        request = RequestFactory().post("/admin/ticketing/ticket/add/")
-        request.user = admin_user
-
-        obj = Ticket(
-            team=team,
-            category=TicketCategory.objects.get(pk=6),
-            title="Manual",
-            ticket_number="CUSTOM-001",
-        )
-        ticket_admin.save_model(request, obj, form=None, change=False)
-
-        assert obj.ticket_number == "CUSTOM-001"
-        team.refresh_from_db()
-        assert team.ticket_counter == 0  # counter not touched
-
-    def test_save_existing_ticket_does_not_regenerate(
-        self, ticket_admin: TicketAdmin, admin_user: User, ticket: Ticket
-    ) -> None:
-        """Saving an existing ticket should not change its ticket_number."""
-        request = RequestFactory().post("/admin/ticketing/ticket/1/change/")
-        request.user = admin_user
-
-        original_number = ticket.ticket_number
-        ticket.title = "Updated title"
-        ticket_admin.save_model(request, ticket, form=None, change=True)
-
-        ticket.refresh_from_db()
-        assert ticket.ticket_number == original_number
-        assert ticket.title == "Updated title"
-
-
-class TestTicketAdminReadonlyFields:
-    """Test readonly field behavior on add vs change."""
-
-    def test_ticket_number_editable_on_add(self, ticket_admin: TicketAdmin, admin_user: User) -> None:
-        """ticket_number should be editable when adding a new ticket."""
-        request = RequestFactory().get("/admin/ticketing/ticket/add/")
-        request.user = admin_user
-
-        readonly = ticket_admin.get_readonly_fields(request, obj=None)
-        assert "ticket_number" not in readonly
-
-    def test_ticket_number_readonly_on_change(
-        self, ticket_admin: TicketAdmin, admin_user: User, ticket: Ticket
-    ) -> None:
-        """ticket_number should be read-only when editing an existing ticket."""
-        request = RequestFactory().get("/admin/ticketing/ticket/1/change/")
-        request.user = admin_user
-
-        readonly = ticket_admin.get_readonly_fields(request, obj=ticket)
-        assert "ticket_number" in readonly
-
-    def test_audit_fields_always_readonly(self, ticket_admin: TicketAdmin, admin_user: User, ticket: Ticket) -> None:
-        """created_at and updated_at should always be read-only."""
-        request = RequestFactory().get("/admin/ticketing/ticket/add/")
-        request.user = admin_user
-
-        readonly_add = ticket_admin.get_readonly_fields(request, obj=None)
-        readonly_change = ticket_admin.get_readonly_fields(request, obj=ticket)
-
-        assert "created_at" in readonly_add
-        assert "updated_at" in readonly_add
-        assert "created_at" in readonly_change
-        assert "updated_at" in readonly_change
+    assert client.post(reverse(f"{prefix}_add"), {"ticket": ticket.pk}).status_code == 403
+    assert client.post(reverse(f"{prefix}_delete", args=[obj.pk]), {"post": "yes"}).status_code == 403
+    client.post(
+        reverse(f"{prefix}_changelist"),
+        {"action": "delete_selected", "_selected_action": obj.pk, "post": "yes"},
+    )
+    assert Ticket.objects.filter(pk=ticket.pk).exists()
+    assert TicketHistory.objects.filter(pk=history.pk, action="created").exists()
+    if model == "tickethistory":
+        response = client.post(reverse(f"{prefix}_change", args=[obj.pk]), {"action": "forged", "details": "{}"})
+        assert response.status_code == 403
 
 
 class TestTicketAdminExportCSV:

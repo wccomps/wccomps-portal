@@ -87,10 +87,7 @@ def test_a_failed_team_is_left_to_resend_failed(current_event):
     assert result == {
         "done": True,
         "success": True,
-        "message": (
-            "No team on the list is without a copy of this packet; teams whose send failed or is pending are not "
-            "included (use Resend Failed / Retry Pending)."
-        ),
+        "message": "No new distribution records were added. Check existing records in Distribution Status.",
     }
     assert not mail.outbox
     assert PacketDistribution.objects.get(packet=packet).email_status == "failed"
@@ -185,21 +182,30 @@ def test_without_per_team_extras_the_done_line_does_not_mention_them(current_eve
     assert result["message"] == "Sent to 1 new team(s)"
 
 
-@pytest.mark.parametrize(("status", "shown"), [("distributing", True), ("completed", True)])
-def test_retry_pending_shows_for_sent_packets_with_pending_teams(current_event, gold_team_user, status, shown):
+@pytest.mark.parametrize("status", ["distributing", "completed"])
+@pytest.mark.parametrize(("error", "shown"), [("", True), ("Check delivery before resending.", False)])
+def test_retry_pending_only_shows_when_there_are_eligible_teams(current_event, gold_team_user, status, error, shown):
     packet = _packet(current_event, status=status)
-    PacketDistribution.objects.create(packet=packet, team=_team_with_school(1), email_status="pending")
+    PacketDistribution.objects.create(
+        packet=packet, team=_team_with_school(1), email_status="pending", email_error_message=error
+    )
     client = Client()
     client.force_login(gold_team_user)
 
-    content = client.get(reverse("packet_detail", args=[packet.id])).content.decode()
+    pages = [reverse("packet_detail", args=[packet.pk])]
+    if status == "distributing":
+        pages.append(reverse("packets_list"))
+    for page in pages:
+        content = client.get(page).content.decode()
+        assert ("Retry Pending" in content) is shown
+        assert "1 pending" in content
 
-    assert ("Retry Pending" in content) is shown
-    assert "1 pending" in content
 
-
-def test_retry_pending_sends_a_completed_packets_pending_teams(current_event, gold_team_user):
+@pytest.mark.parametrize("send_via_email", [True, False])
+def test_retry_pending_sends_only_for_packets_configured_for_email(current_event, gold_team_user, send_via_email):
     packet = _packet(current_event)
+    packet.send_via_email = send_via_email
+    packet.save(update_fields=["send_via_email"])
     PacketDistribution.objects.create(packet=packet, team=_team_with_school(1), email_status="pending")
 
     client = Client()
@@ -208,4 +214,4 @@ def test_retry_pending_sends_a_completed_packets_pending_teams(current_event, go
     result = _done(b"".join(response.streaming_content).splitlines())
 
     assert result["success"] is True
-    assert [message.to for message in mail.outbox] == [["team1@example.edu"]]
+    assert [message.to for message in mail.outbox] == ([["team1@example.edu"]] if send_via_email else [])

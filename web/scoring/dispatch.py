@@ -285,16 +285,15 @@ def _earlier_receipt() -> Exists:
     )
 
 
+def recipients_with_receipts() -> _RecipientsWithEvidence:
+    return ScorecardRecipient.objects.annotate(has_earlier_receipt=_earlier_receipt()).order_by("pk")
+
+
 def _ledger(dispatch: ScorecardDispatch | None) -> dict[tuple[int, int], ScorecardDelivery]:
     if dispatch is None:
         return {}
     cards = ScorecardDelivery.objects.filter(dispatch=dispatch).prefetch_related(
-        Prefetch(
-            "recipients",
-            queryset=ScorecardRecipient.objects.annotate(has_earlier_receipt=_earlier_receipt())
-            .order_by("pk")
-            .prefetch_related("attempts"),
-        )
+        Prefetch("recipients", queryset=recipients_with_receipts().prefetch_related("attempts"))
     )
     return {(card.team_number, card.school_id): card for card in cards}
 
@@ -350,21 +349,23 @@ def _current_addresses(defaults: dict[str, str], stored: Iterable[ScorecardRecip
 
 @dataclass
 class _DestinationHistory:
-    latest: ScorecardAttempt
+    earlier_receipt: bool = False
+    latest: ScorecardAttempt | None = None
     accepted: ScorecardAttempt | None = None
     unresolved: bool = False
 
 
-def _destination_history(recipients: Iterable[ScorecardRecipient]) -> dict[str, _DestinationHistory]:
-    """Group attempts within one school delivery, including old spellings of the same SMTP destination."""
-    history: dict[str, _DestinationHistory] = {}
+def _destination_history(
+    recipients: Iterable[WithAnnotations[ScorecardRecipient, _RecipientEvidence]],
+) -> dict[str, _DestinationHistory]:
+    """Group receipts and attempts within one school delivery by SMTP destination, including old spellings."""
+    history = defaultdict[str, _DestinationHistory](_DestinationHistory)
     for recipient in recipients:
+        if recipient.has_earlier_receipt:
+            history[scorecard_address_key(recipient.address)].earlier_receipt = True
         for attempt in recipient.attempts.all():
-            key = scorecard_address_key(attempt.address)
-            entry = history.get(key)
-            if entry is None:
-                history[key] = entry = _DestinationHistory(attempt)
-            elif attempt.pk > entry.latest.pk:
+            entry = history[scorecard_address_key(attempt.address)]
+            if entry.latest is None or attempt.pk > entry.latest.pk:
                 entry.latest = attempt
             status = attempt.reconciliation or attempt.status
             if status == Status.ACCEPTED and (entry.accepted is None or attempt.pk > entry.accepted.pk):
@@ -381,7 +382,7 @@ def current_delivery_history(
     by_team = dict(_school_contacts())
     for delivery in deliveries:
         school_id, defaults = by_team.get(delivery.team_id, (None, {}))
-        recipients = delivery.recipients.all()
+        recipients = cast("_RecipientsWithEvidence", delivery.recipients.all())
         addresses = _current_addresses(defaults if school_id == delivery.school_id else {}, recipients)
         history = _destination_history(recipients)
         yield delivery.school_id, [history.get(scorecard_address_key(address)) for address in addresses.values()]
@@ -404,7 +405,6 @@ def _recipient_rows(  # noqa: PLR0913
     contacts: _Contacts,
 ) -> tuple[list[RecipientRow], set[str]]:
     recipients: list[tuple[int | None, str, str, bool, bool, list[ScorecardAttempt]]] = []
-    earlier_addresses: set[str] = set()
     stored = cast("_RecipientsWithEvidence", delivery.recipients.all()) if delivery else ()
     history = _destination_history(stored)
     unresolved_addresses = {key for key, entry in history.items() if entry.unresolved}
@@ -419,9 +419,6 @@ def _recipient_rows(  # noqa: PLR0913
         current = addresses.pop(key, None) if recipient.enabled else None
         enabled = recipient.enabled and (not live or current is not None)
         attempts = list(recipient.attempts.all())
-        if recipient.has_earlier_receipt:
-            # Older rows for the same SMTP destination can still hold receipt evidence.
-            earlier_addresses.add(scorecard_address_key(recipient.address))
         if not attempts and not recipient.has_earlier_receipt and recipient.enabled and not enabled:
             continue
         recipients.append((recipient.pk, current or recipient.address, key, enabled, recipient.bulk_eligible, attempts))
@@ -436,7 +433,7 @@ def _recipient_rows(  # noqa: PLR0913
         held = bool(own_latest and own_latest.status == Status.PAUSED)
         entry = history.get(wire_key)
         latest = own_latest if held or needs_review else entry.latest if entry else None
-        legacy_delivered = wire_key in earlier_addresses
+        legacy_delivered = bool(entry and entry.earlier_receipt)
         legacy_untracked = legacy and not legacy_delivered and latest is None
         conflict = contacts.conflicts(key, school_id)
         ready = enabled and sendable and not conflict and wire_key not in unresolved_addresses

@@ -1,4 +1,4 @@
-"""The packets check: packets went out for the open event, and every team on the list has a delivered copy."""
+"""Packet readiness for active teams on the open event's school list."""
 
 from datetime import date
 
@@ -66,7 +66,7 @@ def test_failed_and_pending_copies_count_as_missing(season):
     PacketDistribution.objects.create(packet=packet, team=teams[1], email_status="failed")
     PacketDistribution.objects.create(packet=packet, team=teams[2], email_status="pending")
 
-    assert _check_packets_distributed()[:2] == ("warn", "Rules: 3 teams without a delivered copy")
+    assert _check_packets_distributed()[:2] == ("warn", "Rules: check distribution for 3 teams")
 
 
 def test_a_web_only_packet_is_delivered_once_distributed(season):

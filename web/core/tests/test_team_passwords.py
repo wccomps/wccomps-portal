@@ -978,8 +978,8 @@ def test_a_team_reset_queues_the_recreation_asked_for_and_records_it(manager, re
 
     assert isinstance(result.credentials, Changed)
     assert result.recreation_queued is recreate
-    queued = [t.payload for t in QueuedTask.objects.filter(task_type="setup_team_infrastructure")]
-    assert queued == ([{"team_number": 7, "recreate": True}] if recreate else [])
+    queued = QueuedTask.objects.filter(task_type="setup_team_infrastructure")
+    assert [(t.payload["team_number"], t.payload["recreate"]) for t in queued] == ([(7, True)] if recreate else [])
     row = AuditLog.objects.get(action="team_reset")
     assert (row.admin_user, row.target_entity, row.target_id) == ("gold-admin", "team", 7)
     assert row.details == {

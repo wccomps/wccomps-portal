@@ -8,7 +8,7 @@ from typing import assert_never
 import discord
 
 from bot.competition_actions import DiscordBroadcastState, deliver_broadcast, update_status_channel
-from bot.discord_manager import recreate_team_infrastructure, setup_team_infrastructure
+from bot.discord_manager import TeamRecreateState, recreate_team_infrastructure, setup_team_infrastructure
 from bot.role_sync import competition_guild, sync_member_roles, sync_roles
 from bot.thread_creator import add_to_team_threads, ensure_ticket_thread
 from bot.ticket_dashboard import trigger_dashboard
@@ -139,7 +139,7 @@ class DiscordQueueProcessor(QueueProcessor[ChatNotice | DiscordOnly]):
             )
 
     async def _handle_setup_team_infrastructure(
-        self, payload: SetupTeamInfrastructure, progress: TaskProgress[StepsState]
+        self, payload: SetupTeamInfrastructure, progress: TaskProgress[TeamRecreateState]
     ) -> None:
         team = await _target(Team.objects.all(), team_number=payload.team_number)
         if payload.recreate:
