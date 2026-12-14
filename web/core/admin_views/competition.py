@@ -6,6 +6,7 @@ from typing import cast
 
 from django.contrib.auth.models import User
 from django.core.exceptions import BadRequest
+from django.db import transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, JsonResponse, StreamingHttpResponse
 from django.shortcuts import render
 from django.urls import reverse
@@ -56,8 +57,8 @@ from core.services.competition import (
     KEEP,
     ConfigEditError,
     RunOutcome,
+    edit_controlled_app,
     run_competition,
-    set_controlled_apps,
     set_max_members,
     set_schedule,
     set_start_message,
@@ -113,16 +114,12 @@ def _edit_controlled_app(request: HttpRequest, authentik_username: str, *, add: 
         if app is None:
             raise BadRequest(f"No Authentik application with the slug '{slug}'")
 
-    def change(apps: list[str]) -> list[str]:
-        if add:
-            return apps if slug in apps else [*apps, slug]
-        return [app for app in apps if app != slug]
-
-    apps = set_controlled_apps(change, authentik_username, **{"added" if add else "removed": slug})
+    apps = edit_controlled_app(slug, authentik_username, add=add)
     verb = "Added" if add else "Removed"
     return JsonResponse({"success": True, "message": f"{verb} {slug}", "apps": apps})
 
 
+@transaction.atomic
 def _action_set_schedule(request: HttpRequest, authentik_username: str) -> JsonResponse:
     from core.forms import SetScheduleForm
 
@@ -149,15 +146,20 @@ def _action_set_schedule(request: HttpRequest, authentik_username: str) -> JsonR
         raise BadRequest(str(e)) from e
 
     parts = [f"start={start_time.isoformat()}" if start_time else "", f"end={end_time.isoformat()}" if end_time else ""]
-    return JsonResponse({"success": True, "message": "Schedule updated: " + ", ".join(p for p in parts if p)})
+    message = "Schedule updated: " + ", ".join(p for p in parts if p)
+    notify_ops(f"{authentik_username}: {message}", actor=authentik_username)
+    return JsonResponse({"success": True, "message": message})
 
 
+@transaction.atomic
 def _clear_schedule_time(request: HttpRequest, authentik_username: str, *, start: bool) -> JsonResponse:
     if start:
         set_schedule(authentik_username, start=None)
     else:
         set_schedule(authentik_username, end=None)
-    return JsonResponse({"success": True, "message": f"Scheduled {'start' if start else 'stop'} cleared"})
+    message = f"Scheduled {'start' if start else 'stop'} cleared"
+    notify_ops(f"{authentik_username}: {message}", actor=authentik_username)
+    return JsonResponse({"success": True, "message": message})
 
 
 def _stream_competition_run(enable: bool, authentik_username: str) -> Iterator[str]:

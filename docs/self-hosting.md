@@ -308,6 +308,16 @@ TEAM_GROUP_PATTERN=Team-Blue-{number:02d}
 - **Not available:** the readiness fix that puts accounts in their team groups. Password resets and the packet's
   credentials work only with one account per team, as without the folder.
 
+### Competition setup and broadcasts
+
+Gold team and admins set or clear start and stop times in **Competition setup → Schedule**. Under **Team access**,
+they set **People per team** (the number of Discord accounts that can link to a team) and add or remove controlled
+applications one at a time. Compose announcements and messages to all or selected teams on the ops **Broadcast**
+page; delivery still goes through the configured chat backends.
+
+If the portal's web interface is unavailable, staff whose Discord account is linked to a portal admin can still use
+`/competition start-competition` and `/competition stop-competition`.
+
 ### Controlled applications
 
 The Authentik applications teams get only while the competition runs (a VPN, a remote desktop gateway) are its

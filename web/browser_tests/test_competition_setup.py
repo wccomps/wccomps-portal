@@ -12,14 +12,21 @@ from .conftest import create_session_context, visit_and_capture_errors
 pytestmark = [pytest.mark.browser, pytest.mark.django_db(transaction=True)]
 
 
-def test_clear_end_time_asks_then_cancels_the_scheduled_stop(live_server, pw_browser):
+@pytest.mark.parametrize("start_retry", [False, True], ids=["scheduled-stop", "start-retry"])
+def test_clear_cancels_the_scheduled_stop_or_remaining_start_retries(live_server, pw_browser, start_retry):
     from datetime import UTC, datetime
 
     from core.models import CompetitionConfig
 
     CompetitionConfig.objects.update_or_create(
-        pk=1, defaults={"competition_end_time": datetime(2099, 1, 1, tzinfo=UTC)}
+        pk=1,
+        defaults=(
+            {"timer_series_enable": True, "timer_series_attempt": 1, "timer_series_started": datetime.now(UTC)}
+            if start_retry
+            else {"competition_end_time": datetime(2099, 1, 1, tzinfo=UTC)}
+        ),
     )
+    label = "Clear start time" if start_retry else "Clear end time"
     context = create_session_context(pw_browser, live_server, role_user("gold_team"))
     manager = MagicMock()
     manager.__enter__.return_value = manager
@@ -30,10 +37,12 @@ def test_clear_end_time_asks_then_cancels_the_scheduled_stop(live_server, pw_bro
             page, _, errors = visit_and_capture_errors(context, url)
             page.on("dialog", lambda dialog: dialog.accept())
             with page.expect_navigation(url=url, timeout=10000):
-                page.get_by_role("button", name="Clear end time").click()
+                page.get_by_role("button", name=label).click()
 
-            assert CompetitionConfig.get_config().competition_end_time is None
-            assert page.get_by_role("button", name="Clear end time").count() == 0
+            config = CompetitionConfig.get_config()
+            assert config.timer_series_enable is None
+            assert config.competition_end_time is None
+            assert page.get_by_role("button", name=label).count() == 0
             assert not errors, errors
     finally:
         context.close()

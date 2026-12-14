@@ -1207,9 +1207,9 @@ def test_a_schedule_change_queues_one_status_refresh(config):
 
 
 def test_a_controlled_apps_change_queues_one_status_refresh(config):
-    from core.services.competition import set_controlled_apps
+    from core.services.competition import edit_controlled_app
 
-    set_controlled_apps(lambda apps: [*apps, "quotient2"], "gold")
+    edit_controlled_app("quotient2", "gold", add=True)
     assert QueuedTask.objects.filter(task_type="competition_status_changed").count() == 1
 
 

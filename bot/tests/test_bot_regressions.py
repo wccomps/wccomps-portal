@@ -58,8 +58,7 @@ def in_a_ticket_thread(world: World, content: str, **more: object) -> Chosen:
 
 
 def send_queued_broadcast(world: World, target: str, message: str) -> None:
-    """Run a broadcast the portal's form accepts (the command checks with it too) as the queue does, checking each
-    message sent is one Discord takes and pings nothing past what the bot allows."""
+    """Deliver a broadcast the portal's form accepts, checking Discord's message limits and allowed mentions."""
     from asgiref.sync import async_to_sync
 
     from bot.discord_queue import DiscordQueueProcessor
@@ -68,7 +67,7 @@ def send_queued_broadcast(world: World, target: str, message: str) -> None:
 
     form = BroadcastForm({"target": target, "message": message})
     if not form.is_valid():
-        return  # never queued: the command and the portal refuse it
+        return
     with rolled_back(), discord_world(world, confirm=True) as fakes:
         processor = DiscordQueueProcessor(fakes.bot)
         task = QueuedTask.objects.create(
@@ -237,7 +236,6 @@ ACTIVATE = Command(AdminTeamsCog, AdminTeamsCog.admin_activate_teams.callback, m
 RESET_PASSWORDS = Command(
     AdminCompetitionCog, AdminCompetitionCog.admin_reset_blueteam_passwords.callback, may("gold_team")
 )
-SET_APPS = Command(AdminCompetitionCog, AdminCompetitionCog.admin_competition_set_apps.callback, may("admin"))
 REOPEN = Command(AdminTicketsCog, AdminTicketsCog.admin_ticket_reopen.callback, may("ticketing_admin"))
 
 
@@ -257,15 +255,6 @@ def test_a_blank_team_range_is_refused(bot_world: World, team_numbers: str) -> N
     """parse_team_range answered [] for whitespace or commas, so /competition reset-blueteam-passwords deferred and
     never sent a followup."""
     drive(RESET_PASSWORDS, bot_world, Chosen({"role": "admin", "team_numbers": team_numbers}))
-
-
-@example(app_slugs="netbird," + "x" * 3000)
-@views_profile()
-@given(app_slugs=option_text(2000, 6000))
-def test_app_slugs_are_read_as_the_competition_page_reads_them(bot_world: World, app_slugs: str) -> None:
-    """/competition set-apps stored any text as application slugs (the competition page takes only slugs) and
-    repeated them all in its reply, past 2000 characters."""
-    drive(SET_APPS, bot_world, Chosen({"role": "admin", "app_slugs": app_slugs}))
 
 
 @example(reason="r" * 3000)

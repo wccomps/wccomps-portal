@@ -6,7 +6,7 @@ import pytest
 from django.test import Client
 from django.urls import reverse
 
-from core.models import CompetitionConfig
+from core.models import AuditLog, CompetitionConfig
 from core.utils import UnknownTimezoneError, parse_datetime_to_utc
 
 pytestmark = pytest.mark.django_db
@@ -78,6 +78,9 @@ def test_a_valid_schedule_is_saved(admin_client):
     config = CompetitionConfig.get_config()
     assert config.competition_start_time == datetime(2026, 10, 3, 16, tzinfo=UTC)
     assert config.competition_end_time == datetime(2026, 10, 4, tzinfo=UTC)
+    audit = AuditLog.objects.get(action="competition_schedule_set")
+    assert audit.details["start_time"] == "2026-10-03T16:00:00+00:00"
+    assert audit.details["end_time"] == "2026-10-04T00:00:00+00:00"
 
 
 def test_unknown_timezone_is_a_400_not_a_500(admin_client):
@@ -88,8 +91,6 @@ def test_unknown_timezone_is_a_400_not_a_500(admin_client):
 
 
 def test_clearing_the_end_time_cancels_the_scheduled_stop(admin_client):
-    from core.models import AuditLog
-
     start = datetime(2099, 10, 3, 16, tzinfo=UTC)
     CompetitionConfig.objects.update_or_create(
         pk=1, defaults={"competition_start_time": start, "competition_end_time": datetime(2099, 10, 4, tzinfo=UTC)}
@@ -104,8 +105,6 @@ def test_clearing_the_end_time_cancels_the_scheduled_stop(admin_client):
 
 
 def test_clearing_the_start_time_cancels_the_scheduled_start(admin_client):
-    from core.models import AuditLog
-
     end = datetime(2099, 10, 4, tzinfo=UTC)
     CompetitionConfig.objects.update_or_create(
         pk=1, defaults={"competition_start_time": datetime(2099, 10, 3, 16, tzinfo=UTC), "competition_end_time": end}
@@ -117,6 +116,7 @@ def test_clearing_the_start_time_cancels_the_scheduled_start(admin_client):
     config = CompetitionConfig.get_config()
     assert (config.competition_start_time, config.competition_end_time) == (None, end)
     assert AuditLog.objects.get(action="competition_schedule_set").details["start_time"] is None
+    assert "Scheduled start cleared" in AuditLog.objects.get(action="ops_notice").details["message"]
 
 
 def test_the_default_time_zone_is_written_once():
@@ -156,21 +156,27 @@ def test_parse_raises_a_value_error_for_an_unknown_timezone():
     assert issubclass(UnknownTimezoneError, ValueError)
 
 
-def test_setting_a_start_time_ends_the_timers_live_start_series(admin_client):
-    """The timer's retries carry out the old start; the admin's new one replaces it."""
+@pytest.mark.parametrize("field", ["start", "end"])
+def test_setting_a_time_ends_the_timers_live_series_for_it(admin_client, field):
     from django.utils import timezone
 
     CompetitionConfig.objects.update_or_create(
         pk=1,
-        defaults={"timer_series_enable": True, "timer_series_attempt": 2, "timer_series_started": timezone.now()},
+        defaults={
+            "timer_series_enable": field == "start",
+            "timer_series_attempt": 2,
+            "timer_series_started": timezone.now(),
+        },
     )
 
-    response = _post(admin_client, "set_schedule", start_datetime="2030-10-03T09:00", start_timezone="UTC")
+    response = _post(
+        admin_client, "set_schedule", **{f"{field}_datetime": "2030-10-03T09:00", f"{field}_timezone": "UTC"}
+    )
 
     assert response.status_code == 200
     config = CompetitionConfig.get_config()
     assert (config.timer_series_enable, config.timer_series_attempt) == (None, 0)
-    assert config.competition_start_time == datetime(2030, 10, 3, 9, tzinfo=UTC)
+    assert getattr(config, f"competition_{field}_time") == datetime(2030, 10, 3, 9, tzinfo=UTC)
 
 
 @pytest.mark.parametrize("action", ["clear_start_time", "clear_end_time"])

@@ -32,14 +32,18 @@
                         <span x-data="formatTime"
                               data-iso="{{ config.competition_start_time|date:'c' }}"
                               x-text="formatted"></span>
+                    {% elif config.timer_series_enable %}
+                        Automatic start incomplete
+                    {% else %}
+                        Not set
+                    {% endif %}
+                    {% if config.competition_start_time or config.timer_series_enable %}
                         <c-button variant="danger"
                                   @click="clearStartTime"
                                   ::disabled="loading"
-                                  data-confirm="Clear the start time? The bot will no longer start the competition on schedule.">
+                                  data-confirm="Clear the scheduled start and cancel any remaining start retries?">
                             Clear start time
                         </c-button>
-                    {% else %}
-                        Not set
                     {% endif %}
                 </c-detail_row>
                 <c-detail_row label="Stops">
