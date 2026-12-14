@@ -19,7 +19,7 @@ def test_admin_add_button_sits_below_the_breadcrumb_bar(live_server, pw_browser)
     context = create_session_context(pw_browser, live_server, admin)
     page = context.new_page()
     try:
-        page.goto(live_server.url + "/admin/ticketing/ticketcategory/")
+        page.goto(live_server.url + "/admin/team/team/")
         bar = page.locator(".breadcrumbs").first.bounding_box()
         button = page.locator(".object-tools a").first.bounding_box()
         heading = page.locator("#content h1").bounding_box()

@@ -25,7 +25,6 @@ from .auth_utils import uses_django_admin
 from .models import (
     AuditLog,
     BotState,
-    CompetitionConfig,
     QueuedTask,
     UserGroups,
 )
@@ -224,92 +223,6 @@ class BotStateAdmin(PortalModelAdmin[BotState]):
 
     def has_delete_permission(self, request: HttpRequest, obj: BotState | None = None) -> bool:
         return False  # Internal bot state
-
-
-@admin.register(CompetitionConfig)
-class CompetitionConfigAdmin(PortalModelAdmin[CompetitionConfig]):
-    list_display = [
-        "competition_status",
-        "competition_start_time",
-        "competition_end_time",
-        "applications_enabled",
-        "max_team_members",
-    ]
-    # A stale admin post could undo a Start, Stop or Competition setup edit.
-    readonly_fields = [
-        "created_at",
-        "updated_at",
-        "controlled_applications",
-        "max_team_members",
-        "competition_start_time",
-        "competition_end_time",
-        "applications_enabled",
-    ]
-
-    fieldsets = (
-        (
-            "Competition Timing",
-            {
-                "fields": (
-                    "competition_start_time",
-                    "competition_end_time",
-                    "applications_enabled",
-                ),
-                "description": "Set the schedule on the Competition setup page: the bot enables the applications "
-                "at the start time and disables them at the end time.",
-            },
-        ),
-        (
-            "Application Control",
-            {
-                "fields": ("controlled_applications",),
-                "description": (
-                    "The Authentik applications Start and Stop turn on and off for the blue teams. Edit the list on the"
-                    " Competition setup page."
-                ),
-            },
-        ),
-        (
-            "Team Settings",
-            {
-                "fields": ("max_team_members",),
-                "description": "Maximum number of members allowed per team.",
-            },
-        ),
-        (
-            "System Info",
-            {
-                "fields": ("created_at", "updated_at"),
-                "description": "Audit and system information.",
-            },
-        ),
-    )
-
-    @admin.display(description="Status")
-    def competition_status(self, obj: CompetitionConfig) -> str:
-
-        if obj.applications_enabled:
-            return "Active"
-        if obj.schedule_will_start():
-            return "Scheduled"
-        if obj.end_passed():
-            return "Ended"
-        return "Not Scheduled"
-
-    def save_model(
-        self, request: HttpRequest, obj: CompetitionConfig, form: forms.ModelForm[CompetitionConfig], change: bool
-    ) -> None:
-        """Only the fields the form changed, so a start or stop written while this saves stays."""
-        if change:
-            obj.save(update_fields=[*form.changed_data, "updated_at"])
-        else:
-            super().save_model(request, obj, form, change)
-
-    def has_add_permission(self, request: HttpRequest) -> bool:
-        return not CompetitionConfig.objects.exists()
-
-    def has_delete_permission(self, request: HttpRequest, obj: CompetitionConfig | None = None) -> bool:
-        return False  # Singleton - never delete
 
 
 @admin.register(UserGroups)
