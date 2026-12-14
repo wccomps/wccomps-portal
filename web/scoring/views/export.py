@@ -10,6 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.vary import vary_on_headers
 from registration.models import Event, EventTeamAssignment
 
 from core.auth_utils import require_permission
@@ -139,9 +140,15 @@ def email_scorecard(
 @require_permission("gold_team")
 @require_GET
 @never_cache
+@vary_on_headers("HX-Request")
 def scorecard_delivery_status(request: HttpRequest, event_id: int) -> HttpResponse:
     overview = _overview_for_event(event_id)
-    return render(request, "scoring/_scorecard_dispatch_status.html", _dispatch_context(overview))
+    template = (
+        "scoring/_scorecard_dispatch_status.html"
+        if request.headers.get("HX-Request") == "true"
+        else "scoring/email_scorecards_confirm.html"
+    )
+    return render(request, template, _dispatch_context(overview))
 
 
 def _delivery_redirect(
