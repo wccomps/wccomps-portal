@@ -152,7 +152,11 @@ CASES = [
     ViewCase(
         "admin_teams_bulk_action",
         OPS,
-        post=lambda w: _fields(TeamsBulkActionForm()),
+        post=lambda w: _fields(
+            TeamsBulkActionForm(),
+            action=st.one_of(st.sampled_from(("activate", "deactivate", "recreate")), hostile_text()),
+            team_numbers=st.one_of(st.sampled_from(("1", "1-2")), hostile_text()),
+        ),
         methods=("POST",),
         idempotent=(Team,),
     ),

@@ -616,6 +616,7 @@ async def test_a_failing_teardown_reports_the_teams_left_before_it_raises(compet
     summary = ops.await_args.args[1]
     assert summary.startswith("Discord cleanup failed partway")
     assert "Could not delete the role or category of teams 03" in summary
+    assert "Competition → Teams in the portal and choose Recreate Discord Channels" in summary
 
 
 async def test_the_discord_teardown_leaves_nextcloud_to_the_worker(competition: Team, settings: Any) -> None:

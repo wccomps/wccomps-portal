@@ -9,6 +9,9 @@ from django.urls import reverse
 from django.utils import timezone
 from registration.models import Event, School, Season
 
+from core.models import AuditLog, QueuedTask
+from core.queued_tasks import SetupTeamInfrastructure
+from core.tests.roles import role_user
 from team.models import Team
 
 pytestmark = pytest.mark.django_db
@@ -188,6 +191,32 @@ def test_locked_roster_blocks_activation_only_for_unassigned_slots(client, admin
     assert activate(assigned).status_code == (302 if route == "django" else 200)
     assigned.refresh_from_db()
     assert assigned.is_active
+
+
+@pytest.mark.parametrize(("role", "allowed"), [("admin", True), ("gold_team", True), ("blue_team", False)])
+def test_recreate_queues_each_selected_team_and_audits_only_for_ops(client, role, allowed):
+    actor = role_user(role)
+    client.force_login(actor)
+    for number in (7, 8, 9, 10):
+        Team.objects.create(team_number=number, team_name=f"Team {number}")
+    response = client.post(reverse("admin_teams_bulk_action"), {"action": "recreate", "team_numbers": "7,8-9,8"})
+    tasks = QueuedTask.objects.filter(task_type=SetupTeamInfrastructure.task_type).order_by("id")
+    audits = AuditLog.objects.filter(action="teams_recreate_requested")
+
+    if not allowed:
+        assert response.status_code == 403
+        assert not tasks.exists()
+        assert not audits.exists()
+        return
+
+    assert response.status_code == 200
+    assert response.json()["success"]
+    assert [(task.status, task.typed_payload()) for task in tasks] == [
+        ("pending", SetupTeamInfrastructure(team_number=number, recreate=True)) for number in (7, 8, 9)
+    ]
+    audit = audits.get()
+    assert audit.admin_user == actor.username
+    assert audit.details["team_numbers"] == [7, 8, 9]
 
 
 class TestAdminBroadcastView:

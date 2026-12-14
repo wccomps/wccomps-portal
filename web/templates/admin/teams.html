@@ -33,7 +33,7 @@
                         <option value="activate">Activate</option>
                         <option value="deactivate">Deactivate</option>
                         {% if discord_enabled %}
-                            <option value="recreate">Recreate Channels</option>
+                            <option value="recreate">Recreate Discord Channels</option>
                         {% endif %}
                     </select>
                 </c-filter_field>
@@ -89,8 +89,11 @@
                 // No team numbers asks nothing: bulkAction says what's missing
                 get bulkQuestion() {
                     if (!this.bulkTeamNumbers) return '';
-                    const verb = { activate: 'Activate', deactivate: 'Deactivate', recreate: 'Recreate channels for' };
-                    return `${verb[this.bulkActionType]} teams ${this.bulkTeamNumbers}?`;
+                    if (this.bulkActionType === 'recreate') {
+                        return `Replace Discord roles and channels for teams ${this.bulkTeamNumbers}? Existing messages and ticket threads will be lost.`;
+                    }
+                    const verb = this.bulkActionType === 'activate' ? 'Activate' : 'Deactivate';
+                    return `${verb} teams ${this.bulkTeamNumbers}?`;
                 },
                 bulkAction() {
                     if (!this.bulkTeamNumbers) {
@@ -98,7 +101,9 @@
                         this.messageType = 'error';
                         return;
                     }
-                    this.doAction(this.bulkActionType, { team_numbers: this.bulkTeamNumbers });
+                    this.doAction(this.bulkActionType, { team_numbers: this.bulkTeamNumbers }, {
+                        reload: this.bulkActionType !== 'recreate',
+                    });
                 }
             }));
     });

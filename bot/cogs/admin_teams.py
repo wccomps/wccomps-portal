@@ -9,11 +9,7 @@ from asgiref.sync import sync_to_async
 from discord import app_commands
 from discord.ext import commands
 
-from bot.discord_manager import (
-    TeamInfrastructureError,
-    delete_team_infrastructure,
-    recreate_team_infrastructure,
-)
+from bot.discord_manager import delete_team_infrastructure
 from bot.permissions import permission_check
 from bot.role_sync import sync_member_roles
 from bot.utils import (
@@ -263,7 +259,10 @@ class AdminTeamsCog(commands.Cog):
         elif recreation_queued:
             channels = "the role and channels are being recreated"
         else:
-            channels = "recreating the role and channels could not be queued; run /teams recreate"
+            channels = (
+                "recreating the role and channels could not be queued; in the portal, go to Competition → Teams "
+                "and choose Recreate Discord Channels for this team"
+            )
         response = f"**Team {team_number} Reset**\n\n{credentials.describe()}; {channels}"
         match credentials:
             case Changed(password=password):
@@ -355,79 +354,6 @@ class AdminTeamsCog(commands.Cog):
     async def admin_deactivate_teams(self, interaction: discord.Interaction, teams: str) -> None:
         """Deactivate multiple teams in database (sets is_active=False)."""
         await self._set_teams_active(interaction, teams, active=False)
-
-    @teams_group.command(
-        name="recreate",
-        description="[ADMIN] Recreate Discord infrastructure for multiple teams",
-    )
-    @app_commands.describe(teams="Team numbers (e.g., '1,3,5-10,15')")
-    @app_commands.check(permission_check("admin"))
-    async def admin_recreate_teams(self, interaction: discord.Interaction, teams: str) -> None:
-        """Recreate Discord infrastructure (roles, channels) for multiple teams."""
-        await interaction.response.defer(ephemeral=True)
-
-        if not interaction.guild:
-            await interaction.followup.send("This command must be used in a guild", ephemeral=True)
-            return
-
-        try:
-            team_numbers = parse_team_range(teams)
-        except ValueError as e:
-            await interaction.followup.send(f"Error: {e}", ephemeral=True)
-            return
-
-        guild = interaction.guild
-
-        results = []
-        success_count = 0
-        failed_count = 0
-
-        for team_number in team_numbers:
-            team = await Team.objects.filter(team_number=team_number).afirst()
-            if not team:
-                results.append(f"Team {team_number:02d}: not found")
-                failed_count += 1
-                continue
-
-            try:
-                _deleted, category = await recreate_team_infrastructure(
-                    guild, team, f"Bulk recreate by {interaction.user}", bot=self.bot
-                )
-            except TeamInfrastructureError as e:
-                results.append(f"Team {team_number:02d}: failed to recreate: {e}")
-                failed_count += 1
-            else:
-                results.append(f"Team {team_number:02d}: recreated (role and {len(category.channels)} channels)")
-                success_count += 1
-
-        await AuditLog.objects.acreate(
-            action="teams_recreated",
-            admin_user=str(interaction.user),
-            target_entity="teams",
-            target_id=0,
-            details={
-                "team_numbers": team_numbers,
-                "success_count": success_count,
-                "failed_count": failed_count,
-                "total_count": len(team_numbers),
-            },
-        )
-
-        await log_to_ops_channel(
-            self.bot,
-            f"Team Infrastructure Recreate by {interaction.user.mention}\n"
-            f"• Teams: {teams}\n"
-            f"• Success: {success_count}\n"
-            f"• Failed: {failed_count}",
-        )
-
-        summary = "**Team Recreation Results**\n\n"
-        summary += f"Recreated: {success_count}/{len(team_numbers)}\n"
-        if failed_count > 0:
-            summary += f"Failed: {failed_count}/{len(team_numbers)}\n"
-        summary += "\n"
-
-        await send_lines(interaction, summary.rstrip(), results, title="Details", filename="results.txt")
 
 
 async def setup(bot: commands.Bot) -> None:

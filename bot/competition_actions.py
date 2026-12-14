@@ -219,8 +219,8 @@ async def _report_teardown(bot: discord.Client, event: Event | None, done: Teard
     if done.left:
         teams = ", ".join(f"{number:02d}" for number in done.left)
         lines.append(
-            f"• Could not delete the role or category of teams {teams}: delete them in Discord, then run "
-            "/teams recreate for those teams"
+            f"• Could not delete the role or category of teams {teams}: delete them in Discord, then go to "
+            "Competition → Teams in the portal and choose Recreate Discord Channels for those teams"
         )
     if done.stopped:
         lines.append(f"Stopped before the end: {done.stopped}")

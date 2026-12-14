@@ -329,7 +329,7 @@ class TestTaskRetry:
         processor._guild = MagicMock(return_value=guild)
         setup = AsyncMock(side_effect=[RuntimeError("Discord down"), MagicMock()])
 
-        with patch("bot.discord_manager.setup_team_infrastructure", setup):
+        with patch("bot.discord_queue.setup_team_infrastructure", setup):
             await processor._process_task(task)
             await Team.objects.filter(pk=test_team.pk).aupdate(
                 channels_need_clearing=clear_again, discord_role_id=replacement.id
@@ -896,14 +896,17 @@ class TestClearTeamChannels:
             return []
 
         with (
-            patch("bot.discord_manager.delete_team_infrastructure", side_effect=failed),
+            patch("bot.discord_queue.delete_team_infrastructure", side_effect=failed),
             patch("bot.discord_queue.log_to_ops_channel", new_callable=AsyncMock) as ops,
         ):
             await processor._process_task(task)
 
         await task.arefresh_from_db()
         assert task.status == "failed"
-        assert "Delete them in Discord, then run /teams recreate" in ops.await_args.args[1]
+        notice = ops.await_args.args[1]
+        assert "Delete them in Discord" in notice
+        assert "Competition → Teams" in notice
+        assert "Recreate Discord Channels for team 30" in notice
         await test_team.arefresh_from_db()
         assert test_team.channels_need_clearing
         guild = MagicMock(spec=discord.Guild)
@@ -920,7 +923,7 @@ class TestClearTeamChannels:
             task_type="setup_team_infrastructure", payload={"team_number": 30, "recreate": True}
         )
 
-        with patch("bot.discord_manager.setup_team_infrastructure", AsyncMock(return_value=MagicMock())) as setup:
+        with patch("bot.discord_queue.setup_team_infrastructure", AsyncMock(return_value=MagicMock())) as setup:
             await processor._process_task(task)
 
         await test_team.arefresh_from_db()
@@ -934,7 +937,7 @@ class TestClearTeamChannels:
         processor = DiscordQueueProcessor(mock_bot_with_guild)
         task = await QueuedTask.objects.acreate(task_type="clear_team_channels", payload={"team_number": 30})
 
-        with patch("bot.discord_manager.delete_team_infrastructure", new_callable=AsyncMock) as delete:
+        with patch("bot.discord_queue.delete_team_infrastructure", new_callable=AsyncMock) as delete:
             await processor._process_task(task)
 
         delete.assert_not_awaited()

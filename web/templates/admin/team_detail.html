@@ -75,10 +75,9 @@
                         </c-button>
                     {% endif %}
                     {% if discord_enabled %}
-                        <c-button variant="default"
-                                  @click="teamAction"
-                                  data-action="recreate_channels"
-                                  data-confirm="Are you sure you want to recreate Discord channels for this team?"
+                        <c-button variant="danger"
+                                  @click="recreateDiscord"
+                                  data-confirm="Replace this team's Discord role and channels? Existing messages and ticket threads will be lost."
                                   ::disabled="loading">
                             Recreate Discord Channels
                         </c-button>
@@ -158,6 +157,14 @@
                 teamAction(e) {
                     this.newPassword = '';
                     this.doAction(e.currentTarget.dataset.action);
+                },
+
+                recreateDiscord() {
+                    this.newPassword = '';
+                    this.doAction('recreate', { team_numbers: '{{ team.team_number }}' }, {
+                        url: '{% url "admin_teams_bulk_action" %}',
+                        reload: false,
+                    });
                 },
 
                 async resetTeam() {
