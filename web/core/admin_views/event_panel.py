@@ -66,7 +66,7 @@ class EventFacts:
     stage: EventStage
     schools: int
     draft_packets: int
-    teams_without_copy: int  # Teams on the list missing a delivered copy of a packet sent for the open event
+    teams_without_copy: int  # Teams needing a distribution or an email submission check for a sent packet
     members_linked: int  # Discord accounts linked to a team
     starts_at: datetime | None  # The scheduled start, while the schedule will still start it
     ends_at: datetime | None  # The scheduled stop
@@ -91,10 +91,10 @@ def _packets_detail(facts: EventFacts) -> str:
     if facts.draft_packets:
         lines.append(f"{_plural(facts.draft_packets, 'draft packet is', 'draft packets are')} not sent.")
     if facts.teams_without_copy:
-        teams = _plural(facts.teams_without_copy, "team on the list has", "teams on the list have")
+        teams = _plural(facts.teams_without_copy, "team", "teams")
         lines.append(
-            f"{teams} no delivered copy of a sent packet: on the packet's page, use Send to New Teams for "
-            "new teams, or Resend Failed and Retry Pending."
+            f"Check Distribution Status for {teams}. Use Send to New Teams for missing records. "
+            "Check unconfirmed sends with the relay before resending."
         )
     return " ".join(lines)
 

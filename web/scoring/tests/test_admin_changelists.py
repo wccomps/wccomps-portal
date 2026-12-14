@@ -1,8 +1,9 @@
-"""Django admin can inspect score records but cannot change their scoring state."""
+"""Django admin inspects scores and can log deletion of an erroneous inject grade."""
 
 from decimal import Decimal
 
 import pytest
+from django.contrib.admin.models import DELETION, LogEntry
 from django.contrib.auth.models import User
 from django.test import Client
 from django.urls import reverse
@@ -55,11 +56,11 @@ def test_changelist_renders(client_with_rows: Client, model: str, cell: bytes) -
     [
         (RedTeamScore, {"is_approved": "on", "points_per_team": "100"}),
         (IncidentReport, {"is_approved": "on", "points_returned": "100"}),
-        (InjectScore, {"points_awarded": "100"}),
+        (InjectScore, {"points_awarded": "100", "is_approved": "on", "feedback_approved": "on"}),
         (ServiceScore, {"service_points": "100", "sla_violations": "0"}),
     ],
 )
-def test_score_admin_rejects_single_and_bulk_writes(client_with_rows, model, payload):
+def test_score_admin_rejects_raw_creation_and_editing(client_with_rows, model, payload):
     record = model.objects.get()
     prefix = f"admin:scoring_{record._meta.model_name}"
     change = reverse(f"{prefix}_change", args=[record.pk])
@@ -67,9 +68,42 @@ def test_score_admin_rejects_single_and_bulk_writes(client_with_rows, model, pay
     assert client_with_rows.get(change).status_code == 200
     assert client_with_rows.post(change, payload).status_code == 403
     assert client_with_rows.post(reverse(f"{prefix}_add"), payload).status_code == 403
+    assert list(model.objects.values()) == before
+
+
+@pytest.mark.parametrize("model", [RedTeamScore, IncidentReport, ServiceScore])
+def test_other_inspection_only_scores_cannot_be_deleted(client_with_rows, model):
+    record = model.objects.get()
+    prefix = f"admin:scoring_{record._meta.model_name}"
     assert client_with_rows.post(reverse(f"{prefix}_delete", args=[record.pk]), {"post": "yes"}).status_code == 403
     client_with_rows.post(
         reverse(f"{prefix}_changelist"),
         {"action": "delete_selected", "_selected_action": record.pk, "post": "yes"},
     )
-    assert list(model.objects.values()) == before
+    assert model.objects.filter(pk=record.pk).exists()
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_admin_can_delete_an_erroneous_inject_grade_and_logs_it(client_with_rows, admin_user, gold_team_user, bulk):
+    record = InjectScore.objects.get()
+    if bulk:
+        url = reverse("admin:scoring_injectscore_changelist")
+        payload = {"action": "delete_selected", "_selected_action": record.pk, "post": "yes"}
+    else:
+        url = reverse("admin:scoring_injectscore_delete", args=[record.pk])
+        payload = {"post": "yes"}
+
+    client_with_rows.force_login(gold_team_user)
+    assert client_with_rows.post(url, payload).status_code == 403
+    assert InjectScore.objects.filter(pk=record.pk).exists()
+
+    client_with_rows.force_login(admin_user)
+    assert client_with_rows.post(url, payload).status_code == 302
+    assert not InjectScore.objects.filter(pk=record.pk).exists()
+    assert LogEntry.objects.filter(
+        user=admin_user,
+        content_type__app_label="scoring",
+        content_type__model="injectscore",
+        object_id=str(record.pk),
+        action_flag=DELETION,
+    ).exists()

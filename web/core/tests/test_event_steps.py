@@ -218,7 +218,7 @@ def test_the_facts_count_schools_drafts_and_teams_without_a_delivered_copy(curre
     assert (after.stage.packets_sent, after.draft_packets, after.teams_without_copy) == (True, 1, 2)
     packets = next(row for row in event_panel(after).steps if row.action == Action.SEND_PACKETS)
     assert "1 draft packet is not sent." in packets.detail
-    assert "2 teams on the list have no delivered copy" in packets.detail
+    assert "Check Distribution Status for 2 teams." in packets.detail
 
 
 @pytest.mark.django_db

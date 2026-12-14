@@ -2,13 +2,13 @@ from typing import Protocol
 
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
-from django.db.models import Count, JSONField, Model, QuerySet
+from django.db.models import Count, JSONField, QuerySet
 from django.forms import ModelForm
 from django.http import HttpRequest
 from django.utils.html import format_html
 from orange_team.services import save_manual_score
 
-from core.admin import PortalModelAdmin, PortalTabularInline
+from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 from core.status_variants import score_class
 from core.utils import shorten
 
@@ -34,17 +34,6 @@ class CountedAttackType(Protocol):
     findings_total: int
 
 
-class _InspectionAdmin[ModelT: Model](PortalModelAdmin[ModelT]):
-    def has_add_permission(self, request: HttpRequest) -> bool:
-        return False
-
-    def has_change_permission(self, request: HttpRequest, obj: ModelT | None = None) -> bool:
-        return False
-
-    def has_delete_permission(self, request: HttpRequest, obj: ModelT | None = None) -> bool:
-        return False
-
-
 @admin.register(AttackType)
 class AttackTypeAdmin(PortalModelAdmin[AttackType]):
     list_display = ["name", "description_short", "is_active", "findings_count", "created_at"]
@@ -65,18 +54,15 @@ class AttackTypeAdmin(PortalModelAdmin[AttackType]):
         return obj.findings_total
 
 
-class RedTeamScreenshotInline(PortalTabularInline[RedTeamScreenshot, RedTeamScore]):
+class RedTeamScreenshotInline(InspectionOnly[RedTeamScore], PortalTabularInline[RedTeamScreenshot, RedTeamScore]):
     model = RedTeamScreenshot
     extra = 0
     fields = ["filename"]
     readonly_fields = ["filename"]
 
-    def has_add_permission(self, request: HttpRequest, obj: RedTeamScore | None = None) -> bool:
-        return False
-
 
 @admin.register(RedTeamScore)
-class RedTeamScoreAdmin(_InspectionAdmin[RedTeamScore]):
+class RedTeamScoreAdmin(InspectionOnly[RedTeamScore], PortalModelAdmin[RedTeamScore]):
     list_display = [
         "id",
         "attack_type",
@@ -124,18 +110,15 @@ class RedTeamScoreAdmin(_InspectionAdmin[RedTeamScore]):
         return obj.affected_teams.count()
 
 
-class IncidentScreenshotInline(PortalTabularInline[IncidentScreenshot, IncidentReport]):
+class IncidentScreenshotInline(InspectionOnly[IncidentReport], PortalTabularInline[IncidentScreenshot, IncidentReport]):
     model = IncidentScreenshot
     extra = 0
     fields = ["filename"]
     readonly_fields = ["filename"]
 
-    def has_add_permission(self, request: HttpRequest, obj: IncidentReport | None = None) -> bool:
-        return False
-
 
 @admin.register(IncidentReport)
-class IncidentReportAdmin(_InspectionAdmin[IncidentReport]):
+class IncidentReportAdmin(InspectionOnly[IncidentReport], PortalModelAdmin[IncidentReport]):
     list_display = [
         "id",
         "team",
@@ -203,7 +186,7 @@ class IncidentReportAdmin(_InspectionAdmin[IncidentReport]):
 
 
 @admin.register(InjectScore)
-class InjectScoreAdmin(_InspectionAdmin[InjectScore]):
+class InjectScoreAdmin(InspectionOnly[InjectScore], PortalModelAdmin[InjectScore]):
     list_display = [
         "team",
         "inject_name",
@@ -223,6 +206,9 @@ class InjectScoreAdmin(_InspectionAdmin[InjectScore]):
         ("Grading", {"fields": ["points_awarded"]}),
         ("Audit", {"fields": ["graded_by", "graded_at", "updated_at"]}),
     ]
+
+    def has_delete_permission(self, request: HttpRequest, obj: InjectScore | None = None) -> bool:
+        return PortalModelAdmin.has_delete_permission(self, request, obj)
 
     @admin.display(description="%")
     def percentage(self, obj: InjectScore) -> str:
@@ -269,7 +255,7 @@ class OrangeTeamScoreAdmin(PortalModelAdmin[OrangeTeamScore]):
 
 
 @admin.register(ServiceScore)
-class ServiceScoreAdmin(_InspectionAdmin[ServiceScore]):
+class ServiceScoreAdmin(InspectionOnly[ServiceScore], PortalModelAdmin[ServiceScore]):
     list_display = [
         "team",
         "service_points",
@@ -303,8 +289,7 @@ class ScoringTemplateAdmin(PortalModelAdmin[ScoringTemplate]):
         "orange_weight",
         "updated_at",
     ]
-    # The maxima are derived from competition data (service sync, inject grade/metadata
-    # sync, orange checks), not hand-edited, so they are read-only here too.
+    # Service sync, inject metadata sync and orange checks publish these maxima.
     readonly_fields = ["service_max", "inject_max", "orange_max", "created_at", "updated_at"]
 
     fieldsets = [

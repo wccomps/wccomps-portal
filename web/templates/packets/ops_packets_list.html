@@ -45,16 +45,16 @@
                                 <c-button variant="primary"
                                           @click="runStreamAction"
                                           data-action="distribute"
-                                          data-confirm="Email this packet to every team now? A team's first packet email for this event sets a new password for its team account and includes it."
+                                          data-confirm="Distribute this packet to every team using the selected methods?"
                                           ::disabled="loading">
                                     Distribute
                                 </c-button>
                             {% endif %}
-                            {% if active_packet.pending_count > 0 and active_packet.status == "distributing" %}
+                            {% if active_packet.send_via_email and active_packet.retryable_pending and active_packet.is_sent %}
                                 <c-button variant="warning"
                                           @click="runStreamAction"
                                           data-action="resend_pending"
-                                          data-confirm="Retry all pending distributions?"
+                                          data-confirm="Send pending emails that have not been attempted? This skips emails marked for a delivery check."
                                           ::disabled="loading">
                                     Retry Pending
                                 </c-button>

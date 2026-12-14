@@ -208,13 +208,16 @@ def _sync_aweful_proxy(client: QuotientClient, boxes_data: list[BoxData]) -> Non
 
 
 def sync_quotient_metadata(user: User | None = None) -> QuotientMetadataCache:
-    """Sync the box, service and IP metadata behind the scoring form dropdowns from Quotient and Proxmox.
+    """Sync the inject maximum and the scoring form dropdowns from Quotient and Proxmox.
 
-    Raises ValueError if Quotient is unreachable, or its metadata can't be read or stored. The last synced metadata
-    stays: one failed fetch mid-competition must not empty the red-team and incident dropdowns. Competition cleanup
-    deletes it between events.
+    A failed infrastructure refresh raises ValueError without replacing the last dropdown metadata or preventing
+    publication of a fresh inject maximum.
     """
     client = QuotientClient()
+    injects = client.get_injects(force_refresh=True)
+    if injects:
+        set_template_max("inject_max", inject_max_from_titles(injects))
+
     # A sync is an explicit fetch; the client's 5-minute cache is for page renders
     infrastructure = client.get_infrastructure(force_refresh=True)
 
@@ -251,11 +254,6 @@ def sync_quotient_metadata(user: User | None = None) -> QuotientMetadataCache:
     metadata.synced_by = user
     _check_storable(metadata, "Quotient's metadata")
     metadata.save()
-
-    # Keep the reactive inject scaling current: inject point values live in the titles.
-    injects = client.get_injects(force_refresh=True)
-    if injects:
-        set_template_max("inject_max", inject_max_from_titles(injects))
 
     _sync_aweful_proxy(client, boxes_data)
 

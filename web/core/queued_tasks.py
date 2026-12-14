@@ -50,7 +50,6 @@ class SetupTeamInfrastructure:
     label: ClassVar = "Setup Team Infrastructure"
     team_number: int
     recreate: bool = False
-    requested_by: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)

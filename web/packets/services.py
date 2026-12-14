@@ -22,7 +22,7 @@ from registration.stage import ACTIONS, Action, Stage, event_stage
 
 from core.authentik_utils import enable_team_account, set_team_password
 from core.models import CompetitionConfig
-from core.utils import ndjson_done
+from core.utils import advisory_lock, ndjson_done
 from core.utils import ndjson_progress as _progress
 from team.models import SchoolInfo, Team, single_account, team_username
 
@@ -45,7 +45,7 @@ UNRECORDED_EVENT_PACKET = (
     "new packet for the open event."
 )
 NOT_SENT_YET = "Only a sent packet can be sent to new teams: send it with Distribute first."
-EVERY_TEAM_HAS_IT = "No new teams. Check existing deliveries in Distribution Status."
+NO_NEW_DISTRIBUTIONS = "No new distribution records were added. Check existing records in Distribution Status."
 
 
 def packet_recipients() -> QuerySet[Team]:
@@ -54,8 +54,7 @@ def packet_recipients() -> QuerySet[Team]:
 
 
 def teams_without_delivered_copy(packets: QuerySet[Packet]) -> QuerySet[Team]:
-    """The recipients missing a delivered copy of any of the packets: no distribution, or an emailed one whose email
-    failed or is still pending (a packet not sent by email is delivered once its distribution exists)."""
+    """No distribution record or no confirmed submission for a packet that uses email."""
     delivered = PacketDistribution.objects.filter(packet=OuterRef("pk"), team=OuterRef(OuterRef("pk"))).filter(
         Q(packet__send_via_email=False) | Q(email_status__in=PacketDistribution.DONE_STATUSES)
     )
@@ -124,19 +123,55 @@ def team_packet_url() -> str:
     return settings.BASE_URL.rstrip("/") + reverse("team_packet")
 
 
+class PacketNotSentError(ValueError):
+    """Known send failure with a message safe to show to operators."""
+
+
 class _PacketEmailOutcomeError(Exception):
     """Submission is unconfirmed, or succeeded but could not be fully recorded."""
 
 
 _CHECK_DELIVERY = "Email submission or recording is unconfirmed. Check delivery before resending."
+_SEND_IN_PROGRESS = "An email for this packet and team is already being sent."
+_CLAIM_NOT_RECORDED = "Email was not sent because the attempt could not be recorded."
+_DISTRIBUTION_CHANGED = "The distribution changed before this send. Check its current status before resending."
 _SMTP_REFUSALS = (
-    SMTPAuthenticationError,
     SMTPConnectError,
     SMTPDataError,
     SMTPHeloError,
     SMTPRecipientsRefused,
     SMTPSenderRefused,
 )
+
+
+def _submit_email(email: EmailMultiAlternatives) -> None:
+    try:
+        sent = email.send(fail_silently=False)
+    except SMTPAuthenticationError as e:
+        raise PacketNotSentError("Mail relay authentication failed.") from e
+    except _SMTP_REFUSALS as e:
+        raise PacketNotSentError("The mail relay refused the email.") from e
+    except Exception as e:
+        # The connection may have dropped after the relay accepted the message.
+        raise _PacketEmailOutcomeError("Email submission was not confirmed. Check delivery before resending.") from e
+    if sent == 0:
+        raise PacketNotSentError("The mail backend did not send the email.")
+
+
+def _send_key(packet_id: int, team_id: int) -> str:
+    return f"packet-email:{packet_id}:{team_id}"
+
+
+def _claim_send(dist: PacketDistribution) -> bool:
+    # Keep ambiguous sends out of bulk retries even if the process exits or the sent write fails.
+    return bool(
+        PacketDistribution.objects.filter(
+            pk=dist.pk,
+            email_status=dist.email_status,
+            email_error_message=dist.email_error_message,
+            updated_at=dist.updated_at,
+        ).update(email_status="pending", email_error_message=_CHECK_DELIVERY)
+    )
 
 
 class PacketDistributionService:
@@ -219,7 +254,7 @@ class PacketDistributionService:
 
         recipients = override_emails or team.school_emails
         if not recipients:
-            raise ValueError(f"No email address for team {team.team_number}")
+            raise PacketNotSentError(f"No email address for team {team.team_number}")
 
         email = self._build_packet_email(
             packet,
@@ -230,17 +265,7 @@ class PacketDistributionService:
         stage = event_stage()
         if stage.stage == Stage.READY and not stage.running and not CompetitionConfig.get_config().started_this_window:
             enable_team_account(team.team_number, actor="packet distribution")
-        try:
-            sent = email.send(fail_silently=False)
-        except _SMTP_REFUSALS:
-            raise  # A negative reply before acceptance (all recipients in the case of SMTPRecipientsRefused).
-        except Exception as e:
-            # The connection may have dropped after the relay accepted the message.
-            raise _PacketEmailOutcomeError(
-                "Email submission was not confirmed. Check delivery before resending."
-            ) from e
-        if sent == 0:
-            raise ValueError("The mail backend did not send the email.")
+        _submit_email(email)
 
         sent_to = ", ".join(recipients)
         try:
@@ -258,57 +283,66 @@ class PacketDistributionService:
 
         Returns an operator-facing refusal or send error, or None on success.
         """
-        # The check and the contact write under the school list lock; the email goes out after it is released
-        with transaction.atomic():
-            if refusal := check_resendable(packet):
-                return refusal
-            dist = PacketDistribution.objects.filter(packet=packet, team=team).first()
-            if dist is None:
-                return f"No distribution record for Team {team.team_number}."
+        with advisory_lock(_send_key(packet.pk, team.pk)) as locked:
+            if not locked:
+                return f"Team {team.team_number}: {_SEND_IN_PROGRESS}"
+            # Commit the claim and contacts together, releasing the school list lock before sending.
+            try:
+                with transaction.atomic():
+                    if refusal := check_resendable(packet):
+                        return refusal
+                    dist = PacketDistribution.objects.filter(packet=packet, team=team).first()
+                    if dist is None:
+                        return f"No distribution record for Team {team.team_number}."
+                    school_info = SchoolInfo.objects.filter(team=team).first()
+                    if school_info is None:
+                        return f"Team {team.team_number} has no school on file. Add it on the School Info page first."
+                    if not _claim_send(dist):
+                        return f"Team {team.team_number}: {_DISTRIBUTION_CHANGED}"
+                    school_info.contact_email = primary_email
+                    school_info.secondary_email = secondary_email
+                    school_info.save(update_fields=["contact_email", "secondary_email"])
+            except DatabaseError:
+                logger.exception("Could not claim packet %s, team %s for sending", packet.pk, team.pk)
+                return f"Team {team.team_number}: {_CLAIM_NOT_RECORDED}"
 
-            school_info = SchoolInfo.objects.filter(team=team).first()
-            if school_info is None:
-                return f"Team {team.team_number} has no school on file. Add it on the School Info page first."
-            school_info.contact_email = primary_email
-            school_info.secondary_email = secondary_email
-            school_info.save(update_fields=["contact_email", "secondary_email"])
-        error = self._send_one(dist, [e for e in (primary_email, secondary_email) if e])
-        return f"Team {team.team_number}: {error}" if error is not None else None
+            error = self._send_claimed(dist, [e for e in (primary_email, secondary_email) if e])
+            return f"Team {team.team_number}: {error}" if error is not None else None
 
     def send_test_packet_email(self, packet: Packet, team: Team, email: str) -> None:
         """Send a test packet email to a specific address without creating distribution records."""
         msg = self._build_packet_email(packet, team, [email], f"[TEST] {settings.ORG_SHORT_NAME}: {packet.title}")
-        msg.send(fail_silently=False)
+        _submit_email(msg)
 
         logger.info(f"Sent test email for packet {packet.id} (team {team.team_number}) to {email}")
 
-    def _send_one(self, dist: PacketDistribution, override_emails: list[str] | None = None) -> str | None:
-        # Exclude an in-progress or possibly submitted email from bulk retry, even if the sent write fails.
-        current = PacketDistribution.objects.filter(
-            pk=dist.pk, email_status=dist.email_status, email_error_message=dist.email_error_message
-        )
-        try:
-            claimed = current.update(email_status="pending", email_error_message=_CHECK_DELIVERY)
-        except DatabaseError:
-            logger.exception(f"Could not claim packet {dist.packet_id}, Team {dist.team.team_number} for sending")
-            return "Email was not sent because the attempt could not be recorded."
-        if not claimed:
-            return "This email was already picked up by another send. Check delivery before resending."
+    def _send_one(self, dist: PacketDistribution) -> str | None:
+        with advisory_lock(_send_key(dist.packet_id, dist.team_id)) as locked:
+            if not locked:
+                return _SEND_IN_PROGRESS
+            try:
+                if not _claim_send(dist):
+                    return _DISTRIBUTION_CHANGED
+            except DatabaseError:
+                logger.exception("Could not claim packet %s, team %s for sending", dist.packet_id, dist.team_id)
+                return _CLAIM_NOT_RECORDED
+            return self._send_claimed(dist)
 
+    def _send_claimed(self, dist: PacketDistribution, override_emails: list[str] | None = None) -> str | None:
         try:
             self.send_packet_email(dist, override_emails)
         except _PacketEmailOutcomeError as e:
-            logger.exception(f"Packet {dist.packet_id}, Team {dist.team.team_number}: {e}")
+            logger.warning("Packet %s, team %s: %s", dist.packet_id, dist.team_id, e)
             return str(e)
         except Exception as e:
-            error = str(e)
-            logger.error(f"Failed to send packet email to team {dist.team.team_number}: {error}")
+            error = str(e) if isinstance(e, PacketNotSentError) else "Email was not sent."
+            logger.warning("Packet %s, team %s send failed (%s)", dist.packet_id, dist.team_id, type(e).__name__)
             try:
                 dist.mark_as_failed(error)
             except Exception:
                 logger.exception(f"Could not record packet email failure: packet {dist.packet_id}, team {dist.team_id}")
                 return "Email was not sent, but the failure could not be recorded."
-            return f"Email was not sent: {error}"
+            return error
         return None
 
     def _parallel_send(self, distributions: list[PacketDistribution]) -> Iterator[tuple[int, str | None]]:
@@ -359,7 +393,7 @@ class PacketDistributionService:
         if only is not None:
             matching = matching.filter(pk__in=only)
         if status_filter == "pending":
-            matching = matching.filter(email_error_message="")
+            matching = matching.filter(email_error_message="", packet__send_via_email=True)
         dists = list(matching.select_related("team"))
         for dist in dists:
             dist.packet = packet
@@ -396,7 +430,7 @@ class PacketDistributionService:
             yield ndjson_done(str(refused), success=False)
             return
         if not distributions:
-            yield ndjson_done(EVERY_TEAM_HAS_IT)
+            yield ndjson_done(NO_NEW_DISTRIBUTIONS)
             return
         if not packet.send_via_email:
             packet.complete_if_done()

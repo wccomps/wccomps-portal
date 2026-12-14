@@ -6,7 +6,7 @@ from django.utils import timezone
 from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 from registration.models import Event
 
-from core.admin import PortalModelAdmin, PortalTabularInline
+from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 from team.models import Team
 
 from .forms import TicketCategoryForm
@@ -37,20 +37,11 @@ class TicketCommentInline(PortalTabularInline[TicketComment, Ticket]):
     fields = ["author", "comment_text", "posted_at"]
 
 
-class TicketHistoryInline(PortalTabularInline[TicketHistory, Ticket]):
+class TicketHistoryInline(InspectionOnly[Ticket], PortalTabularInline[TicketHistory, Ticket]):
     model = TicketHistory
     extra = 0
     readonly_fields = ["timestamp", "action", "actor"]
     fields = ["action", "actor", "details", "timestamp"]
-
-    def has_add_permission(self, request: HttpRequest, obj: Ticket | None = None) -> bool:
-        return False
-
-    def has_change_permission(self, request: HttpRequest, obj: Ticket | None = None) -> bool:
-        return False
-
-    def has_delete_permission(self, request: HttpRequest, obj: Ticket | None = None) -> bool:
-        return False
 
 
 @admin.register(TicketCategory)
@@ -278,21 +269,12 @@ class TicketCommentAdmin(PortalModelAdmin[TicketComment]):
 
 
 @admin.register(TicketHistory)
-class TicketHistoryAdmin(PortalModelAdmin[TicketHistory]):
+class TicketHistoryAdmin(InspectionOnly[TicketHistory], PortalModelAdmin[TicketHistory]):
     list_display = ["ticket", "action", "actor", "timestamp"]
     list_filter = ["action", "timestamp"]
     search_fields = ["ticket__ticket_number"]
     ordering = ["-timestamp"]
     readonly_fields = ["timestamp"]
-
-    def has_add_permission(self, request: HttpRequest) -> bool:
-        return False
-
-    def has_change_permission(self, request: HttpRequest, obj: TicketHistory | None = None) -> bool:
-        return False
-
-    def has_delete_permission(self, request: HttpRequest, obj: TicketHistory | None = None) -> bool:
-        return False
 
 
 @admin.register(CommentRateLimit)

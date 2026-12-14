@@ -532,7 +532,8 @@ not that it arrived in an inbox. If a send is interrupted after submission may h
 records before reconciling it. Match the Message-ID when available; if the outcome is unclear, leave it unknown.
 Do not resend an entire event to recover one uncertain address.
 Finish and Close Out count earlier delivery receipts for the same event, school, slot and current address.
-Those receipts don't identify the version sent or resolve a later uncertain send.
+An unsuccessful or canceled resend doesn't erase earlier delivery. A receipt doesn't identify the version
+sent or resolve an uncertain or unfinished submission.
 Earlier bulk totals are not per-address records. An explicit authentication refusal pauses new submissions for
 that event; work already submitted may still finish. Fix the worker or relay configuration before resuming.
 If a paused destination is no longer correct, cancel that paused attempt before resuming eligible deliveries.

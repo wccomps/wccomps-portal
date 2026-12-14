@@ -1,6 +1,5 @@
 """Tests for admin slash commands."""
 
-from collections.abc import Iterable
 from contextlib import contextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call, patch
@@ -12,10 +11,8 @@ from django.contrib.auth.models import User
 from bot.cogs.admin_competition import AdminCompetitionCog
 from bot.cogs.admin_teams import AdminTeamsCog
 from bot.cogs.admin_tickets import AdminTicketsCog
-from bot.discord_queue import DiscordQueueProcessor
 from core.authentik_utils import Changed, CredentialReset, Refused, SignedOut
 from core.models import AuditLog, QueuedTask
-from core.queued_tasks import SetupTeamInfrastructure
 from team.models import DiscordLink, Team
 from ticketing.models import Ticket, TicketAttachment, TicketComment, TicketHistory
 
@@ -860,69 +857,91 @@ class TestAdminCommands:
         audit_logs = await AuditLog.objects.filter(action="teams_deactivated").acount()
         assert audit_logs == 1
 
-    async def test_recreate_teams_reports_the_queue_outcomes(self, mock_interaction: Any, mock_bot: Any) -> None:
-        mock_interaction.user.__str__.return_value = "rebuild-admin"
-        await Team.objects.acreate(team_number=20, team_name="Team 20")
-        await Team.objects.acreate(team_number=21, team_name="Team 21")
+    async def test_recreate_teams(
+        self,
+        mock_interaction: Any,
+        mock_admin_user: Any,
+        mock_bot: Any,
+    ) -> None:
+        """Test /teams recreate command."""
+        mock_interaction.user.id = mock_admin_user._discord_id
 
+        # Create teams with existing Discord infrastructure
+        await Team.objects.acreate(
+            team_number=20,
+            team_name="Team 20",
+            discord_role_id=2001,
+            discord_category_id=3001,
+        )
+        await Team.objects.acreate(
+            team_number=21,
+            team_name="Team 21",
+            discord_role_id=2002,
+            discord_category_id=3002,
+        )
+
+        # Mock Discord infrastructure
+        role20 = MagicMock(spec=discord.Role)
+        role20.id = 2001
+        role20.delete = AsyncMock()
+
+        role21 = MagicMock(spec=discord.Role)
+        role21.id = 2002
+        role21.delete = AsyncMock()
+
+        category20 = MagicMock(spec=discord.CategoryChannel)
+        category20.id = 3001
+        category20.channels = []
+        category20.delete = AsyncMock()
+
+        category21 = MagicMock(spec=discord.CategoryChannel)
+        category21.id = 3002
+        category21.channels = []
+        category21.delete = AsyncMock()
+
+        mock_interaction.guild.get_role.side_effect = lambda rid: (
+            role20 if rid == 2001 else (role21 if rid == 2002 else None)
+        )
+        mock_interaction.guild.get_channel.side_effect = lambda cid: (
+            category20 if cid == 3001 else (category21 if cid == 3002 else None)
+        )
+
+        new_category = MagicMock(spec=discord.CategoryChannel)
+        new_category.channels = [MagicMock(), MagicMock()]  # Mock 2 channels
+        setup = AsyncMock(return_value=new_category)
+
+        mock_log_ops = AsyncMock()
         callback = AdminTeamsCog.admin_recreate_teams.callback
-        wait_for_results = callback.__globals__["_recreate_results"]
-        processor = DiscordQueueProcessor(mock_bot)
-        processor._guild = MagicMock(return_value=mock_interaction.guild)
-        new_category = MagicMock(spec=discord.CategoryChannel, channels=[MagicMock(), MagicMock()])
-
-        async def run_queue(task_ids: Iterable[int]) -> dict[int, QueuedTask]:
-            # One team goes away between the command's lookup and when the worker claims it.
-            await Team.objects.filter(team_number=21).adelete()
-            async for task in QueuedTask.objects.filter(pk__in=task_ids).order_by("pk"):
-                await processor._process_task(task)
-            return await wait_for_results(task_ids)
-
-        ops = AsyncMock()
         with (
-            patch("bot.discord_manager.setup_team_infrastructure", AsyncMock(return_value=new_category)),
-            patch("bot.discord_queue.log_to_ops_channel", ops),
-            patch_globals(callback, {"log_to_ops_channel": ops, "_recreate_results": run_queue}),
+            patch("bot.discord_manager.setup_team_infrastructure", setup),
+            patch_globals(callback, {"log_to_ops_channel": mock_log_ops}),
         ):
-            await callback(AdminTeamsCog(mock_bot), mock_interaction, teams="20,20-22")
+            cog = AdminTeamsCog(mock_bot)
+            await cog.admin_recreate_teams.callback(cog, mock_interaction, teams="20,21")
 
-        payloads = [
-            task.typed_payload() async for task in QueuedTask.objects.filter(task_type="setup_team_infrastructure")
-        ]
-        assert payloads == [
-            SetupTeamInfrastructure(team_number=20, recreate=True, requested_by="rebuild-admin"),
-            SetupTeamInfrastructure(team_number=21, recreate=True, requested_by="rebuild-admin"),
-        ]
-        mock_interaction.response.defer.assert_awaited_once_with(ephemeral=True)
-        response = mock_interaction.followup.send.await_args.args[0]
-        assert "Recreated: 1/3" in response
-        assert "Failed: 2/3" in response
-        assert "Team 20: recreated (role and 2 channels)" in response
-        assert "Team 21: failed to recreate: Team" in response
-        assert "Team 22: not found" in response
-        audit = await AuditLog.objects.aget(action="teams_recreated")
-        assert audit.admin_user == "rebuild-admin"
-        assert (audit.details["success_count"], audit.details["failed_count"]) == (1, 2)
-        assert any("• Success: 1\n• Failed: 2" in item.args[1] for item in ops.await_args_list)
+            mock_log_ops.assert_called_once()
 
-    async def test_recreate_wait_timeout_leaves_the_task_queued(self, mock_interaction: Any, mock_bot: Any) -> None:
-        await Team.objects.acreate(team_number=20, team_name="Team 20")
-        callback = AdminTeamsCog.admin_recreate_teams.callback
-        wait_for_results = callback.__globals__["_recreate_results"]
-        with (
-            patch_globals(wait_for_results, {"_RECREATE_WAIT_SECONDS": 0}),
-            patch_globals(callback, {"log_to_ops_channel": AsyncMock()}),
-        ):
-            await callback(AdminTeamsCog(mock_bot), mock_interaction, teams="20")
+        # Verify old infrastructure was deleted
+        role20.delete.assert_called_once()
+        role21.delete.assert_called_once()
+        category20.delete.assert_called_once()
+        category21.delete.assert_called_once()
 
-        queued = await QueuedTask.objects.aget(task_type="setup_team_infrastructure")
-        assert queued.status == "pending"
-        response = mock_interaction.followup.send.await_args.args[0]
-        assert "Recreated: 0/1" in response
-        assert "Still queued or running: 1/1" in response
-        assert f"Team 20: still queued or running (task #{queued.pk})" in response
-        audit = await AuditLog.objects.aget(action="teams_recreated")
-        assert (audit.details["pending_count"], audit.details["failed_count"]) == (1, 0)
+        # Verify new infrastructure was created
+        assert setup.call_count == 2
+
+        # Verify response was sent
+        mock_interaction.response.defer.assert_called_once_with(ephemeral=True)
+        mock_interaction.followup.send.assert_called_once()
+        call_args = mock_interaction.followup.send.call_args
+        assert "Success" in call_args.args[0] or "Recreated" in call_args.args[0]
+
+        # Verify audit log was created
+        audit_logs = await AuditLog.objects.filter(action="teams_recreated").acount()
+        assert audit_logs == 1
+
+        # Verify ops channel log
+        mock_log_ops.assert_called_once()
 
     async def test_activate_invalid_range(self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any) -> None:
         """Test /teams activate with invalid team range."""

@@ -11,32 +11,62 @@ from scoring.quotient_sync import sync_quotient_metadata
 pytestmark = pytest.mark.django_db
 
 
-def test_a_failed_sync_keeps_the_last_metadata():
-    """One Quotient blip mid-competition used to empty the red-team and incident dropdowns for 15 minutes."""
+def test_a_failed_infrastructure_fetch_keeps_metadata_but_publishes_a_fresh_inject_max():
+    from quotient.client import Inject
+
+    ScoringTemplate.objects.create(inject_max=100)
     QuotientMetadataCache.objects.create(boxes=[{"name": "web", "ip": "10.0.0.5"}], services=[{"name": "web:http"}])
 
     with patch("scoring.quotient_sync.QuotientClient") as client:
         client.return_value.get_infrastructure.return_value = None
+        client.return_value.get_injects.return_value = [Inject(inject_id=1, title="Web (255 pts)", description="")]
         with pytest.raises(ValueError, match="Failed to retrieve infrastructure"):
             sync_quotient_metadata()
 
     client.return_value.get_infrastructure.assert_called_once_with(force_refresh=True)
     assert QuotientMetadataCache.objects.get().boxes == [{"name": "web", "ip": "10.0.0.5"}]
+    assert ScoringTemplate.objects.get().inject_max == Decimal("255")
 
 
-def test_metadata_the_database_cannot_store_is_reported_and_the_last_metadata_kept():
-    from quotient.client import QuotientBox, QuotientInfrastructure
+def test_unstorable_infrastructure_is_reported_without_discarding_the_fresh_inject_max():
+    from quotient.client import Inject, QuotientBox, QuotientInfrastructure
 
+    ScoringTemplate.objects.create(inject_max=100)
     QuotientMetadataCache.objects.create(boxes=[{"name": "web", "ip": "10.0.0.5", "services": []}])
 
     with patch("scoring.quotient_sync.QuotientClient") as client:
         client.return_value.get_infrastructure.return_value = QuotientInfrastructure(
             boxes=[QuotientBox(name="web\x00", ip="10.0.0.5", services=[])]
         )
+        client.return_value.get_injects.return_value = [Inject(inject_id=1, title="Web (255 pts)", description="")]
         with pytest.raises(ValueError, match=r"^Quotient's metadata can't be stored: .+ holds a NUL character"):
             sync_quotient_metadata()
 
     assert QuotientMetadataCache.objects.get().boxes == [{"name": "web", "ip": "10.0.0.5", "services": []}]
+    assert ScoringTemplate.objects.get().inject_max == Decimal("255")
+
+
+def test_first_scoring_setup_directs_gold_to_refresh_the_inject_max(admin_user):
+    from django.test import Client
+    from django.urls import reverse
+    from quotient.client import Inject
+
+    browser = Client()
+    browser.force_login(admin_user)
+    with patch("scoring.quotient_sync.QuotientClient") as client:
+        client.return_value.get_infrastructure.return_value = None
+        client.return_value.get_injects.return_value = [Inject(inject_id=1, title="Web (255 pts)", description="")]
+
+        with pytest.raises(ValueError, match="Failed to retrieve infrastructure"):
+            sync_quotient_metadata()
+        assert not ScoringTemplate.objects.exists()
+
+        page = browser.get(reverse("scoring:scoring_config"))
+        assert b"open Competition setup and select Sync Now under Scoring engine (Quotient)" in page.content
+
+        response = browser.post(reverse("admin_competition_action"), {"action": "sync_quotient"})
+        assert response.json()["success"] is False  # infrastructure is still unavailable
+        assert ScoringTemplate.objects.get().inject_max == Decimal("255")
 
 
 def test_metadata_sync_derives_inject_max():

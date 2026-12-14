@@ -735,6 +735,21 @@ def test_finish_and_close_out_count_earlier_delivery_but_not_a_new_unconfirmed_s
     ]
 
 
+@pytest.mark.parametrize("status", [ScorecardAttempt.Status.FAILED, ScorecardAttempt.Status.CANCELED])
+def test_an_unsent_resend_preserves_prior_delivery_without_claiming_a_version(
+    event: Event, legacy_delivery: ScorecardDelivery, status: ScorecardAttempt.Status
+) -> None:
+    earlier = legacy_delivery.recipients.create(address=PRIMARY, address_key=PRIMARY)
+    _record_earlier_receipt(event.pk, earlier.pk)
+    _team_action(event, _row())
+    pending = dispatch_coverage(event)
+    assert pending is not None and pending.outstanding == 1
+    _settle(status)
+    coverage = dispatch_coverage(event)
+    assert coverage is not None and coverage.complete and not coverage.accepted
+    assert _recipient(_row()).latest.status == status
+
+
 def test_bulk_roster_token_refuses_to_replay_confirmed_earlier_delivery(
     event: Event, legacy_delivery: ScorecardDelivery
 ) -> None:

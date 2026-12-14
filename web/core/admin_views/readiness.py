@@ -321,8 +321,7 @@ def _check_blueteam_bindings() -> CheckResult:
 
 
 def _check_packets_distributed() -> CheckResult:
-    """Check that packets went out for the open event and that every team on the school list has a delivered copy
-    of each. Earlier events' packets went to their own teams."""
+    """Check distribution records for the open event's packet recipients."""
     from packets.models import Packet
     from packets.services import teams_without_delivered_copy
     from registration.models import Event
@@ -339,13 +338,11 @@ def _check_packets_distributed() -> CheckResult:
         (packet.title, teams_without_delivered_copy(Packet.objects.filter(pk=packet.pk)).count()) for packet in sent
     ]
     issues = [
-        f"{title}: {count} team{'s' if count != 1 else ''} without a delivered copy"
-        for title, count in missing
-        if count
+        f"{title}: check distribution for {count} team{'s' if count != 1 else ''}" for title, count in missing if count
     ]
     if issues:
         return ("warn", "; ".join(issues), packets_link)
-    return ("pass", "Every team on the list has a delivered copy of each sent packet", None)
+    return ("pass", "Distribution recorded for every active team on the school list", None)
 
 
 def _check_start_message() -> CheckResult:

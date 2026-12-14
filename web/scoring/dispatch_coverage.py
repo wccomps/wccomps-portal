@@ -59,20 +59,19 @@ def dispatch_coverage(event: Event, *, ranked: Set[tuple[int | None, int]] | Non
                 coverage.outstanding += 1
                 continue
             latest = history.latest
-            if latest is None:
-                coverage.earlier_delivered += 1
-                continue
-            if history.accepted is None:
-                coverage.outstanding += 1
-                continue
-            delivered = history.accepted.payload.fingerprint
-            coverage.accepted.setdefault(school_id, set()).add(delivered)
-            status = latest.reconciliation or latest.status
-            # A refused resend does not take back an earlier acceptance of the same content.
-            covered = status == ScorecardAttempt.Status.ACCEPTED or (
-                status in {ScorecardAttempt.Status.FAILED, ScorecardAttempt.Status.CANCELED}
-                and latest.payload.fingerprint == delivered
-            )
+            status = (latest.reconciliation or latest.status) if latest else None
+            refused = status in {ScorecardAttempt.Status.FAILED, ScorecardAttempt.Status.CANCELED}
+            if history.accepted is not None:
+                delivered = history.accepted.payload.fingerprint
+                coverage.accepted.setdefault(school_id, set()).add(delivered)
+                # A refused resend does not take back acceptance of the same content.
+                covered = status == ScorecardAttempt.Status.ACCEPTED or (
+                    refused and latest is not None and latest.payload.fingerprint == delivered
+                )
+            else:
+                covered = history.earlier_receipt and (latest is None or refused)
+                if covered:
+                    coverage.earlier_delivered += 1
             if history.unresolved or not covered:
                 coverage.outstanding += 1
     return coverage

@@ -18,7 +18,7 @@ test_property_coverage fails when a bot entry point has no row.
 
 import inspect
 import itertools
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -37,7 +37,7 @@ from django.test import override_settings
 from django.utils import timezone
 from hypothesis import strategies as st
 
-from core.models import CompetitionConfig, QueuedTask
+from core.models import CompetitionConfig
 from core.tests.roles import ROLE_GROUPS, grants, make_user
 from core.tests.strategies import file_bytes, file_names, request_text, rolled_back
 from core.tests.views_harness import offline, table_writes
@@ -787,8 +787,6 @@ async def _hop_inline(step: Callable[[], Any], thread: object, *, release: bool)
 def discord_world(world: World, confirm: bool | None) -> Iterator[Discord]:
     """The fakes, every other service offline, the bot's Discord settings, and every confirmation answered with
     `confirm` (True, False, or None for a timeout)."""
-    from bot.cogs import admin_teams
-    from bot.discord_queue import DiscordQueueProcessor
     from bot.utils import ConfirmView
     from core import utils as core_utils
 
@@ -797,15 +795,6 @@ def discord_world(world: World, confirm: bool | None) -> Iterator[Discord]:
         return confirm is None
 
     discord_ = Discord(world)
-    wait_for_recreates = admin_teams._recreate_results
-
-    async def run_recreates(task_ids: Iterable[int]) -> dict[int, QueuedTask]:
-        # No background processor runs inside the example's savepoint; use its fake guild and only its requested tasks.
-        processor = DiscordQueueProcessor(discord_.bot)
-        async for task in QueuedTask.objects.filter(pk__in=task_ids):
-            await processor._process_task(task)
-        return await wait_for_recreates(task_ids)
-
     with ExitStack() as stack:
         stack.enter_context(offline())
         stack.enter_context(
@@ -820,7 +809,6 @@ def discord_world(world: World, confirm: bool | None) -> Iterator[Discord]:
         )
         stack.enter_context(patch.object(tasks.Loop, "start"))
         stack.enter_context(patch.object(ConfirmView, "wait", answered_confirmation))
-        stack.enter_context(patch.object(admin_teams, "_recreate_results", run_recreates))
         stack.enter_context(patch.object(core_utils, "_hop", _hop_inline))
         stack.enter_context(patch("quotient.client.get_quotient_client.cache_clear"))
         yield discord_

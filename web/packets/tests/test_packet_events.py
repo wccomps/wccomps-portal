@@ -1,12 +1,14 @@
 """A team sees only the open event's packets; sending stamps the packet with the open event."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from smtplib import SMTPDataError
+from threading import Event as ThreadEvent
 from unittest.mock import MagicMock, patch
 
 import pytest
-from django.db import DatabaseError
+from django.db import DatabaseError, connection
 from django.test import Client, TestCase
 from django.urls import reverse
 from registration.models import Event
@@ -228,7 +230,7 @@ def test_resending_to_a_team_with_no_school_on_file_is_refused(gold_team_user, c
     ("outcome", "expected_status", "notice"),
     [
         ("accepted", "sent", "Email resent to Team 1 (new@example.edu, coach@example.edu)."),
-        ("refused", "failed", "Email was not sent: (554,"),
+        ("refused", "failed", "The mail relay refused the email."),
         ("unconfirmed", "pending", "Email submission was not confirmed. Check delivery before resending."),
         ("unrecorded", "pending", "The mail backend accepted the email, but the result could not be fully recorded."),
         ("incomplete", "sent", "The mail backend accepted the email, but the result could not be fully recorded."),
@@ -266,7 +268,7 @@ def test_resending_to_one_team_records_the_outcome(
         send = email.return_value.send
         send.return_value = 1
         if outcome == "refused":
-            send.side_effect = SMTPDataError(554, b"Message rejected")
+            send.side_effect = SMTPDataError(554, b"mail.example.edu refused coach@example.edu")
         elif outcome == "unconfirmed":
             send.side_effect = TimeoutError("Relay timed out")
         elif outcome == "unrecorded":
@@ -287,6 +289,7 @@ def test_resending_to_one_team_records_the_outcome(
     send.assert_called_once_with(fail_silently=False)
     assert email.call_args.kwargs["to"] == ["new@example.edu", "coach@example.edu"]
     assert notice in response.content.decode()
+    assert b"mail.example.edu refused" not in response.content
     school_info.refresh_from_db()
     assert (school_info.contact_email, school_info.secondary_email) == ("new@example.edu", "coach@example.edu")
     dist.refresh_from_db()
@@ -295,8 +298,70 @@ def test_resending_to_one_team_records_the_outcome(
         assert "Check delivery before resending." in dist.email_error_message
         assert dist.email_error_message in response.content.decode()
     else:
-        assert dist.email_error_message == ("(554, b'Message rejected')" if expected_status == "failed" else "")
+        assert dist.email_error_message == ("The mail relay refused the email." if expected_status == "failed" else "")
     assert dist.email_sent_to == ("new@example.edu, coach@example.edu" if expected_status == "sent" else "")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_single_resend_does_not_reclaim_an_active_send(current_event, team_1):
+    from registration.models import School
+
+    from team.models import SchoolInfo
+
+    school = SchoolInfo.objects.create(
+        team=team_1,
+        school=School.for_name("School 1"),
+        contact_email="old@example.edu",
+        secondary_email="previous@example.edu",
+        password="test-password",
+    )
+    packet = _packet(current_event)
+    dist = PacketDistribution.objects.create(packet=packet, team=team_1, email_status="failed")
+    service = PacketDistributionService()
+    smtp_started, finish_send = ThreadEvent(), ThreadEvent()
+
+    def send(*, fail_silently):
+        assert not connection.in_atomic_block
+        if not smtp_started.is_set():
+            smtp_started.set()
+            assert finish_send.wait(5)
+            raise TimeoutError("Submission not confirmed")
+        return 1
+
+    def bulk_retry():
+        try:
+            return list(service.stream_resend(packet, "failed"))
+        finally:
+            connection.close()
+
+    with (
+        patch("packets.services.EmailMultiAlternatives") as email,
+        patch("packets.services.enable_team_account"),
+        ThreadPoolExecutor(max_workers=1) as executor,
+    ):
+        email.return_value.send.side_effect = send
+        bulk = executor.submit(bulk_retry)
+        try:
+            assert smtp_started.wait(5)
+            error = service.resend_to_team(packet, team_1, "new@example.edu", "coach@example.edu")
+            assert error and "already being sent" in error
+            school.refresh_from_db()
+            assert (school.contact_email, school.secondary_email) == ("old@example.edu", "previous@example.edu")
+        finally:
+            finish_send.set()
+
+        assert not json.loads(bulk.result(timeout=5)[-1])["success"]
+        for status in ("failed", "pending"):
+            list(service.stream_resend(packet, status))
+        email.return_value.send.assert_called_once_with(fail_silently=False)
+
+        assert service.resend_to_team(packet, team_1, "new@example.edu", "coach@example.edu") is None
+        assert email.return_value.send.call_count == 2
+
+    school.refresh_from_db()
+    assert (school.contact_email, school.secondary_email) == ("new@example.edu", "coach@example.edu")
+    dist.refresh_from_db()
+    assert (dist.email_status, dist.email_sent_to) == ("sent", "new@example.edu, coach@example.edu")
 
 
 def test_resending_with_no_open_event_says_no_event_is_open(current_event):
@@ -341,7 +406,7 @@ def test_the_admin_retry_records_a_repeat_failure(current_event, team_1):
         join_detached_runs()
 
     dist.refresh_from_db()
-    assert (dist.email_status, dist.email_error_message) == ("failed", "Mail server down")
+    assert (dist.email_status, dist.email_error_message) == ("failed", "Email was not sent.")
 
 
 @pytest.mark.django_db(transaction=True)  # the worker must see the failed row to claim it

@@ -3,7 +3,7 @@ from django.db.models import QuerySet
 from django.forms import ModelForm
 from django.http import HttpRequest
 
-from core.admin import PortalModelAdmin, PortalTabularInline
+from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 
 from .models import (
     Event,
@@ -24,16 +24,6 @@ class RegistrationContactInline(PortalTabularInline[RegistrationContact, TeamReg
 class RegistrationEventEnrollmentInline(PortalTabularInline[RegistrationEventEnrollment, TeamRegistration]):
     model = RegistrationEventEnrollment
     extra = 0
-    readonly_fields = ["event", "enrolled_at"]
-
-    def has_add_permission(self, request: HttpRequest, obj: TeamRegistration | None = None) -> bool:
-        return False
-
-    def has_change_permission(self, request: HttpRequest, obj: TeamRegistration | None = None) -> bool:
-        return False
-
-    def has_delete_permission(self, request: HttpRequest, obj: TeamRegistration | None = None) -> bool:
-        return False
 
 
 @admin.register(TeamRegistration)
@@ -106,20 +96,11 @@ class SeasonAdmin(PortalModelAdmin[Season]):
         return super().has_delete_permission(request, obj)
 
 
-class EventTeamAssignmentInline(PortalTabularInline[EventTeamAssignment, Event]):
+class EventTeamAssignmentInline(InspectionOnly[Event], PortalTabularInline[EventTeamAssignment, Event]):
     """Shown only: assignments are set through registration.services."""
 
     model = EventTeamAssignment
     extra = 0
-
-    def has_add_permission(self, request: HttpRequest, obj: Event | None = None) -> bool:
-        return False
-
-    def has_change_permission(self, request: HttpRequest, obj: Event | None = None) -> bool:
-        return False
-
-    def has_delete_permission(self, request: HttpRequest, obj: Event | None = None) -> bool:
-        return False
 
 
 @admin.register(Event)

@@ -40,10 +40,16 @@ async def delete_team_infrastructure(
     its object is gone; channels_need_clearing is set while one is left (a failed channel delete is only logged).
     then_setup queues the setup in the same transaction when nothing is left and members are linked. Deleting the
     chat channel deletes its ticket threads, so their IDs are cleared too."""
+    return await _teardown_team_infrastructure(guild, team, reason, then_setup=then_setup)
+
+
+async def _teardown_team_infrastructure(
+    guild: discord.Guild, team: Team, reason: str, *, then_setup: bool = False, gone: set[int] | None = None
+) -> list[str]:
     deleted_items: list[str] = []
     category_gone = role_gone = True
 
-    category = find_team_category(guild, team)
+    category = find_team_category(guild, team, gone if gone is not None else ())
     if category:
         chat_channel = category_chat_channel(category)
         chat_deleted = False
@@ -67,8 +73,10 @@ async def delete_team_infrastructure(
         except Exception as e:
             category_gone = False
             logger.exception(f"Failed to delete category: {e}")
+        if category_gone and gone is not None:
+            gone.add(category.id)
 
-    role = find_team_role(guild, team)
+    role = find_team_role(guild, team, gone if gone is not None else ())
     if role:
         try:
             await role.delete(reason=reason)
@@ -78,9 +86,11 @@ async def delete_team_infrastructure(
         except Exception as e:
             role_gone = False
             logger.exception(f"Failed to delete role: {e}")
+        if role_gone and gone is not None:
+            gone.add(role.id)
 
     cleared = [
-        field for field, gone in (("discord_role_id", role_gone), ("discord_category_id", category_gone)) if gone
+        field for field, absent in (("discord_role_id", role_gone), ("discord_category_id", category_gone)) if absent
     ]
     for field in cleared:
         setattr(team, field, None)
@@ -134,25 +144,23 @@ async def recreate_team_infrastructure(
     team: Team,
     reason: str,
     bot: discord.Client | None = None,
-    *,
-    progress: TaskProgress[TeamRecreateState],
-) -> discord.CategoryChannel:
-    """Rebuild the team's Discord infrastructure without repeating the teardown on a setup retry."""
-    gone = set(progress.state.get("gone", ()))
-    if not progress.state.get("done") or team.channels_need_clearing:
-        old = (find_team_role(guild, team, gone), find_team_category(guild, team, gone))
-        await delete_team_infrastructure(guild, team, reason=reason)
-        if team.channels_need_clearing:
-            raise TeamInfrastructureError(f"Could not delete team {team.team_number}'s old role or category")
-        gone.update(item.id for item in old if item is not None)
-        # The gateway can still cache the deleted IDs when even the next attempt looks them up.
-        progress.state["done"] = 1
-        progress.state["gone"] = sorted(gone)
-        await progress.saved()
+    progress: TaskProgress[TeamRecreateState] | None = None,
+) -> tuple[list[str], discord.CategoryChannel]:
+    """Return the kinds deleted and the rebuilt category. A queued setup retry skips completed teardown
+    unless the team is marked for clearing again."""
+    deleted: list[str] = []
+    gone = set(progress.state.get("gone", ())) if progress else set()
+    if not (progress and progress.state.get("done")) or team.channels_need_clearing:
+        deleted = await _teardown_team_infrastructure(guild, team, reason, gone=gone)
+        if progress:
+            # The gateway may still cache deleted roles and categories on the next attempt.
+            progress.state["gone"] = sorted(gone)
+            progress.state["done"] = int(not team.channels_need_clearing)
+            await progress.saved()
     category = await setup_team_infrastructure(guild, team, bot=bot, gone=gone)
     if category is None:
         raise TeamInfrastructureError(f"Could not delete team {team.team_number}'s old role or category")
-    return category
+    return deleted, category
 
 
 async def setup_team_infrastructure(

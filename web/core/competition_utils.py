@@ -25,7 +25,6 @@ QUEUED_ANNOUNCEMENTS = "QueuedAnnouncement"
 
 _TICKET_MODELS = (TicketAttachment, TicketComment, TicketHistory, Ticket)
 
-# What the wipe deletes after the tickets, in order: (count label, the rows)
 _OTHER_COMPETITION_DATA: tuple[tuple[str, Callable[[], QuerySet[Model]]], ...] = (
     ("RedTeamScreenshot", RedTeamScreenshot.objects.all),
     ("IncidentScreenshot", IncidentScreenshot.objects.all),

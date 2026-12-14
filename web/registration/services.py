@@ -702,7 +702,7 @@ def _import_school_list(event: Event | NewEvent, rows: list[SchoolListRow], upda
         raise ImportBlockedError(str(linked)) from linked
     _reset_team_names(list(Team.objects.all()))
     activated = activate_teams(list(teams.values()))
-    _write_school_rows(event, ((row, None) for row in rows), teams, updated_by)
+    _write_school_rows(event, rows, teams, updated_by)
     return {"created": len(rows), "activated": activated}
 
 
@@ -719,20 +719,14 @@ def _reset_team_names(teams: list[Team]) -> None:
     Team.objects.bulk_update(teams, ["team_name"])
 
 
-def _write_school_rows(
-    event: Event,
-    rows: Iterable[tuple[SchoolListRow, TeamRegistration | None]],
-    teams: dict[int, Team],
-    updated_by: str,
-) -> None:
-    for row, registration in rows:
+def _write_school_rows(event: Event, rows: list[SchoolListRow], teams: dict[int, Team], updated_by: str) -> None:
+    for row in rows:
         _save_team_school(
             teams[row.team_number],
             School.for_name(row.school_name),
             None,
             event,
             None,
-            registration=registration,
             contact_email=row.contact_email,
             secondary_email=row.secondary_email,
             notes=row.notes,
@@ -800,14 +794,9 @@ def add_to_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updat
         held.add(key)
 
     _reset_team_names(new_teams)
-    activated = _handover_vacant_slots(
-        event,
-        ((row, None) for row in rows),
-        teams,
-        {user for matching in accounts.values() for user in matching},
-        updated_by,
-    )
-    return {"created": len(rows), "activated": activated}
+    _prepare_vacant_slots(new_teams, {user for matching in accounts.values() for user in matching})
+    _write_school_rows(event, rows, teams, updated_by)
+    return {"created": len(rows), "activated": activate_teams(new_teams)}
 
 
 def _lock_vacant_slots(event: Event, teams: list[Team]) -> tuple[dict[int, list[User]], set[int]]:
@@ -818,19 +807,11 @@ def _lock_vacant_slots(event: Event, teams: list[Team]) -> tuple[dict[int, list[
     return accounts, set(free_teams(event).filter(pk__in=locked).values_list("pk", flat=True))
 
 
-def _handover_vacant_slots(
-    event: Event,
-    rows: Iterable[tuple[SchoolListRow, TeamRegistration | None]],
-    teams: dict[int, Team],
-    accounts: Collection[User],
-    updated_by: str,
-) -> int:
-    """Give already locked, vacant slots to their next schools and return how many were activated."""
+def _prepare_vacant_slots(teams: Iterable[Team], accounts: Collection[User]) -> None:
+    """End the previous occupants' sessions and clear their resources before assigning the locked slots."""
     _sign_out_team_accounts(accounts)
-    for team in teams.values():
+    for team in teams:
         _clean_handover(team)
-    _write_school_rows(event, rows, teams, updated_by)
-    return activate_teams(list(teams.values()))
 
 
 @transaction.atomic
@@ -851,13 +832,18 @@ def assign_registered_schools(
             continue
         try:
             with transaction.atomic():
-                _handover_vacant_slots(
+                _prepare_vacant_slots([team], accounts.get(team.team_number, []))
+                _save_team_school(
+                    team,
+                    School.for_name(name),
+                    None,
                     event,
-                    [(SchoolListRow(team.team_number, name, email), registration)],
-                    {team.team_number: team},
-                    accounts.get(team.team_number, []),
-                    actor,
+                    None,
+                    registration=registration,
+                    contact_email=email,
+                    updated_by=actor,
                 )
+                activate_teams([team])
         except IntegrityError:
             skipped.append(name)
         else:

@@ -36,16 +36,16 @@
                         <c-button variant="primary"
                                   @click="runStreamAction"
                                   data-action="distribute"
-                                  data-confirm="Email this packet to every team now? A team's first packet email for this event sets a new password for its team account and includes it."
+                                  data-confirm="Distribute this packet to every team using the selected methods?"
                                   ::disabled="loading">
                             Distribute
                         </c-button>
                     {% endif %}
-                    {% if packet.retryable_pending and packet.is_sent %}
+                    {% if packet.send_via_email and packet.retryable_pending and packet.is_sent %}
                         <c-button variant="warning"
                                   @click="runStreamAction"
                                   data-action="resend_pending"
-                                  data-confirm="Retry pending deliveries? This skips teams marked for a delivery check."
+                                  data-confirm="Send pending emails that have not been attempted? This skips emails marked for a delivery check."
                                   ::disabled="loading">
                             Retry Pending
                         </c-button>
@@ -63,7 +63,7 @@
                         <c-button variant="default"
                                   @click="runStreamAction"
                                   data-action="send_new_teams"
-                                  data-confirm="Send to new teams only? A team's first packet email sets and includes its password."
+                                  data-confirm="Distribute only to teams without a distribution record for this packet?"
                                   ::disabled="loading"
                                   title="Send only to teams without a distribution for this packet">
                             Send to New Teams
@@ -84,10 +84,12 @@
         <c-progress_bar class="mt-10 mb-10" />
         <c-toast />
         <c-fieldset heading="Distribution Status">
-            <p class="text-muted">
-                A team's first packet email for this event sets a new password for its team account and includes it.
-                Resends and later packets repeat that password.
-            </p>
+            {% if packet.send_via_email %}
+                <p class="text-muted">
+                    Packet emails include credentials only for teams with one account. An existing password is reused;
+                    a password is set if none is on file.
+                </p>
+            {% endif %}
             {% if distributions %}
                 <c-table aria_label="Distribution status by team">
                     <c-slot name="headers">

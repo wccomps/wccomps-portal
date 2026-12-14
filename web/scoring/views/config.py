@@ -18,6 +18,11 @@ def scoring_config(request: HttpRequest) -> HttpResponse:
     template = ScoringTemplate.objects.first()
     if not template:
         template = ScoringTemplate.objects.create()
+        messages.warning(
+            request,
+            "Before grading injects, open Competition setup and select Sync Now under Scoring engine (Quotient) "
+            "to load the inject maximum.",
+        )
 
     if request.method == "POST":
         form = ScoringTemplateForm(request.POST, instance=template)

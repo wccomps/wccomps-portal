@@ -97,6 +97,19 @@ class PortalModelAdmin[ModelT: Model](admin.ModelAdmin[ModelT]):
         return initial
 
 
+class InspectionOnly[ObjectT: Model]:
+    """Deny writes while retaining Django's view permission on an admin or inline."""
+
+    def has_add_permission(self, request: HttpRequest, obj: ObjectT | None = None) -> bool:
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: ObjectT | None = None) -> bool:
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: ObjectT | None = None) -> bool:
+        return False
+
+
 class LabelledInlineFormSet[ModelT: Model, ParentT: Model](BaseInlineFormSet[ModelT, ParentT, forms.ModelForm[ModelT]]):
     """A tabular inline's fields sit under column headings with no label of their own: each takes its field's label
     (its column's heading) as its aria-label, the delete checkbox too."""
@@ -119,21 +132,12 @@ class PortalTabularInline[ModelT: Model, ParentT: Model](admin.TabularInline[Mod
 
 
 @admin.register(AuditLog)
-class AuditLogAdmin(PortalModelAdmin[AuditLog]):
+class AuditLogAdmin(InspectionOnly[AuditLog], PortalModelAdmin[AuditLog]):
     list_display = ["action", "admin_user", "target_entity", "target_id", "created_at"]
     list_filter = ["action", "target_entity"]
     search_fields = ["admin_user", "action"]
     ordering = ["-created_at"]
     readonly_fields = ["created_at"]
-
-    def has_add_permission(self, request: HttpRequest) -> bool:
-        return False
-
-    def has_change_permission(self, request: HttpRequest, obj: AuditLog | None = None) -> bool:
-        return False
-
-    def has_delete_permission(self, request: HttpRequest, obj: AuditLog | None = None) -> bool:
-        return False
 
 
 @admin.register(QueuedTask)

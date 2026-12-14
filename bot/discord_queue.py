@@ -71,7 +71,7 @@ class DiscordQueueProcessor(QueueProcessor[ChatNotice | DiscordOnly]):
             case SyncMemberRoles():
                 await self._handle_sync_member_roles(payload)
             case SetupTeamInfrastructure():
-                return await self._handle_setup_team_infrastructure(payload, TaskProgress.of(task))
+                await self._handle_setup_team_infrastructure(payload, TaskProgress.of(task))
             case LogToChannel():
                 await self._handle_log_to_channel(payload)
             case TicketCreated():
@@ -140,16 +140,13 @@ class DiscordQueueProcessor(QueueProcessor[ChatNotice | DiscordOnly]):
 
     async def _handle_setup_team_infrastructure(
         self, payload: SetupTeamInfrastructure, progress: TaskProgress[TeamRecreateState]
-    ) -> Mapping[str, object] | None:
+    ) -> None:
         team = await _target(Team.objects.all(), team_number=payload.team_number)
-        if not payload.recreate:
+        if payload.recreate:
+            reason = f"Team {team.team_number} infrastructure recreate"
+            await recreate_team_infrastructure(self._guild(), team, reason, bot=self.bot, progress=progress)
+        else:
             await setup_team_infrastructure(self._guild(), team, bot=self.bot)
-            return None
-        reason = f"Team {team.team_number} infrastructure recreate"
-        if payload.requested_by:
-            reason += f" by {payload.requested_by}"
-        category = await recreate_team_infrastructure(self._guild(), team, reason, bot=self.bot, progress=progress)
-        return {"channel_count": len(category.channels)}
 
     async def _handle_log_to_channel(self, payload: LogToChannel) -> None:
         if not payload.message:
