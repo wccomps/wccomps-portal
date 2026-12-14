@@ -5,7 +5,7 @@ from django.urls import reverse
 
 from core.broadcast import AllTeams, Announcements, Teams, parse_broadcast_target
 from core.forms import BroadcastForm
-from core.models import QueuedTask
+from core.models import AuditLog, QueuedTask
 
 
 @pytest.mark.parametrize(
@@ -36,13 +36,38 @@ def test_the_form_refuses_a_bad_range() -> None:
 
 
 @pytest.mark.django_db
-def test_a_bad_range_is_not_queued(client) -> None:
+@pytest.mark.parametrize(
+    ("target", "message", "error"),
+    [("9-3", "hello", "Invalid range"), ("announcements", "\x00", "NUL character")],
+)
+def test_an_invalid_broadcast_is_not_queued(client, target, message, error) -> None:
     from core.tests.roles import role_user
 
     client.force_login(role_user("admin"))
 
-    response = client.post(reverse("admin_broadcast_action"), {"target": "9-3", "message": "hello"})
+    response = client.post(
+        reverse("admin_broadcast_action"),
+        {"target": target, "message": message},
+        headers={"Accept": "application/json"},
+    )
 
     assert response.status_code == 400
-    assert "Invalid range" in response.json()["error"]
+    assert error in response.json()["error"]
     assert not QueuedTask.objects.exists()
+
+
+@pytest.mark.django_db
+def test_a_broadcast_is_queued_and_audited_under_the_portal_account(client) -> None:
+    from core.tests.roles import role_user
+
+    gold = role_user("gold_team")
+    client.force_login(gold)
+
+    response = client.post(reverse("admin_broadcast_action"), {"target": "1,3", "message": "Lunch is served"})
+
+    assert response.status_code == 200
+    task = QueuedTask.objects.get(task_type="broadcast_message")
+    assert task.payload == {"target": "1,3", "message": "Lunch is served", "sender": gold.username}
+    audit = AuditLog.objects.get(action="broadcast_message")
+    assert audit.admin_user == gold.username
+    assert audit.details == {"target": "1,3", "message_preview": "Lunch is served"}

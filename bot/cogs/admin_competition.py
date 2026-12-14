@@ -17,30 +17,9 @@ from core.authentik_utils import (
     parse_team_range,
     reset_teams_credentials,
 )
-from core.broadcast import queue_broadcast
-from core.forms import AppSlugForm, BroadcastForm
-from core.models import MAX_TEAM_MEMBERS_LIMIT
-from core.services.competition import (
-    KEEP,
-    ConfigEditError,
-    RunOutcome,
-    arun_competition,
-    set_controlled_apps,
-    set_max_members,
-    set_schedule,
-)
+from core.services.competition import RunOutcome, arun_competition
 from core.services.ops import notify_ops
-from core.utils import (
-    DEFAULT_TIMEZONE,
-    DEFAULT_TIMEZONE_NAME,
-    TIMEZONE_CHOICES,
-    BlockingSteps,
-    UnknownTimezoneError,
-    parse_datetime_to_utc,
-    run_blocking,
-    shorten,
-    split_message,
-)
+from core.utils import BlockingSteps, run_blocking, split_message
 from team.models import active_team_numbers, team_username
 
 logger = logging.getLogger(__name__)
@@ -49,8 +28,6 @@ logger = logging.getLogger(__name__)
 FOLLOWUP_WINDOW = timedelta(minutes=15)
 # Room left for the messages that close the command
 SEND_ALLOWANCE = timedelta(seconds=30)
-
-TIMEZONE_OPTIONS = [app_commands.Choice(name=label, value=zone) for zone, label in TIMEZONE_CHOICES]
 
 
 class AdminCompetitionCog(commands.Cog):
@@ -167,128 +144,6 @@ class AdminCompetitionCog(commands.Cog):
         for chunk in split_message(message, DISCORD_MESSAGE_CHAR_LIMIT):
             await interaction.followup.send(chunk, ephemeral=True)
 
-    @competition_group.command(name="set-max-members", description="[ADMIN] Set maximum team members globally")
-    @app_commands.describe(max_members=f"Maximum members per team (1-{MAX_TEAM_MEMBERS_LIMIT})")
-    @app_commands.check(permission_check("admin"))
-    async def admin_set_max_members(self, interaction: discord.Interaction, max_members: int) -> None:
-        """Set global maximum team members."""
-        await interaction.response.defer(ephemeral=True)
-        try:
-            old_max = await run_blocking(set_max_members, max_members, str(interaction.user))
-        except ConfigEditError as e:
-            await interaction.followup.send(f"{e}.", ephemeral=True)
-            return
-
-        await log_to_ops_channel(
-            self.bot,
-            f"Max Team Members Updated by {interaction.user.mention}\n• Old: {old_max}\n• New: {max_members}",
-        )
-
-        await interaction.followup.send(
-            f"Maximum team members set to {max_members} (was {old_max}).",
-            ephemeral=True,
-        )
-
-    async def _set_competition_time(
-        self,
-        interaction: discord.Interaction,
-        datetime_str: str,
-        timezone_name: str,
-        *,
-        is_start: bool,
-    ) -> None:
-        label = "Start" if is_start else "End"
-        label_lower = label.lower()
-        action_verb = "enabled" if is_start else "disabled"
-        example_hour = "09:00" if is_start else "17:00"
-        try:
-            scheduled_time = parse_datetime_to_utc(datetime_str, timezone_name)
-        except UnknownTimezoneError as e:
-            await interaction.response.send_message(str(e), ephemeral=True)
-            return
-        except ValueError:
-            await interaction.response.send_message(
-                f"Invalid datetime format. Use: YYYY-MM-DDTHH:MM (e.g., 2025-01-15T{example_hour})",
-                ephemeral=True,
-            )
-            return
-
-        start, end = (scheduled_time, KEEP) if is_start else (KEEP, scheduled_time)
-        await interaction.response.defer(ephemeral=True)
-        try:
-            config = await run_blocking(set_schedule, str(interaction.user), start=start, end=end)
-        except ConfigEditError as e:
-            await interaction.followup.send(str(e), ephemeral=True)
-            return
-
-        await sync_to_async(notify_ops)(
-            f"Competition {label} Time Set by {interaction.user.mention}\n"
-            f"• {label} Time: {discord.utils.format_dt(scheduled_time, style='F')}\n"
-            f"• Controlled Apps: {', '.join(config.controlled_applications)}\n"
-            f"• Applications will be {action_verb} automatically at {label_lower} time",
-            actor=str(interaction.user),
-        )
-
-        await interaction.followup.send(
-            f"Competition {label_lower} time set to: {discord.utils.format_dt(scheduled_time, style='F')}\n"
-            f"Controlled applications: {', '.join(config.controlled_applications)}\n\n"
-            f"Applications will be automatically {action_verb} at {label_lower} time.",
-            ephemeral=True,
-        )
-
-    @competition_group.command(
-        name="set-start-time",
-        description="[ADMIN] Set competition start time (applications will be enabled automatically)",
-    )
-    @app_commands.describe(
-        datetime_str="Start time in format: YYYY-MM-DDTHH:MM (e.g., 2025-01-15T09:00)",
-        timezone_name=f"Timezone (defaults to {DEFAULT_TIMEZONE_NAME})",
-    )
-    @app_commands.choices(timezone_name=TIMEZONE_OPTIONS)
-    @app_commands.check(permission_check("admin"))
-    async def admin_set_start_time(
-        self,
-        interaction: discord.Interaction,
-        datetime_str: str,
-        timezone_name: str = DEFAULT_TIMEZONE,
-    ) -> None:
-        """Set competition start time for automatic application enabling."""
-        await self._set_competition_time(interaction, datetime_str, timezone_name, is_start=True)
-
-    @competition_group.command(
-        name="set-end-time",
-        description="[ADMIN] Set competition end time (applications will be disabled automatically)",
-    )
-    @app_commands.describe(
-        datetime_str="End time in format: YYYY-MM-DDTHH:MM (e.g., 2025-01-15T17:00)",
-        timezone_name=f"Timezone (defaults to {DEFAULT_TIMEZONE_NAME})",
-    )
-    @app_commands.choices(timezone_name=TIMEZONE_OPTIONS)
-    @app_commands.check(permission_check("admin"))
-    async def admin_set_end_time(
-        self,
-        interaction: discord.Interaction,
-        datetime_str: str,
-        timezone_name: str = DEFAULT_TIMEZONE,
-    ) -> None:
-        """Set competition end time for automatic application disabling."""
-        await self._set_competition_time(interaction, datetime_str, timezone_name, is_start=False)
-
-    @competition_group.command(
-        name="clear-start-time",
-        description="[ADMIN] Cancel the scheduled start (the competition won't start on its own)",
-    )
-    @app_commands.check(permission_check("admin"))
-    async def admin_clear_start_time(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True)
-        await run_blocking(set_schedule, str(interaction.user), start=None)
-        await sync_to_async(notify_ops)(
-            f"Scheduled start cleared by {interaction.user.mention}", actor=str(interaction.user)
-        )
-        await interaction.followup.send(
-            "Scheduled start cleared: the competition won't start on its own.", ephemeral=True
-        )
-
     @competition_group.command(
         name="start-competition",
         description="[ADMIN] Start the competition (enable applications and accounts)",
@@ -393,87 +248,6 @@ class AdminCompetitionCog(commands.Cog):
         await interaction.followup.send(
             f"{done} The Discord teardown is queued; the ops channel reports when it is done.", ephemeral=True
         )
-
-    @competition_group.command(
-        name="set-apps",
-        description="[ADMIN] Set which Authentik applications to control",
-    )
-    @app_commands.describe(app_slugs="Comma-separated list of application slugs (e.g., netbird,scoring)")
-    @app_commands.check(permission_check("admin"))
-    async def admin_competition_set_apps(
-        self, interaction: discord.Interaction, app_slugs: app_commands.Range[str, 1, 1000]
-    ) -> None:
-        """Set which applications to control."""
-
-        slugs = []
-        for raw in app_slugs.split(","):
-            if not raw.strip():
-                continue
-            form = AppSlugForm({"app_slug": raw})
-            if not form.is_valid():
-                await interaction.response.send_message(
-                    f"Not an application slug: {shorten(raw.strip(), 40)} "
-                    "(use 1 to 100 letters, digits, hyphens and underscores).",
-                    ephemeral=True,
-                )
-                return
-            slugs.append(form.cleaned_data["app_slug"])
-
-        if not slugs:
-            await interaction.response.send_message("Please provide at least one application slug.", ephemeral=True)
-            return
-
-        await interaction.response.defer(ephemeral=True)
-        await run_blocking(set_controlled_apps, lambda _: slugs, str(interaction.user))
-
-        await sync_to_async(notify_ops)(
-            f"Competition Applications Configured by {interaction.user.mention}\n• Applications: {', '.join(slugs)}",
-            actor=str(interaction.user),
-        )
-
-        await interaction.followup.send(f"Controlled applications set to: {', '.join(slugs)}", ephemeral=True)
-
-    @competition_group.command(
-        name="broadcast",
-        description="[ADMIN] Broadcast a message to announcement channel or team channels",
-    )
-    @app_commands.describe(
-        target="Where to broadcast: 'announcements', 'all-teams', or specific teams (e.g., '1,3,5-10')",
-        message="Message to broadcast",
-    )
-    @app_commands.check(permission_check("admin"))
-    async def admin_broadcast(self, interaction: discord.Interaction, target: str, message: str) -> None:
-        """Broadcast a message to announcement channel or team channels."""
-
-        await interaction.response.defer(ephemeral=True)
-
-        if not interaction.guild:
-            await interaction.followup.send("This command must be used in a guild", ephemeral=True)
-            return
-
-        # The portal's checks: a team range that names teams, and a message that isn't blank and has no NUL, which the
-        # queue can't store
-        form = BroadcastForm({"target": target, "message": message})
-        errors = {field: " ".join(str(e) for e in field_errors) for field, field_errors in form.errors.items()}
-        if "target" in errors:
-            await interaction.followup.send(
-                f"Invalid team range format: {errors['target']}\n\n"
-                f"Examples:\n"
-                f"• Single teams: `1,3,5`\n"
-                f"• Range: `1-10`\n"
-                f"• Mixed: `1,3,5-10,15`\n"
-                f"• All teams: `all-teams`\n"
-                f"• Announcements: `announcements`",
-                ephemeral=True,
-            )
-            return
-        if errors:
-            await interaction.followup.send(f"Invalid message: {errors['message']}", ephemeral=True)
-            return
-
-        cleaned = form.cleaned_data
-        await sync_to_async(queue_broadcast)(cleaned["target"], cleaned["message"], interaction.user.name)
-        await interaction.followup.send("Broadcast queued; the ops channel gets its summary.", ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:

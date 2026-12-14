@@ -56,7 +56,6 @@ from bot.tests.bot_harness import (
 from bot.ticket_dashboard import ResolveTicketModal, TicketActionView
 from bot.unified_dashboard import DashboardControlView
 from bot.utils import CancelButton, ConfirmButton, ConfirmView
-from core.tests.strategies import datetime_text
 from core.tests.views_harness import views_profile
 from ticketing.access import TICKET_STAFF
 from ticketing.models import TicketCategory
@@ -72,14 +71,6 @@ def teams(world: World) -> st.SearchStrategy[int]:
 
 def user_ids(world: World) -> st.SearchStrategy[str]:
     return st.sampled_from([str(i) for i in world.discord_ids.values()] + ["123", "not a user"])
-
-
-def slugs(_: World) -> st.SearchStrategy[str]:
-    return st.sampled_from(("netbird", "netbird,scoring", " , ", ",,", "a" * 300))
-
-
-def broadcast_targets(_: World) -> st.SearchStrategy[str]:
-    return st.one_of(st.sampled_from(("announcements", " ANNOUNCEMENTS ", "all-teams")), team_ranges())
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -132,28 +123,12 @@ def help_modal(run: Run, data: Draws) -> TicketModal:
 CASES: list[BotCase] = [
     # Slash commands
     Command(AdminCog, AdminCog.admin_sync_roles.callback, ADMIN),
-    Command(AdminCompetitionCog, AdminCompetitionCog.admin_broadcast.callback, ADMIN, {"target": broadcast_targets}),
     Command(AdminCompetitionCog, AdminCompetitionCog.admin_cleanup_competition.callback, ADMIN),
-    Command(AdminCompetitionCog, AdminCompetitionCog.admin_clear_start_time.callback, ADMIN),
-    Command(AdminCompetitionCog, AdminCompetitionCog.admin_competition_set_apps.callback, ADMIN, {"app_slugs": slugs}),
     Command(
         AdminCompetitionCog,
         AdminCompetitionCog.admin_reset_blueteam_passwords.callback,
         may("gold_team"),
         {"team_numbers": lambda w: team_ranges()},
-    ),
-    Command(
-        AdminCompetitionCog,
-        AdminCompetitionCog.admin_set_end_time.callback,
-        ADMIN,
-        {"datetime_str": lambda w: datetime_text()},
-    ),
-    Command(AdminCompetitionCog, AdminCompetitionCog.admin_set_max_members.callback, ADMIN),
-    Command(
-        AdminCompetitionCog,
-        AdminCompetitionCog.admin_set_start_time.callback,
-        ADMIN,
-        {"datetime_str": lambda w: datetime_text()},
     ),
     Command(AdminCompetitionCog, AdminCompetitionCog.admin_start_competition.callback, ADMIN),
     Command(AdminCompetitionCog, AdminCompetitionCog.admin_stop_competition.callback, ADMIN),

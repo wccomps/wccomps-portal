@@ -2,7 +2,7 @@
 
 import logging
 import threading
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Generator, Iterator
 from contextlib import aclosing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -692,8 +692,7 @@ def _audit_config(action: str, actor: str, config: CompetitionConfig, details: d
 
 
 @transaction.atomic
-def set_max_members(max_members: int, actor: str) -> int:
-    """Set how many members a team may link; returns the old limit."""
+def set_max_members(max_members: int, actor: str) -> None:
     if not 1 <= max_members <= MAX_TEAM_MEMBERS_LIMIT:
         raise ConfigEditError(f"Max members must be 1-{MAX_TEAM_MEMBERS_LIMIT}")
     config = CompetitionConfig.locked()
@@ -701,7 +700,8 @@ def set_max_members(max_members: int, actor: str) -> int:
     config.max_team_members = max_members
     config.save(update_fields=["max_team_members", "updated_at"])
     _audit_config("max_team_members_updated", actor, config, {"old_max": old_max, "new_max": max_members})
-    return old_max
+    if old_max != max_members:
+        notify_ops(f"{actor} changed the team member limit from {old_max} to {max_members}.", actor=actor)
 
 
 @transaction.atomic
@@ -723,11 +723,8 @@ KEEP = Keep.KEEP
 
 
 @transaction.atomic
-def set_schedule(
-    actor: str = "", *, start: datetime | None | Keep = KEEP, end: datetime | None | Keep = KEEP
-) -> CompetitionConfig:
-    """Set the start and/or end time, None clearing one (or both); a time not given stays; queues a status refresh.
-    Returns the saved config."""
+def set_schedule(actor: str = "", *, start: datetime | None | Keep = KEEP, end: datetime | None | Keep = KEEP) -> None:
+    """None clears a time and cancels its retries; an omitted time stays as set."""
     config = CompetitionConfig.locked()
     new_start = config.competition_start_time if isinstance(start, Keep) else start
     new_end = config.competition_end_time if isinstance(end, Keep) else end
@@ -753,7 +750,6 @@ def set_schedule(
         "competition_schedule_set", actor, config, {**details, "controlled_apps": config.controlled_applications}
     )
     QueuedTask.enqueue(CompetitionStatusChanged())
-    return config
 
 
 @transaction.atomic
@@ -773,13 +769,19 @@ END_AFTER_STOP = "end_after_stop"
 
 
 @transaction.atomic
-def set_controlled_apps(change: Callable[[list[str]], list[str]], actor: str, **details: object) -> list[str]:
-    """Store change(the stored list of controlled app slugs), read under the row lock, and queue a status refresh;
-    returns the new list."""
+def edit_controlled_app(slug: str, actor: str, *, add: bool) -> list[str]:
     config = CompetitionConfig.locked()
-    apps = change(list(config.controlled_applications or []))
+    apps: list[str] = config.controlled_applications
+    if (slug in apps) == add:
+        return apps
+    if add:
+        apps.append(slug)
+    else:
+        apps = [app for app in apps if app != slug]
     config.controlled_applications = apps
     config.save(update_fields=["controlled_applications", "updated_at"])
-    _audit_config("competition_apps_configured", actor, config, {"controlled_apps": apps, **details})
+    action = "added" if add else "removed"
+    _audit_config("competition_apps_configured", actor, config, {"controlled_apps": apps, action: slug})
+    notify_ops(f"{actor} {action} controlled application {slug}.", actor=actor)
     QueuedTask.enqueue(CompetitionStatusChanged())
     return apps

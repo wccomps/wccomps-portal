@@ -235,7 +235,7 @@ class CompetitionConfigAdmin(PortalModelAdmin[CompetitionConfig]):
         "applications_enabled",
         "max_team_members",
     ]
-    # Start and stop write the run state, the setup page and the bot the settings; a stale post would undo them
+    # A stale admin post could undo a Start, Stop or Competition setup edit.
     readonly_fields = [
         "created_at",
         "updated_at",
