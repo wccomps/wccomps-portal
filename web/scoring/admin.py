@@ -282,47 +282,14 @@ class ScoringExclusionAdmin(PortalModelAdmin[ScoringExclusion]):
 
 
 @admin.register(ScoringTemplate)
-class ScoringTemplateAdmin(PortalModelAdmin[ScoringTemplate]):
-    list_display = [
-        "service_weight",
-        "inject_weight",
-        "orange_weight",
-        "updated_at",
-    ]
-    # Sync sets the service and inject maxima. Orange scoring computes its maximum from checks.
-    readonly_fields = ["service_max", "inject_max", "orange_max", "created_at", "updated_at"]
-
+class ScoringTemplateAdmin(InspectionOnly[ScoringTemplate], PortalModelAdmin[ScoringTemplate]):
+    list_display = ["service_weight", "inject_weight", "orange_weight", "updated_at"]
+    readonly_fields = ["orange_max", "created_at", "updated_at"]
     fieldsets = [
-        (
-            "Category Weights",
-            {
-                "fields": [
-                    "service_weight",
-                    "inject_weight",
-                    "orange_weight",
-                ],
-                "description": "Percentage weights for each category (must sum to 100).",
-            },
-        ),
-        (
-            "Raw Maximums",
-            {
-                "fields": [
-                    "service_max",
-                    "inject_max",
-                    "orange_max",
-                ]
-            },
-        ),
+        ("Category Weights", {"fields": ["service_weight", "inject_weight", "orange_weight"]}),
+        ("Raw Maximums", {"fields": ["service_max", "inject_max", "orange_max"]}),
         ("Audit", {"fields": ["updated_by", "created_at", "updated_at"]}),
     ]
-
-    def save_model(self, request: HttpRequest, obj: ScoringTemplate, form: object, change: bool) -> None:
-        if change:
-            # A sync can publish a new maximum while the admin is saving weights.
-            obj.save(update_fields=["service_weight", "inject_weight", "orange_weight", "updated_by", "updated_at"])
-        else:
-            obj.save()
 
 
 @admin.register(QuotientMetadataCache)

@@ -9,7 +9,7 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
-from scoring.models import IncidentReport, InjectScore, RedTeamScore, ServiceScore
+from scoring.models import IncidentReport, InjectScore, RedTeamScore, ScoringTemplate, ServiceScore
 from team.models import Team
 
 pytestmark = pytest.mark.django_db
@@ -30,6 +30,7 @@ def client_with_rows(admin_user: User) -> Client:
         team=team, inject_id="1", inject_name="Memo", max_points=Decimal(10), points_awarded=Decimal(9)
     )
     ServiceScore.objects.create(team=team, service_points=Decimal(5), sla_violations=Decimal(-1))
+    ScoringTemplate.objects.create()
     RedTeamScore.objects.create(submitted_by=submitter, points_per_team=2)
     client = Client()
     client.force_login(admin_user)
@@ -58,6 +59,7 @@ def test_changelist_renders(client_with_rows: Client, model: str, cell: bytes) -
         (IncidentReport, {"is_approved": "on", "points_returned": "100"}),
         (InjectScore, {"points_awarded": "100", "is_approved": "on", "feedback_approved": "on"}),
         (ServiceScore, {"service_points": "100", "sla_violations": "0"}),
+        (ScoringTemplate, {"service_weight": "50", "inject_weight": "30", "orange_weight": "20"}),
     ],
 )
 def test_score_admin_rejects_raw_creation_and_editing(client_with_rows, model, payload):
@@ -71,7 +73,7 @@ def test_score_admin_rejects_raw_creation_and_editing(client_with_rows, model, p
     assert list(model.objects.values()) == before
 
 
-@pytest.mark.parametrize("model", [RedTeamScore, IncidentReport, ServiceScore])
+@pytest.mark.parametrize("model", [RedTeamScore, IncidentReport, ServiceScore, ScoringTemplate])
 def test_other_inspection_only_scores_cannot_be_deleted(client_with_rows, model):
     record = model.objects.get()
     prefix = f"admin:scoring_{record._meta.model_name}"
