@@ -45,7 +45,8 @@ during an event.
    Inject grading rechecks the form's event and school mapping; service sync compares the local roster before
    the fetch and under lock before publishing (`web/scoring/views/injects.py`, `web/scoring/quotient_sync.py`).
    This does not verify which competition the upstream scores came from.
-   Imported service totals, incident reports and red findings are inspection-only in Django admin. Admins may
+   Gold edits category weights in Scoring setup (`web/scoring/views/config.py` `scoring_config`). Weights,
+   imported service totals, incident reports and red findings are inspection-only in Django admin. Admins may
    delete erroneous inject grades through logged admin deletion, not edit or approve them (`web/scoring/admin.py`).
    Manual Orange adjustments use Portal approval; admin retains historical classification (`web/scoring/admin.py`).
    School scorecard mail also contains private scores, approved feedback, Gold's advisory and recipient addresses.
