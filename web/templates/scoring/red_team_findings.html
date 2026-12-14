@@ -1,16 +1,36 @@
-{% extends "scoring/red_base.html" %}
+{% extends is_gold_team|yesno:"scoring/base.html,scoring/red_base.html" %}
 {% load cotton %}
 {% block title %}
-    All Findings - Red Team
+    Red Team Findings
 {% endblock title %}
-{% block red_content %}
-    <c-page_header title="All Findings" />
-    <c-module filtered="true" id="changelist">
+{% block scoring_content %}
+    {% if reviewing %}
+        <script>
+        document.addEventListener('alpine:init', () => {
+            Alpine.data('redFindingsBulkSelect', () => bulkSelectMixin('finding-id', 'finding'));
+        });
+        </script>
+    {% endif %}
+    <c-page_header title="Red Team Findings" />
+    <c-module filtered="true" id="changelist" hx-history="false">
         <c-filter_toolbar form_id="changelist-filter"
-                          hx_get="{% url 'scoring:red_team_scores' %}"
+                          hx_get="{% url 'scoring:red_team_findings' %}"
                           hx_target="#red-findings-content"
                           hx_swap="outerHTML"
                           hx_push_url="true">
+            {% if pending_findings or reviewing and is_red_team %}
+                <c-slot name="actions">
+                    {% if is_red_team %}
+                        <c-link href="{% url 'scoring:submit_red_score' %}" variant="secondary">Submit Finding</c-link>
+                        <c-link href="{% url 'scoring:ip_pool_list' %}" variant="secondary">IP Pools</c-link>
+                    {% endif %}
+                    {% if pending_findings %}
+                        <c-button type="submit" form="bulk-approve-form" variant="primary">
+                            Approve Selected
+                        </c-button>
+                    {% endif %}
+                </c-slot>
+            {% endif %}
             <c-approval_filter value="{{ filters.status }}" />
             <c-team_filter :numbers="team_numbers" value="{{ chosen_team|default_if_none:'' }}" label="Target Team" />
             <c-filter_field label="Attack Type" id="id_attack_type" min_width="150px">
@@ -37,7 +57,15 @@
                     {% endfor %}
                 </select>
             </c-filter_field>
+            <c-filter_field label="Search" id="id_search" min_width="180px">
+                <input type="text"
+                       name="search"
+                       id="id_search"
+                       value="{{ filters.search }}"
+                       placeholder="Search..."
+                       aria-label="Search findings">
+            </c-filter_field>
         </c-filter_toolbar>
         {% include "scoring/partials/red_findings_table.html" %}
     </c-module>
-{% endblock red_content %}
+{% endblock scoring_content %}

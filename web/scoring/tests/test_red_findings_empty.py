@@ -1,6 +1,3 @@
-"""The findings table on both pages that show it: the empty state says filters hide rows only when the page has
-filters set and its clear-filters link stays on the page, and a finding without an attack type shows Unknown."""
-
 import re
 
 import pytest
@@ -10,7 +7,7 @@ from django.urls import reverse
 
 pytestmark = pytest.mark.django_db
 
-PAGES = ["scoring:red_team_scores", "scoring:red_team_findings"]
+WORKLIST = "scoring:red_team_findings"
 
 
 @pytest.fixture
@@ -20,17 +17,21 @@ def client(red_team_user: User) -> Client:
     return client
 
 
-@pytest.mark.parametrize("name", PAGES)
-def test_with_no_filters_the_empty_state_does_not_blame_filters(client: Client, name: str) -> None:
-    html = client.get(reverse(name)).content.decode()
+@pytest.mark.parametrize("user_fixture", ["red_team_user", "gold_team_user"])
+def test_with_no_filters_the_empty_state_does_not_blame_filters(
+    request: pytest.FixtureRequest, user_fixture: str
+) -> None:
+    client = Client()
+    client.force_login(request.getfixturevalue(user_fixture))
+    html = client.get(reverse(WORKLIST)).content.decode()
     assert "match your filters" not in html
 
 
-@pytest.mark.parametrize("name", PAGES)
-def test_with_a_filter_set_the_clear_link_stays_on_the_page(client: Client, name: str) -> None:
-    html = client.get(reverse(name), {"team": "5"}).content.decode()
+def test_with_a_filter_set_the_clear_link_stays_on_the_page(client: Client) -> None:
+    url = reverse(WORKLIST)
+    html = client.get(url, {"team": "5"}).content.decode()
     assert "match your filters" in html
-    assert re.search(rf'<a href="{re.escape(reverse(name))}"[^>]*>\s*clearing all filters\s*</a>', html)
+    assert re.search(rf'<a href="{re.escape(url)}"[^>]*>\s*clearing all filters\s*</a>', html)
 
 
 def test_a_finding_without_an_attack_type_shows_unknown(client: Client, red_team_user: User) -> None:
@@ -39,7 +40,7 @@ def test_a_finding_without_an_attack_type_shows_unknown(client: Client, red_team
     from scoring.models import RedTeamScore
 
     RedTeamScore.objects.create(points_per_team=Decimal(10), submitted_by=red_team_user)
-    html = client.get(reverse("scoring:red_team_scores")).content.decode()
+    html = client.get(reverse(WORKLIST)).content.decode()
     assert "<td>Unknown</td>" in html
 
 

@@ -49,7 +49,6 @@ PAGES_WITH_TABLES = {
     "admin_categories",
     "school_info",
     "leaderboard_page",
-    "scoring:red_team_scores",
     "scoring:red_team_findings",
     "scoring:ip_pool_list",
     "scoring:incident_list",

@@ -131,10 +131,8 @@ CASES = [
     ViewCase("scoring:scorecard", STAFF),
     ViewCase("scoring:scorecard_pdf", STAFF, methods=("GET",)),
     ViewCase("scoring:submit_red_score", RED, post=_red_score),
-    ViewCase("scoring:red_team_scores", RED, query=_filters),
     ViewCase("scoring:view_red_score", may("red_team", "gold_team")),
     ViewCase("scoring:red_team_findings", may("red_team", "gold_team"), query=_filters),
-    ViewCase("scoring:review_red_finding", GOLD),
     ViewCase("scoring:delete_red_score", RED),
     ViewCase(
         "scoring:bulk_approve_red_scores",

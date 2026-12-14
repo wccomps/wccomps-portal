@@ -82,11 +82,12 @@ class TestRedTeamFindingsHtmx:
         assert "<title>" not in content
         assert "c-filter_toolbar" not in content
 
-    def test_regular_request_returns_full_page(self, gold_team_user):
-        """Regular request returns full page with filter toolbar."""
+    @pytest.mark.parametrize("history_restore", [False, True])
+    def test_navigation_returns_full_page(self, gold_team_user, history_restore):
         client = Client()
         client.force_login(gold_team_user)
-        response = client.get(reverse("scoring:red_team_findings"))
+        headers = {"HX-Request": "true", "HX-History-Restore-Request": "true"} if history_restore else {}
+        response = client.get(reverse("scoring:red_team_findings"), headers=headers)
         assert response.status_code == 200
         content = response.content.decode()
         # Full page should contain filter toolbar

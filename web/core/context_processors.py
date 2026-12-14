@@ -41,8 +41,6 @@ NAV_MAPPING: dict[str, tuple[str, str]] = {
     "delete_incident_report": ("incident", ""),
     # Red Team Findings
     "submit_red_score": ("red_findings", "submit"),
-    "red_team_scores": ("red_findings", "findings"),
-    "view_red_score": ("red_findings", "findings"),
     "delete_red_score": ("red_findings", "findings"),
     "ip_pool_list": ("red_findings", "pools"),
     "ip_pool_create": ("red_findings", "pools"),
@@ -124,7 +122,7 @@ NAV_MAPPING: dict[str, tuple[str, str]] = {
     "event_scorecard_delivery": ("leaderboard", ""),
     # Scoring review pages
     "red_team_findings": ("scoring", "red_team"),
-    "review_red_finding": ("scoring", "red_team"),
+    "view_red_score": ("scoring", "red_team"),
     "bulk_approve_red_scores": ("scoring", "red_team"),
     "review_orange": ("scoring", "orange_team"),
     "review_incidents": ("scoring", "review_incidents"),
@@ -145,10 +143,13 @@ NAV_MAPPING: dict[str, tuple[str, str]] = {
 }
 
 
-def _get_nav_active(request: HttpRequest) -> dict[str, str]:
+def _get_nav_active(request: HttpRequest, *, is_gold_team: bool) -> dict[str, str]:
     """Determine which nav items should be active based on URL."""
     url_name = getattr(request.resolver_match, "url_name", "") or ""
     app_name = getattr(request.resolver_match, "app_name", "") or ""
+
+    if url_name in {"red_team_findings", "view_red_score"} and not is_gold_team:
+        return {"nav": "red_findings", "subnav": "findings"}
 
     if url_name in NAV_MAPPING:
         nav, subnav = NAV_MAPPING[url_name]
@@ -182,7 +183,7 @@ def permissions(request: HttpRequest) -> dict[str, bool | str]:
 
     user = cast(User, request.user)
     perms = get_permissions_context(user)
-    nav_context = _get_nav_active(request)
+    nav_context = _get_nav_active(request, is_gold_team=perms["is_gold_team"])
     return {
         **perms,
         "SITE_NAME": settings.SITE_NAME,
