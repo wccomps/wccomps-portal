@@ -11,9 +11,11 @@ from bot.discord_manager import (
     TeamInfrastructureError,
     delete_team_infrastructure,
     guest_role_permissions,
-    recreate_team_infrastructure,
     setup_team_infrastructure,
 )
+from bot.discord_queue import DiscordQueueProcessor
+from core.models import QueuedTask
+from core.queued_tasks import SetupTeamInfrastructure
 from team.models import Team
 
 
@@ -90,8 +92,9 @@ def mock_guild_with_base_roles():
 
 async def setup(guild: discord.Guild, team: Team) -> tuple[discord.Role, discord.CategoryChannel]:
     """Run the setup; the team's role (by its recorded ID) and category."""
-    category = await setup_team_infrastructure(guild, team)
+    await setup_team_infrastructure(guild, team)
     await team.arefresh_from_db()
+    category = next(c for c in guild.categories if c.id == team.discord_category_id)
     return guild.get_role(team.discord_role_id), category
 
 
@@ -628,12 +631,19 @@ async def test_recreating_never_reuses_what_it_just_deleted_while_the_cache_stil
     old_category.channels = []
     guild.get_channel = MagicMock(side_effect=lambda cid: next((c for c in guild.categories if c.id == cid), None))
 
-    deleted, category = await recreate_team_infrastructure(guild, team, reason="recreate")
+    task = await QueuedTask.objects.acreate(
+        task_type=SetupTeamInfrastructure.task_type, payload={"team_number": team.team_number, "recreate": True}
+    )
+    bot = MagicMock()
+    bot.get_guild.return_value = guild
+    await DiscordQueueProcessor(bot)._process_task(task)
 
+    await task.arefresh_from_db()
     await team.arefresh_from_db()
-    assert deleted == (["role"] if category_already_gone else ["category", "role"])
-    assert category is not old_category
-    assert team.discord_category_id == category.id != old_category.id
+    assert task.status == "completed"
+    old_role.delete.assert_awaited_once()
+    old_category.delete.assert_awaited_once()
+    assert team.discord_category_id not in (None, old_category.id)
     assert team.discord_role_id not in (None, old_role.id)
 
 

@@ -9,6 +9,9 @@ from django.urls import reverse
 from django.utils import timezone
 from registration.models import Event, School, Season
 
+from core.models import AuditLog, QueuedTask
+from core.queued_tasks import SetupTeamInfrastructure
+from core.tests.roles import role_user
 from team.models import Team
 
 pytestmark = pytest.mark.django_db
@@ -188,6 +191,60 @@ def test_locked_roster_blocks_activation_only_for_unassigned_slots(client, admin
     assert activate(assigned).status_code == (302 if route == "django" else 200)
     assigned.refresh_from_db()
     assert assigned.is_active
+
+
+@pytest.mark.parametrize(("role", "allowed"), [("admin", True), ("gold_team", True), ("blue_team", False)])
+def test_recreate_queues_each_selected_team_and_audits_only_for_ops(client, role, allowed):
+    actor = role_user(role)
+    client.force_login(actor)
+    for number in (7, 8, 9, 10):
+        Team.objects.create(team_number=number, team_name=f"Team {number}")
+    response = client.post(reverse("admin_teams_bulk_action"), {"action": "recreate", "team_numbers": "7,8-9,8"})
+    tasks = QueuedTask.objects.filter(task_type=SetupTeamInfrastructure.task_type).order_by("id")
+    audits = AuditLog.objects.filter(action="teams_recreate_requested")
+
+    if not allowed:
+        assert response.status_code == 403
+        assert not tasks.exists()
+        assert not audits.exists()
+        return
+
+    assert response.status_code == 200
+    assert response.json()["success"]
+    assert [(task.status, task.typed_payload()) for task in tasks] == [
+        ("pending", SetupTeamInfrastructure(team_number=number, recreate=True)) for number in (7, 8, 9)
+    ]
+    audit = audits.get()
+    assert audit.admin_user == actor.username
+    assert audit.details["team_numbers"] == [7, 8, 9]
+
+
+def test_large_rebuild_results_fit_the_request_line_and_exclude_other_batches(client, gold_team_user, monkeypatch):
+    client.force_login(gold_team_user)
+    monkeypatch.setattr("core.authentik_utils.MAX_TEAMS", 500)
+    url = reverse("admin_teams_bulk_action")
+    client.post(url, {"action": "recreate", "team_numbers": "1"})
+    response = client.post(url, {"action": "recreate", "team_numbers": "1-500"})
+    status_url = response.json()["status_url"]
+    assert len(f"GET {status_url} HTTP/1.1") <= 4094
+    results = client.get(status_url)
+    assert results.content.count(b": Pending") == 500
+    assert b"Team 500: Pending" in results.content
+
+
+def test_gold_can_follow_a_rebuild_for_an_existing_team_above_the_new_limit(client, gold_team_user, monkeypatch):
+    client.force_login(gold_team_user)
+    Team.objects.create(team_number=8, team_name="Team 08")
+    monkeypatch.setattr("core.authentik_utils.MAX_TEAMS", 7)
+    response = client.post(reverse("admin_team_action", args=[8]), {"action": "recreate_channels"})
+    task = QueuedTask.objects.get(task_type=SetupTeamInfrastructure.task_type)
+    assert task.typed_payload() == SetupTeamInfrastructure(team_number=8, recreate=True)
+    task.status = "failed"
+    task.error_message = "Missing permission"
+    task.save()
+    result = client.get(response.json()["status_url"])
+    assert b"Team 8: Failed" in result.content
+    assert b"Missing permission" in result.content
 
 
 class TestAdminBroadcastView:
