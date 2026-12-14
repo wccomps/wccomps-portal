@@ -219,6 +219,21 @@ def test_recreate_queues_each_selected_team_and_audits_only_for_ops(client, role
     assert audit.details["team_numbers"] == [7, 8, 9]
 
 
+def test_gold_can_follow_a_rebuild_for_an_existing_team_above_the_new_limit(client, gold_team_user, monkeypatch):
+    client.force_login(gold_team_user)
+    Team.objects.create(team_number=8, team_name="Team 08")
+    monkeypatch.setattr("core.authentik_utils.MAX_TEAMS", 7)
+    response = client.post(reverse("admin_team_action", args=[8]), {"action": "recreate_channels"})
+    task = QueuedTask.objects.get(task_type=SetupTeamInfrastructure.task_type)
+    assert task.typed_payload() == SetupTeamInfrastructure(team_number=8, recreate=True)
+    task.status = "failed"
+    task.error_message = "Missing permission"
+    task.save()
+    result = client.get(response.json()["status_url"])
+    assert b"Team 8: Failed" in result.content
+    assert b"Missing permission" in result.content
+
+
 class TestAdminBroadcastView:
     """Test admin broadcast view."""
 

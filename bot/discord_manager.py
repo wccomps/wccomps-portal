@@ -132,7 +132,7 @@ type Overwrites = dict[discord.Role | discord.Member | discord.Object, discord.P
 
 async def setup_team_infrastructure(
     guild: discord.Guild, team: Team, bot: discord.Client | None = None, *, gone: Collection[int] = ()
-) -> discord.CategoryChannel | None:
+) -> None:
     """Give a team its role and its category with chat and voice channels, reusing what exists (never the IDs in
     gone) and recording each ID once created; then deliver its queued announcements and sync its members' roles.
 
@@ -142,7 +142,7 @@ async def setup_team_infrastructure(
     team_number = team.team_number
     if team.channels_need_clearing:
         logger.info(f"Team {team_number} is set up once its old role and category are removed")
-        return None
+        return
 
     async def step[T](what: str, work: Awaitable[T]) -> T:
         try:
@@ -197,8 +197,6 @@ async def setup_team_infrastructure(
             member = guild.get_member(link.discord_id)
             if member:
                 await sync_member_roles(guild, member)
-
-    return category
 
 
 async def _record(team: Team, **ids: int) -> None:

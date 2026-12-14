@@ -156,8 +156,9 @@ class DiscordQueueProcessor(QueueProcessor[ChatNotice | DiscordOnly]):
             progress.state["gone"] = sorted(gone)
             progress.state["done"] = int(not team.channels_need_clearing)
             await progress.saved()
-        if await setup_team_infrastructure(guild, team, bot=self.bot, gone=gone) is None:
-            raise TeamInfrastructureError(f"Could not delete team {team.team_number}'s old role or category")
+            if team.channels_need_clearing:
+                raise TeamInfrastructureError(f"Could not delete team {team.team_number}'s old role or category")
+        await setup_team_infrastructure(guild, team, bot=self.bot, gone=gone)
 
     async def _handle_log_to_channel(self, payload: LogToChannel) -> None:
         if not payload.message:

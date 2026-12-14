@@ -1,4 +1,5 @@
 from typing import cast
+from urllib.parse import urlencode
 
 from django.contrib.auth.models import User
 from django.core.exceptions import BadRequest
@@ -6,6 +7,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, render
+from django.urls import reverse
 from django.views.decorators.http import require_POST
 
 from core.auth_utils import require_permission
@@ -58,6 +60,12 @@ def admin_teams(request: HttpRequest) -> HttpResponse:
     if request.headers.get("HX-Request"):
         return render(request, "admin/teams_table.html", context)
 
+    if ids := request.GET.getlist("rebuild"):
+        context["rebuilds"] = QueuedTask.objects.filter(
+            pk__in=[optional_int(value) for value in ids],
+            task_type=SetupTeamInfrastructure.task_type,
+            payload__recreate=True,
+        )
     return render(request, "admin/teams.html", context)
 
 
@@ -147,6 +155,9 @@ def admin_team_action(request: HttpRequest, team_number: int) -> HttpResponse:
                     }
                 )
 
+    elif action == "recreate_channels":
+        return _recreate([team_number], authentik_username)
+
     elif action == "reset_password":
         reset = reset_team_credentials(team_number, actor=authentik_username)
         match reset:
@@ -204,19 +215,25 @@ def admin_teams_bulk_action(request: HttpRequest) -> HttpResponse:
         return JsonResponse({"success": True, "message": msg})
 
     elif action == "recreate":
-        if not discord_enabled():
-            raise Http404("Discord is not configured")
-        with transaction.atomic():
-            for team_number in team_numbers:
-                QueuedTask.enqueue(SetupTeamInfrastructure(team_number=team_number, recreate=True))
-            AuditLog.objects.create(
-                action="teams_recreate_requested",
-                admin_user=authentik_username,
-                target_entity="teams",
-                target_id=0,
-                details={"team_numbers": team_numbers},
-            )
-        teams = "1 team" if len(team_numbers) == 1 else f"{len(team_numbers)} teams"
-        return JsonResponse({"success": True, "message": f"Queued Discord channel recreation for {teams}"})
+        return _recreate(team_numbers, authentik_username)
 
     raise BadRequest("Unknown action")
+
+
+@transaction.atomic
+def _recreate(team_numbers: list[int], actor: str) -> JsonResponse:
+    if not discord_enabled():
+        raise Http404("Discord is not configured")
+    ids = []
+    for number in team_numbers:
+        [task] = QueuedTask.enqueue(SetupTeamInfrastructure(team_number=number, recreate=True))
+        ids.append(task.pk)
+    AuditLog.objects.create(
+        action="teams_recreate_requested",
+        admin_user=actor,
+        target_entity="teams",
+        target_id=0,
+        details={"team_numbers": team_numbers, "task_ids": ids},
+    )
+    status_url = reverse("admin_teams") + "?" + urlencode({"rebuild": ids}, doseq=True)
+    return JsonResponse({"success": True, "message": "Discord rebuild queued", "status_url": status_url})

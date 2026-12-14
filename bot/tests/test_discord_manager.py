@@ -92,8 +92,9 @@ def mock_guild_with_base_roles():
 
 async def setup(guild: discord.Guild, team: Team) -> tuple[discord.Role, discord.CategoryChannel]:
     """Run the setup; the team's role (by its recorded ID) and category."""
-    category = await setup_team_infrastructure(guild, team)
+    await setup_team_infrastructure(guild, team)
     await team.arefresh_from_db()
+    category = next(c for c in guild.categories if c.id == team.discord_category_id)
     return guild.get_role(team.discord_role_id), category
 
 

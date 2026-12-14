@@ -910,7 +910,7 @@ class TestClearTeamChannels:
         await test_team.arefresh_from_db()
         assert test_team.channels_need_clearing
         guild = MagicMock(spec=discord.Guild)
-        assert await setup_team_infrastructure(guild, test_team) is None
+        await setup_team_infrastructure(guild, test_team)
         guild.create_role.assert_not_called()
 
     async def test_an_admin_recreate_clears_the_mark_and_sets_up(
@@ -923,7 +923,7 @@ class TestClearTeamChannels:
             task_type="setup_team_infrastructure", payload={"team_number": 30, "recreate": True}
         )
 
-        with patch("bot.discord_queue.setup_team_infrastructure", AsyncMock(return_value=MagicMock())) as setup:
+        with patch("bot.discord_queue.setup_team_infrastructure", new_callable=AsyncMock) as setup:
             await processor._process_task(task)
 
         await test_team.arefresh_from_db()

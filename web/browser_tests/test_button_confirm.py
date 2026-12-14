@@ -65,7 +65,8 @@ def test_recreate_from_either_page_queues_the_confirmed_teams(team_page, live_se
         dialog.accept()
 
     page.on("dialog", accept)
-    endpoint = live_server.url + reverse("admin_teams_bulk_action")
+    path = reverse("admin_teams_bulk_action") if bulk else reverse("admin_team_action", args=[8])
+    endpoint = live_server.url + path
     with page.expect_response(lambda response: response.url == endpoint) as result:
         button.click()
     assert result.value.ok
@@ -76,6 +77,13 @@ def test_recreate_from_either_page_queues_the_confirmed_teams(team_page, live_se
         task.typed_payload()
         for task in QueuedTask.objects.filter(task_type=SetupTeamInfrastructure.task_type).order_by("id")
     ] == [SetupTeamInfrastructure(team_number=number, recreate=True) for number in expected]
+    page.get_by_text("Team 8: Pending").wait_for()
+    QueuedTask.objects.filter(payload__team_number=8).update(status="failed", error_message="Missing permission")
+    QueuedTask.objects.filter(payload__team_number=9).update(status="completed")
+    page.get_by_role("link", name="Refresh status").click()
+    page.get_by_text("Team 8: Failed — Missing permission").wait_for()
+    if bulk:
+        page.get_by_text("Team 9: Completed").wait_for()
 
 
 def test_a_question_answered_yes_posts(team_page):

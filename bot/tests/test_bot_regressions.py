@@ -375,8 +375,7 @@ TICKET_BUTTON = Item("button", TicketButton, lambda run, data: TeamHelpView(run.
 @views_profile()
 @given(count=st.integers(25, 60), name=stored_text(100).filter(str.strip))
 def test_the_ticket_panel_and_its_select_fit_many_categories(bot_world: World, count: int, name: str) -> None:
-    """The category select offered every category a team may create, and Discord takes 25 options; the ticket
-    panel listed them all in its embed, past the 4096 characters a description takes."""
+    """Discord allows 25 select options and 4,096 characters per embed description."""
     from asgiref.sync import async_to_sync
 
     from bot.discord_queue import DiscordQueueProcessor

@@ -6,6 +6,24 @@
 {% block admin_content %}
     <div x-data="teamsAdmin">
         <c-page_header title="Team Management" />
+        {% if request.GET.rebuild %}
+            <c-module>
+                <c-slot name="title">
+                    Discord rebuilds
+                </c-slot>
+                <ul>
+                    {% for task in rebuilds %}
+                        <li>
+                            Team {{ task.payload.team_number }}: {{ task.get_status_display }}
+                            {% if task.status == "failed" %}— {{ task.error_message }}{% endif %}
+                        </li>
+                    {% empty %}
+                        <li>No matching rebuild records.</li>
+                    {% endfor %}
+                </ul>
+                <a href="{{ request.get_full_path }}">Refresh status</a>
+            </c-module>
+        {% endif %}
         <c-module>
             <c-slot name="title">
                 Bulk Actions
@@ -95,15 +113,16 @@
                     const verb = this.bulkActionType === 'activate' ? 'Activate' : 'Deactivate';
                     return `${verb} teams ${this.bulkTeamNumbers}?`;
                 },
-                bulkAction() {
+                async bulkAction() {
                     if (!this.bulkTeamNumbers) {
                         this.message = 'Please enter team numbers';
                         this.messageType = 'error';
                         return;
                     }
-                    this.doAction(this.bulkActionType, { team_numbers: this.bulkTeamNumbers }, {
+                    const result = await this.doAction(this.bulkActionType, { team_numbers: this.bulkTeamNumbers }, {
                         reload: this.bulkActionType !== 'recreate',
                     });
+                    if (result?.status_url) location.assign(result.status_url);
                 }
             }));
     });

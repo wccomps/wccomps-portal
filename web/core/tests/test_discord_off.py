@@ -27,10 +27,10 @@ def test_sync_roles_404_when_off(admin_client, discord_off):
 
 
 def test_recreate_action_404_when_off(admin_client, discord_off, team):
-    response = admin_client.post(
-        reverse("admin_teams_bulk_action"), {"action": "recreate", "team_numbers": str(team.team_number)}
-    )
-    assert response.status_code == 404
+    detail = reverse("admin_team_action", args=[team.team_number])
+    bulk = reverse("admin_teams_bulk_action")
+    assert admin_client.post(detail, {"action": "recreate_channels"}).status_code == 404
+    assert admin_client.post(bulk, {"action": "recreate", "team_numbers": str(team.team_number)}).status_code == 404
     assert not QueuedTask.objects.exists()
 
 
