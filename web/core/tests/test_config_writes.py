@@ -79,8 +79,6 @@ def other():
 
 @pytest.mark.django_db
 def test_the_admin_cannot_write_back_a_start_time_the_timer_cleared(admin_user) -> None:
-    """The change form was loaded while a start was scheduled; the timer ran it and a manual stop followed. Posting
-    the form must not put the start time back, or the timer would start the competition again."""
     from django.test import Client
 
     CompetitionConfig.objects.update_or_create(
