@@ -27,7 +27,6 @@ from bot.cogs.help_panels import (
     TicketModal,
 )
 from bot.cogs.linking import LinkingCog
-from bot.cogs.scoring import ScoringCog
 from bot.cogs.ticketing import TicketingCog
 from bot.tests.bot_harness import (
     EVERYONE,
@@ -199,7 +198,7 @@ CASES: list[BotCase] = [
     ),
     Command(AdminTicketsCog, AdminTicketsCog.admin_ticket_resolve.callback, STAFF, {"ticket_number": ticket_numbers}),
     Command(LinkingCog, LinkingCog.link_command.callback, EVERYONE),
-    Command(ScoringCog, ScoringCog.incident_report.callback, TEAM_MEMBERS),
+    Command(HelpPanelsCog, HelpPanelsCog.incident_report.callback, TEAM_MEMBERS),
     Command(TicketingCog, TicketingCog.create_ticket.callback, TEAM_MEMBERS, {"category": category_ids}),
     # Buttons and the select
     Item("button", LinkButton, help_view, EVERYONE),

@@ -759,7 +759,6 @@ def _load_cogs(discord_: Discord) -> None:
     from bot.cogs.admin_tickets import AdminTicketsCog
     from bot.cogs.help_panels import HelpPanelsCog
     from bot.cogs.linking import LinkingCog
-    from bot.cogs.scoring import ScoringCog
     from bot.cogs.ticketing import TicketingCog
 
     for cls in (
@@ -769,7 +768,6 @@ def _load_cogs(discord_: Discord) -> None:
         AdminTicketsCog,
         HelpPanelsCog,
         LinkingCog,
-        ScoringCog,
         TicketingCog,
     ):
         discord_.cogs[cls.__name__] = cls(discord_.bot)
