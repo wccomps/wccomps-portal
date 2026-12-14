@@ -509,7 +509,7 @@ PARSERS: dict[str, list[Callable[..., None]]] = {
         test_school_list_csv_round_trips_valid_rows,
         test_school_list_import_stores_whatever_the_csv_gives,
     ],
-    "web/core/views.py:_parse_school_info_csv": [test_school_list_upload_view_answers_any_file],
+    "web/core/views.py:_school_info_preview": [test_school_list_upload_view_answers_any_file],
     "web/core/views.py:school_info_import": [test_school_list_upload_view_answers_any_file],
     "web/packets/forms.py:parse_team_extras": [
         test_team_extras_csv_gives_a_mapping_or_nothing_for_any_text,
