@@ -327,13 +327,9 @@ def test_an_admin_add_form_keeps_a_prefill_its_field_accepts(admin_site_client: 
 
 
 def test_an_admin_add_form_passes_other_prefills_on(admin_site_client: Client) -> None:
-    """A field whose widget takes text keeps Django's prefill: a category's required fields tick their boxes."""
-    from ticketing.forms import TICKET_FIELD_CHOICES
-
-    value = TICKET_FIELD_CHOICES[0][0]
     with rolled_back():
-        response = admin_site_client.get(reverse("admin:ticketing_ticketcategory_add"), {"required_fields": value})
-    assert re.search(rf'name="required_fields" value="{value}"[^>]*checked', response.content.decode())
+        response = admin_site_client.get(reverse("admin:team_linktoken_add"), {"discord_username": "example"})
+    assert 'value="example"' in response.content.decode()
 
 
 def _add_page_fields() -> list[tuple[str, str]]:

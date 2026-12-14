@@ -345,18 +345,11 @@ class TestAdminCategoryDelete:
         assert response.status_code == 403
 
 
-def test_the_category_page_and_the_admin_edit_categories_with_one_model_form():
-    """One form for TicketCategory, so its limits (the integer columns') come from the model, not a copy."""
-    from django.contrib import admin
-    from django.forms import ModelForm
+def test_stale_django_admin_form_cannot_delete_a_category(admin_client, category):
+    response = admin_client.post(f"/admin/ticketing/ticketcategory/{category.pk}/delete/", {"post": "yes"})
 
-    from core.admin_views import categories
-    from ticketing.forms import TicketCategoryForm
-    from ticketing.models import TicketCategory
-
-    assert issubclass(TicketCategoryForm, ModelForm) and TicketCategoryForm._meta.model is TicketCategory
-    assert admin.site._registry[TicketCategory].form is TicketCategoryForm
-    assert categories.TicketCategoryForm is TicketCategoryForm
+    assert response.status_code == 404
+    assert TicketCategory.objects.filter(pk=category.pk).exists()
 
 
 @pytest.mark.django_db

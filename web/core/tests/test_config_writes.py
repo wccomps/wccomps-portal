@@ -82,7 +82,6 @@ def test_the_admin_cannot_write_back_a_start_time_the_timer_cleared(admin_user) 
     """The change form was loaded while a start was scheduled; the timer ran it and a manual stop followed. Posting
     the form must not put the start time back, or the timer would start the competition again."""
     from django.test import Client
-    from django.urls import reverse
 
     CompetitionConfig.objects.update_or_create(
         pk=1, defaults={"competition_start_time": None, "applications_enabled": False, "last_run_incomplete": True}
@@ -91,7 +90,7 @@ def test_the_admin_cannot_write_back_a_start_time_the_timer_cleared(admin_user) 
     client.force_login(admin_user)
 
     response = client.post(
-        reverse("admin:core_competitionconfig_change", args=[1]),
+        "/admin/core/competitionconfig/1/change/",
         {
             "competition_start_time_0": "2020-01-01",
             "competition_start_time_1": "09:00:00",
@@ -102,7 +101,7 @@ def test_the_admin_cannot_write_back_a_start_time_the_timer_cleared(admin_user) 
         },
     )
 
-    assert response.status_code == 302, response.content
+    assert response.status_code == 404
     config = CompetitionConfig.objects.get(pk=1)
     assert (config.max_team_members, config.controlled_applications) == (10, [])
     assert (config.competition_start_time, config.competition_end_time) == (None, None)
