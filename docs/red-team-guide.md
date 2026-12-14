@@ -62,10 +62,11 @@ Free text for additional context about the attack.
 
 | Page | URL |
 |---|---|
-| All findings | `/scoring/red-team/scores/` |
+| Findings | `/scoring/red/` |
 | Single finding | `/scoring/red-team/score/<id>/` |
 
-The findings list supports filtering by status (pending/approved), team, attack type, and submitter.
+The findings list opens on **All** for Red Team and **Pending Only** for Gold Team (including users with both
+roles). Filter by status, target team, attack type or submitter, or search the findings.
 
 On a finding's detail page, **Affected Boxes** uses the same inventory labels as the picker
 (for example, `.12 TREX`). If the inventory has no match or lists conflicting labels, the recorded name is shown.

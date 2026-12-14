@@ -22,12 +22,14 @@ from ..models import (
 from ..quotient_sync import affected_box_labels, get_box_metadata
 
 
-def findings_list(request: HttpRequest, *, default_status: str, page_size: int) -> dict[str, object]:
-    """The filtered, sorted page of findings and the filter state for the table both findings pages show."""
+@require_permission("red_team", "gold_team", error_message="Only Red Team or Gold Team members can view findings")
+def red_team_findings(request: HttpRequest) -> HttpResponse:
     from django.db.models import Q
 
     from core.utils import by_approval, by_team, chosen_team, filter_sort_paginate, list_filters, team_numbers
 
+    reviewing = has_permission(cast(User, request.user), "gold_team")
+    default_status = "pending" if reviewing else "all"
     filters, filtered = list_filters(
         request, {"status": default_status, "team": "", "attack_type": "", "submitter": "", "search": ""}
     )
@@ -54,48 +56,23 @@ def findings_list(request: HttpRequest, *, default_status: str, page_size: int) 
         findings.distinct(),
         sort_fields=("attack_type__name", "created_at"),  # the findings table's sortable columns
         default_sort="-created_at",
-        page_size=page_size,
+        page_size=50 if reviewing else 25,
     )
-    return {
+    context = {
         "findings": result["page_obj"],
         "page_obj": result["page_obj"],
         "sort_by": result["current_sort"],
         "filters": filters,
         "filtered": filtered,
+        "reviewing": reviewing,
         "team_numbers": team_numbers(Team.objects.filter(red_team_scores__isnull=False), team),
         "chosen_team": team,
         "available_attack_types": AttackType.objects.filter(findings__isnull=False).distinct().order_by("name"),
         "available_submitters": User.objects.filter(red_scores_submitted__isnull=False).distinct().order_by("username"),
     }
-
-
-@require_permission(
-    "red_team",
-    "gold_team",
-    error_message="Only Red Team or Gold Team members can review findings",
-)
-def red_team_findings(request: HttpRequest) -> HttpResponse:
-    """Review page for red team findings."""
-    context = {
-        **findings_list(request, default_status="pending", page_size=50),
-        "pending_findings": RedTeamScore.objects.filter(is_approved=False).exists(),
-        # Red Team may read the review list; only Gold Team reviews
-        "reviewing": has_permission(cast(User, request.user), "gold_team"),
-    }
-    if request.headers.get("HX-Request"):
+    if request.headers.get("HX-Request") and not request.headers.get("HX-History-Restore-Request"):
         return render(request, "scoring/partials/red_findings_table.html", context)
-    return render(request, "scoring/review_red_findings.html", context)
-
-
-@require_permission(
-    "red_team",
-    error_message="Only Red Team members can view findings",
-)
-def red_team_scores(request: HttpRequest) -> HttpResponse:
-    """Red team view of all findings (read-only, can delete own)."""
-    context = findings_list(request, default_status="all", page_size=25)
-    if request.headers.get("HX-Request"):
-        return render(request, "scoring/partials/red_findings_table.html", context)
+    context["pending_findings"] = reviewing and RedTeamScore.objects.filter(is_approved=False).exists()
     return render(request, "scoring/red_team_findings.html", context)
 
 
@@ -159,38 +136,19 @@ def _create_red_score(
         screenshot.save()
 
     messages.success(request, f"Finding #{finding.id} created successfully.")
-    return redirect("scoring:red_team_scores")
+    return redirect("scoring:red_team_findings")
 
 
-def _finding(finding_id: int) -> RedTeamScore:
-    return get_object_or_404(
+@require_permission("red_team", "gold_team", error_message="Only Red Team or Gold Team can view findings")
+def view_red_score(request: HttpRequest, finding_id: int) -> HttpResponse:
+    finding = get_object_or_404(
         RedTeamScore.objects.select_related(
             "attack_type", "submitted_by", "approved_by", "source_ip_pool"
         ).prefetch_related("affected_teams", "screenshots"),
         id=finding_id,
     )
-
-
-@require_permission("red_team", "gold_team", error_message="Only Red Team or Gold Team can view findings")
-def view_red_score(request: HttpRequest, finding_id: int) -> HttpResponse:
-    """A finding's Red Team page; a Gold Team reviewer's page for it is the review page."""
-    user = cast(User, request.user)
-    if not has_permission(user, "red_team"):
-        return redirect("scoring:review_red_finding", finding_id=finding_id)
-    finding = _finding(finding_id)
-    context = {
-        "finding": finding,
-        "affected_box_labels": affected_box_labels(finding.affected_boxes),
-        "can_delete": finding.submitted_by == user and not finding.is_approved,
-    }
-    return render(request, "scoring/view_red_finding.html", context)
-
-
-@require_permission("gold_team", error_message="Only Gold Team members can review findings")
-def review_red_finding(request: HttpRequest, finding_id: int) -> HttpResponse:
-    finding = _finding(finding_id)
     context = {"finding": finding, "affected_box_labels": affected_box_labels(finding.affected_boxes)}
-    return render(request, "scoring/review_red_finding.html", context)
+    return render(request, "scoring/view_red_finding.html", context)
 
 
 @require_permission("red_team", error_message="Only Red Team members can delete findings")
@@ -203,16 +161,16 @@ def delete_red_score(request: HttpRequest, finding_id: int) -> HttpResponse:
 
     if finding.submitted_by != user:
         messages.error(request, "You can only delete your own findings")
-        return redirect("scoring:red_team_scores")
+        return redirect("scoring:red_team_findings")
 
     if finding.is_approved:
         messages.error(request, "Cannot delete a finding that has already been approved")
-        return redirect("scoring:red_team_scores")
+        return redirect("scoring:red_team_findings")
 
     finding_num = finding.id
     finding.delete()
     messages.success(request, f"Red team finding #{finding_num} deleted")
-    return redirect("scoring:red_team_scores")
+    return redirect("scoring:red_team_findings")
 
 
 @require_permission("red_team", "gold_team", error_message="Only Red Team or Gold Team can view this")

@@ -9,7 +9,7 @@
     {% if is_gold_team or is_white_team or is_admin %}
         <c-nav>
             {% if is_gold_team or is_admin %}
-                <c-nav_item name="red_team" href="{% url 'scoring:red_team_findings' %}">Red Team Scores</c-nav_item>
+                <c-nav_item name="red_team" href="{% url 'scoring:red_team_findings' %}">Red Team Findings</c-nav_item>
                 <c-nav_item name="orange_team" href="{% url 'scoring:review_orange' %}">Orange Checks</c-nav_item>
             {% endif %}
             <c-nav_item name="review_incidents" href="{% url 'scoring:review_incidents' %}">Incidents</c-nav_item>

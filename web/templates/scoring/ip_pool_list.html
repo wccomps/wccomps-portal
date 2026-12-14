@@ -2,7 +2,7 @@
 {% block title %}
     IP Pools
 {% endblock title %}
-{% block red_content %}
+{% block scoring_content %}
     {% load cotton %}
     <c-page_header title="IP Pools" subtitle="Manage your rotating source IP pools" />
     <c-module filtered="true">
@@ -25,4 +25,4 @@
         </c-filter_toolbar>
         {% include "scoring/partials/ip_pool_table.html" %}
     </c-module>
-{% endblock red_content %}
+{% endblock scoring_content %}

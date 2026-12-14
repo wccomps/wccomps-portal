@@ -69,11 +69,7 @@
                     </td>
                 {% endif %}
                 <th>
-                    {% if reviewing %}
-                        <c-link href="{% url 'scoring:review_red_finding' finding.id %}">#{{ finding.id }}</c-link>
-                    {% else %}
-                        <c-link href="{% url 'scoring:view_red_score' finding.id %}">#{{ finding.id }}</c-link>
-                    {% endif %}
+                    <c-link href="{% url 'scoring:view_red_score' finding.id %}">#{{ finding.id }}</c-link>
                 </th>
                 <td>{{ finding.attack_type.name|default:"Unknown" }}</td>
                 <td>{{ finding.affected_boxes_display }}</td>
@@ -126,7 +122,7 @@
                     {% endif %}
                 </td>
                 <td class="field-actions">
-                    {% if finding.submitted_by == user and not finding.is_approved %}
+                    {% if is_red_team and finding.submitted_by == user and not finding.is_approved %}
                         <c-form action="{% url 'scoring:delete_red_score' finding.id %}"
                                 class="d-inline"
                                 data-confirm="Delete this finding?">

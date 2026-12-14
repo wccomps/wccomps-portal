@@ -2,7 +2,7 @@
 {% block title %}
     {{ action }} IP Pool
 {% endblock title %}
-{% block red_content %}
+{% block scoring_content %}
     {% load cotton %}
     <c-page_header title="{{ action }} IP Pool"
                    parent_url="{% url 'scoring:ip_pool_list' %}"
@@ -50,4 +50,4 @@
             }
         });
     </script>
-{% endblock red_content %}
+{% endblock scoring_content %}

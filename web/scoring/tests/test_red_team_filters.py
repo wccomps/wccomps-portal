@@ -1,5 +1,6 @@
 """Tests for Red Team findings filtering functionality."""
 
+import re
 from collections.abc import Callable
 from datetime import timedelta
 from decimal import Decimal
@@ -50,7 +51,7 @@ class TestRedTeamFindingsFiltering:
         client.force_login(red_user)
 
         # Filter by team1 (default status is "all" for red team view)
-        response = client.get(reverse("scoring:red_team_scores"), {"team": team1.team_number, "status": "all"})
+        response = client.get(reverse("scoring:red_team_findings"), {"team": team1.team_number, "status": "all"})
         assert response.status_code == 200
         findings = list(response.context["page_obj"])
         finding_ids = {f.id for f in findings}
@@ -84,7 +85,7 @@ class TestRedTeamFindingsFiltering:
         sql_type, _ = AttackType.objects.get_or_create(name="SQL Injection")
         finding1.attack_type = sql_type
         finding1.save()
-        response = client.get(reverse("scoring:red_team_scores"), {"attack_type": sql_type.id, "status": "all"})
+        response = client.get(reverse("scoring:red_team_findings"), {"attack_type": sql_type.id, "status": "all"})
         assert response.status_code == 200
         findings = list(response.context["page_obj"])
         finding_ids = {f.id for f in findings}
@@ -115,7 +116,7 @@ class TestRedTeamFindingsFiltering:
         client.force_login(red_user1)
 
         # Filter by submitter
-        response = client.get(reverse("scoring:red_team_scores"), {"submitter": red_user1.id, "status": "all"})
+        response = client.get(reverse("scoring:red_team_findings"), {"submitter": red_user1.id, "status": "all"})
         assert response.status_code == 200
         findings = list(response.context["page_obj"])
         finding_ids = {f.id for f in findings}
@@ -155,7 +156,8 @@ class TestRedTeamFindingsFiltering:
 
         # Filter by team AND submitter
         response = client.get(
-            reverse("scoring:red_team_scores"), {"team": team1.team_number, "submitter": red_user1.id, "status": "all"}
+            reverse("scoring:red_team_findings"),
+            {"team": team1.team_number, "submitter": red_user1.id, "status": "all"},
         )
         assert response.status_code == 200
         findings = list(response.context["page_obj"])
@@ -164,32 +166,31 @@ class TestRedTeamFindingsFiltering:
         assert finding2.id not in finding_ids
         assert finding3.id not in finding_ids
 
-    def test_no_filters_shows_all_findings(self, create_user_with_groups: Callable[..., User]) -> None:
-        """Without filters, all findings are shown."""
-        red_user = create_user_with_groups("red_user", ["WCComps_RedTeam"])
-        team = Team.objects.create(team_number=1, team_name="Team 1")
-
-        finding1 = RedTeamScore.objects.create(
-            source_ip="10.0.0.5",
-            points_per_team=Decimal("50.00"),
-            submitted_by=red_user,
-        )
-        finding1.affected_teams.add(team)
-
-        finding2 = RedTeamScore.objects.create(
-            source_ip="10.0.0.6",
-            points_per_team=Decimal("30.00"),
-            submitted_by=red_user,
-        )
-        finding2.affected_teams.add(team)
-
+    @pytest.mark.parametrize(
+        ("groups", "default_status"),
+        [
+            (["WCComps_RedTeam"], "all"),
+            (["WCComps_GoldTeam"], "pending"),
+            (["WCComps_RedTeam", "WCComps_GoldTeam"], "pending"),
+        ],
+    )
+    def test_status_defaults_and_overrides(
+        self, create_user_with_groups: Callable[..., User], groups: list[str], default_status: str
+    ) -> None:
+        user = create_user_with_groups("findings_viewer", groups)
+        pending = RedTeamScore.objects.create(points_per_team=Decimal(30), submitted_by=user)
+        approved = RedTeamScore.objects.create(points_per_team=Decimal(50), submitted_by=user, is_approved=True)
+        url = reverse("scoring:red_team_findings")
         client = Client()
-        client.force_login(red_user)
+        client.force_login(user)
 
-        response = client.get(reverse("scoring:red_team_scores"), {"status": "all"})
-        assert response.status_code == 200
-        findings = list(response.context["page_obj"])
-        assert len(findings) == 2
+        expected = {"pending": {pending.pk}, "approved": {approved.pk}, "all": {pending.pk, approved.pk}}
+        for choice in (None, *expected):
+            response = client.get(url, {"status": choice} if choice else {})
+            assert response.status_code == 200
+            status = choice or default_status
+            assert {finding.pk for finding in response.context["page_obj"]} == expected[status]
+            assert re.search(rf'<option value="{status}"\s+selected>', response.content.decode())
 
     def test_filter_context_includes_teams_and_submitters(self, create_user_with_groups: Callable[..., User]) -> None:
         """Filter context includes available teams and submitters for dropdowns."""
@@ -207,14 +208,15 @@ class TestRedTeamFindingsFiltering:
         client = Client()
         client.force_login(red_user)
 
-        response = client.get(reverse("scoring:red_team_scores"))
+        response = client.get(reverse("scoring:red_team_findings"))
         assert response.status_code == 200
         assert response.context["team_numbers"] == [1, 2]
         assert "available_submitters" in response.context
         assert red_user in response.context["available_submitters"]
 
-    def test_approval_status_not_visible_to_red_team(self, create_user_with_groups: Callable[..., User]) -> None:
-        """Red Team users should not see approval status fields."""
+    def test_findings_list_hides_points_per_team_for_red_only_users(
+        self, create_user_with_groups: Callable[..., User]
+    ) -> None:
         red_user = create_user_with_groups("red_user", ["WCComps_RedTeam"])
         team = Team.objects.create(team_number=1, team_name="Team 1")
 
@@ -229,14 +231,12 @@ class TestRedTeamFindingsFiltering:
         client = Client()
         client.force_login(red_user)
 
-        response = client.get(reverse("scoring:red_team_scores"))
+        response = client.get(reverse("scoring:red_team_findings"))
         assert response.status_code == 200
 
-        # Check that template does not contain approval-related info in Red Team view
         content = response.content.decode()
-        assert "is_approved" not in content.lower() or "approved" not in content.lower()
-        # Points per team should not be visible to Red Team
-        assert "points_per_team" not in content.lower() or "50.00" not in content
+        assert not re.search(r">\s*Points\s*<", content)
+        assert "50.00" not in content
 
     def test_gold_team_sees_all_findings_including_approval_status(
         self, create_user_with_groups: Callable[..., User]
@@ -256,12 +256,12 @@ class TestRedTeamFindingsFiltering:
         client = Client()
         client.force_login(gold_user)
 
-        response = client.get(reverse("scoring:red_team_findings"))
+        response = client.get(reverse("scoring:red_team_findings"), {"status": "all"})
         assert response.status_code == 200
 
         # Gold Team should see points per team in reviewed findings
         content = response.content.decode()
-        assert "50" in content or "50.00" in content
+        assert 'class="score-negative">-50.00<' in content
 
 
 @pytest.mark.django_db
