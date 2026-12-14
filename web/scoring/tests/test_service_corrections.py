@@ -37,7 +37,7 @@ def correction(current_event, tmp_path, request):
     CompetitionConfig.objects.update_or_create(pk=1, defaults={"applications_enabled": False})
     team, _ = Team.objects.update_or_create(team_number=7, defaults={"team_name": "Team 07", "is_active": True})
     set_team_school(team, "Example University", contact_email="coach@example.edu")
-    ScoringTemplate.objects.create(inject_max=400)
+    ScoringTemplate.objects.update(inject_max=400)
     exports = _service_export(
         [
             {

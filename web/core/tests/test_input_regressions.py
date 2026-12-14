@@ -28,7 +28,7 @@ from registration.models import (
     normalize_school_name,
 )
 from registration.services import SchoolListRow, import_school_list
-from scoring.models import RedTeamScreenshot, ScoringTemplate
+from scoring.models import RedTeamScreenshot
 
 from core.forms import SchoolInfoEditForm
 from core.stored_files import DOWNLOAD_MIME, detect_type
@@ -229,11 +229,6 @@ def test_a_new_ticket_category_gets_an_id_past_the_seeded_ones(name: str) -> Non
 
 
 INTEGER_COLUMN = connection.ops.integer_field_range("IntegerField")
-
-
-@pytest.fixture
-def scoring_template(db: object) -> ScoringTemplate:
-    return ScoringTemplate.objects.first() or ScoringTemplate.objects.create()
 
 
 @pytest.mark.django_db

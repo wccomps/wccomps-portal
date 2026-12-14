@@ -28,10 +28,11 @@
             </c-fieldset>
             <c-fieldset heading="Raw Maximums">
                 <p class="text-muted mb-10">
-                    Maximum possible raw points in each category, used to compute the scaling modifiers.
-                    These are derived automatically from the competition's own data (service from the
-                    Quotient score sync, inject from the inject point values, orange from the check
-                    definitions), so they are shown read-only here.
+                    New scoring templates start with default service and inject maxima.
+                    Each keeps its saved value until a sync stores a replacement.
+                    Orange uses the sum of the checks. Before grading, verify the inject maximum.
+                    To refresh it, select <strong>Sync Now</strong> under
+                    <strong>Scoring engine (Quotient)</strong> in Competition setup.
                 </p>
                 <div class="max-points-grid">
                     <c-form_field label="Service Max">

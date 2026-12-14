@@ -45,6 +45,9 @@ during an event.
    Inject grading rechecks the form's event and school mapping; service sync compares the local roster before
    the fetch and under lock before publishing (`web/scoring/views/injects.py`, `web/scoring/quotient_sync.py`).
    This does not verify which competition the upstream scores came from.
+   Apply `web/scoring/migrations/0057_seed_scoring_template.py` before running scoring. It seeds defaults only
+   when no template exists; the lowest primary key remains authoritative. Quotient syncs can update maxima
+   before Gold visits setup (`web/scoring/quotient_sync.py`, `web/scoring/maxes.py`).
    Gold edits category weights in Scoring setup (`web/scoring/views/config.py` `scoring_config`). Weights,
    imported service totals, incident reports and red findings are inspection-only in Django admin. Admins may
    delete erroneous inject grades through logged admin deletion, not edit or approve them (`web/scoring/admin.py`).

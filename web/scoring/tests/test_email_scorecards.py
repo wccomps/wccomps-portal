@@ -34,7 +34,7 @@ def roster(client):
     event = Event.objects.create(
         season=season, name="Invitational", event_type="invitational", date=date(2026, 1, 10), is_active=True
     )
-    ScoringTemplate.objects.create(service_max=Decimal("1000"))
+    ScoringTemplate.objects.update(service_max=Decimal("1000"))
     infos = []
     for number, name, emails in (
         (1, "School One", ("coach@example.edu", "alternate@example.edu")),

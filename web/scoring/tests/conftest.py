@@ -10,4 +10,4 @@ from scoring.models import ScoringTemplate
 def unit_modifiers(db):
     # Maxes proportional to weights -> every derived modifier is exactly 1 (raw == scaled).
     OrangeCheck.objects.create(title="Orange", max_points=20)
-    return ScoringTemplate.objects.create(service_max=Decimal("40"), inject_max=Decimal("40"))
+    ScoringTemplate.objects.update(service_max=Decimal("40"), inject_max=Decimal("40"))

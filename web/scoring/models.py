@@ -100,6 +100,7 @@ class ScoringTemplate(models.Model):
 
     class Meta:
         db_table = "scoring_template"
+        get_latest_by = "pk"
         verbose_name = "Scoring Template"
         verbose_name_plural = "Scoring Templates"
 
