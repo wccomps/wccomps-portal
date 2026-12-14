@@ -16,7 +16,7 @@ from team.models import Team
 
 from .forms import PacketActionForm, PacketResendForm, PacketUploadForm
 from .models import Packet, PacketDistribution
-from .services import PacketDistributionService, PacketNotSentError
+from .services import PacketDistributionService, PacketEmailOutcomeError, PacketNotSentError
 
 logger = logging.getLogger(__name__)
 
@@ -208,11 +208,11 @@ def packet_action(request: HttpRequest, packet_id: int) -> HttpResponseBase:
                 yield ndjson_progress("Sent", 1, 1)
                 msg = f"Test email sent to {email} as Team {team.team_number}"
                 yield ndjson_done(msg)
-            except PacketNotSentError as e:
+            except (PacketNotSentError, PacketEmailOutcomeError) as e:
                 yield ndjson_done(str(e), success=False)
             except Exception as e:
                 logger.warning("Test email for packet %s, team %s failed (%s)", packet.pk, team.pk, type(e).__name__)
-                yield ndjson_done("Test email submission could not be confirmed.", success=False)
+                yield ndjson_done("Test email was not sent.", success=False)
 
         return StreamingHttpResponse(_stream_test(), content_type="application/x-ndjson")
 

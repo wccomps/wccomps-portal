@@ -808,7 +808,7 @@ def _lock_vacant_slots(event: Event, teams: list[Team]) -> tuple[dict[int, list[
 
 
 def _prepare_vacant_slots(teams: Iterable[Team], accounts: Collection[User]) -> None:
-    """End the previous occupants' sessions and clear their resources before assigning the locked slots."""
+    """End the locked accounts' Portal sessions and queue resource cleanup before assigning the slots."""
     _sign_out_team_accounts(accounts)
     for team in teams:
         _clean_handover(team)

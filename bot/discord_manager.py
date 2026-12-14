@@ -34,18 +34,13 @@ logger = logging.getLogger(__name__)
 
 
 async def delete_team_infrastructure(
-    guild: discord.Guild, team: Team, reason: str, *, then_setup: bool = False
+    guild: discord.Guild, team: Team, reason: str, *, then_setup: bool = False, gone: set[int] | None = None
 ) -> list[str]:
     """Delete a team's category, channels and role (by ID or name); return the kinds deleted. An ID is cleared once
     its object is gone; channels_need_clearing is set while one is left (a failed channel delete is only logged).
     then_setup queues the setup in the same transaction when nothing is left and members are linked. Deleting the
-    chat channel deletes its ticket threads, so their IDs are cleared too."""
-    return await _teardown_team_infrastructure(guild, team, reason, then_setup=then_setup)
-
-
-async def _teardown_team_infrastructure(
-    guild: discord.Guild, team: Team, reason: str, *, then_setup: bool = False, gone: set[int] | None = None
-) -> list[str]:
+    chat channel deletes its ticket threads, so their IDs are cleared too. During a rebuild, gone tracks IDs
+    confirmed absent, so a stale gateway cache cannot resurrect them."""
     deleted_items: list[str] = []
     category_gone = role_gone = True
 
@@ -151,7 +146,7 @@ async def recreate_team_infrastructure(
     deleted: list[str] = []
     gone = set(progress.state.get("gone", ())) if progress else set()
     if not (progress and progress.state.get("done")) or team.channels_need_clearing:
-        deleted = await _teardown_team_infrastructure(guild, team, reason, gone=gone)
+        deleted = await delete_team_infrastructure(guild, team, reason, gone=gone)
         if progress:
             # The gateway may still cache deleted roles and categories on the next attempt.
             progress.state["gone"] = sorted(gone)

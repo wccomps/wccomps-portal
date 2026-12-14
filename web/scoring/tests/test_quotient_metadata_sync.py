@@ -51,6 +51,8 @@ def test_first_scoring_setup_directs_gold_to_refresh_the_inject_max(admin_user):
     from django.urls import reverse
     from quotient.client import Inject
 
+    from core.models import AuditLog
+
     browser = Client()
     browser.force_login(admin_user)
     with patch("scoring.quotient_sync.QuotientClient") as client:
@@ -66,7 +68,10 @@ def test_first_scoring_setup_directs_gold_to_refresh_the_inject_max(admin_user):
 
         response = browser.post(reverse("admin_competition_action"), {"action": "sync_quotient"})
         assert response.json()["success"] is False  # infrastructure is still unavailable
+        assert "Inject maximum set to 255" in response.json()["message"]
         assert ScoringTemplate.objects.get().inject_max == Decimal("255")
+        audit = AuditLog.objects.get(action="inject_max_synced")
+        assert audit.admin_user == admin_user.username and audit.details == {"inject_max": "255"}
 
 
 def test_metadata_sync_derives_inject_max():
@@ -148,6 +153,7 @@ def test_a_sync_from_the_portal_records_who_ran_it(admin_user):
     response = _post_sync(admin_user, MagicMock(boxes=[]))
 
     assert response.status_code == 200, response.content
+    assert "Inject maximum not updated" in response.json()["message"]
     assert QuotientMetadataCache.objects.get().synced_by == admin_user
     assert AuditLog.objects.get(action="quotient_metadata_synced").admin_user == admin_user.username
 

@@ -323,7 +323,7 @@ def _check_blueteam_bindings() -> CheckResult:
 def _check_packets_distributed() -> CheckResult:
     """Check distribution records for the open event's packet recipients."""
     from packets.models import Packet
-    from packets.services import teams_without_delivered_copy
+    from packets.services import teams_with_incomplete_distribution
     from registration.models import Event
 
     event = Event.objects.open()
@@ -335,7 +335,8 @@ def _check_packets_distributed() -> CheckResult:
         return ("warn", f"No packet has been sent for {event}", packets_link)
 
     missing = [
-        (packet.title, teams_without_delivered_copy(Packet.objects.filter(pk=packet.pk)).count()) for packet in sent
+        (packet.title, teams_with_incomplete_distribution(Packet.objects.filter(pk=packet.pk)).count())
+        for packet in sent
     ]
     issues = [
         f"{title}: check distribution for {count} team{'s' if count != 1 else ''}" for title, count in missing if count
@@ -605,7 +606,7 @@ def sync_quotient(request: HttpRequest, authentik_username: str) -> JsonResponse
     from scoring.quotient_sync import sync_quotient_metadata
 
     try:
-        sync_quotient_metadata(cast(User, request.user))
+        maximum = sync_quotient_metadata(cast(User, request.user))
     except ValueError as e:
         logger.warning(f"Failed to sync Quotient metadata: {e}")
         return JsonResponse({"success": False, "message": f"Sync failed: {e}"})
@@ -616,7 +617,8 @@ def sync_quotient(request: HttpRequest, authentik_username: str) -> JsonResponse
         target_id=0,
         details={},
     )
-    return JsonResponse({"success": True, "message": "Quotient metadata synced"})
+    result = f"Inject maximum set to {maximum}." if maximum is not None else "Inject maximum not updated."
+    return JsonResponse({"success": True, "message": f"Box and service metadata synced. {result}"})
 
 
 def action_readiness_check(

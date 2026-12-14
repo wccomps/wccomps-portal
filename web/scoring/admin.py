@@ -289,7 +289,7 @@ class ScoringTemplateAdmin(PortalModelAdmin[ScoringTemplate]):
         "orange_weight",
         "updated_at",
     ]
-    # Service sync, inject metadata sync and orange checks publish these maxima.
+    # Sync sets the service and inject maxima. Orange scoring computes its maximum from checks.
     readonly_fields = ["service_max", "inject_max", "orange_max", "created_at", "updated_at"]
 
     fieldsets = [

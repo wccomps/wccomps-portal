@@ -303,6 +303,27 @@ def test_resending_to_one_team_records_the_outcome(
 
 
 @pytest.mark.django_db(transaction=True)
+def test_downloading_a_packet_while_its_email_waits_does_not_cancel_submission(current_event, team_1):
+    packet = _packet(current_event)
+    dist = PacketDistribution.objects.create(packet=packet, team=team_1)
+    service = PacketDistributionService()
+    send = service._parallel_send
+
+    def download_then_send(distributions):
+        dist.record_download("team")
+        yield from send(distributions)
+
+    with (
+        patch.object(service, "_parallel_send", download_then_send),
+        patch.object(service, "send_packet_email") as submit,
+    ):
+        list(service.stream_resend(packet, "pending"))
+    submit.assert_called_once_with(dist, None)
+    dist.refresh_from_db()
+    assert dist.download_count == 1
+
+
+@pytest.mark.django_db(transaction=True)
 def test_single_resend_does_not_reclaim_an_active_send(current_event, team_1):
     from registration.models import School
 
