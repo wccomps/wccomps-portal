@@ -13,10 +13,7 @@
                 <button type="button"
                         class="fieldset-toggle-btn"
                         @click="toggle"
-                        @keydown.enter="toggle"
-                        @keydown.space.prevent="toggle"
                         :aria-expanded="expanded">
-                    <span class="fieldset-toggle-icon" :class="iconClass" aria-hidden="true">▶</span>
                     {{ heading }}
                 </button>
             </h2>

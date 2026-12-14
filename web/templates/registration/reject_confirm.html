@@ -1,40 +1,28 @@
 {% extends "registration/admin_base.html" %}
 {% load cotton %}
 {% block title %}
-    Reject Registration - WCComps Portal
+    Reject Registration - {{ SITE_NAME }}
 {% endblock title %}
 {% block registration_content %}
     <div id="content-main">
         <c-page_header title="Reject Registration"
                        parent_url="{% url 'registration_review_list' %}"
                        parent_label="Registrations" />
-        <c-module>
-            <p>You are about to reject the registration for:</p>
-            <c-detail_grid>
-                <c-detail_row label="School Name">
-                    {{ registration.school_name }}
-                </c-detail_row>
-                <c-detail_row label="Contact Email">
-                    {{ registration.primary_contact.email }}
-                </c-detail_row>
-            </c-detail_grid>
-            <c-form>
-                {% csrf_token %}
-                <c-fieldset aligned="true">
-                    <c-form_field label="Rejection Reason"
-                                  required="true"
-                                  id="reason"
-                                  help_text="Please provide a reason for rejecting this registration.">
-                        <textarea id="reason" name="reason" rows="4" required class="vLargeTextField w-full"></textarea>
-                    </c-form_field>
-                </c-fieldset>
-                <c-button_row class="mt-20 justify-end">
-                    <c-link href="{% url 'registration_review_list' %}" variant="cancel">Cancel</c-link>
-                    <c-button type="submit" variant="danger">
-                        Reject Registration
-                    </c-button>
-                </c-button_row>
-            </c-form>
-        </c-module>
+        <c-detail_grid>
+            <c-detail_row label="School Name">{{ registration.school_name }}</c-detail_row>
+            <c-detail_row label="Contact Email">{{ registration.primary_contact.email }}</c-detail_row>
+        </c-detail_grid>
+        <c-form>
+            {% csrf_token %}
+            <c-fieldset aligned="true">
+                <c-form_field label="Rejection Reason" required="true" id="reason">
+                    <textarea id="reason" name="reason" rows="4" required class="vLargeTextField w-full"></textarea>
+                </c-form_field>
+            </c-fieldset>
+            <c-button_row class="mt-20 justify-end">
+                <c-link href="{% url 'registration_review_list' %}" variant="cancel">Cancel</c-link>
+                <c-button type="submit" variant="danger">Reject Registration</c-button>
+            </c-button_row>
+        </c-form>
     </div>
 {% endblock registration_content %}

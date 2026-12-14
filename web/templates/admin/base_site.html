@@ -237,9 +237,6 @@
                     this.expanded = el.dataset.collapsed !== 'true' || linked();
                     window.addEventListener('hashchange', () => { if (linked()) this.expanded = true; });
                 },
-                get iconClass() {
-                    return this.expanded ? 'fieldset-toggle-icon--open' : '';
-                },
                 toggle() {
                     this.expanded = !this.expanded;
                 }

@@ -427,7 +427,8 @@ def test_paused_dispatch_polls_overview_and_marks_only_sending_team_in_progress(
     ScorecardAttempt.objects.filter(address=first.contact_email).update(status=ScorecardAttempt.Status.SENDING)
 
     overview_url = reverse("scoring:scorecard_delivery_status", args=[event.pk])
-    overview = client.get(overview_url)
+    overview = client.get(overview_url, headers={"HX-Request": "true"})
+    assert b"<html" not in overview.content
     assert f'hx-get="{overview_url}"'.encode() in overview.content
     assert b'hx-trigger="every 2s"' in overview.content
     assert b"Wait for in-progress submissions to settle before resuming." in overview.content

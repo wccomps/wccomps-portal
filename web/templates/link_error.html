@@ -6,16 +6,7 @@
 {% block content %}
     <div id="content-main">
         <c-page_header title="{{ error }}" />
-        <c-module>
-            <c-alert variant="error">
-                <p class="m-0">There was a problem linking your account</p>
-            </c-alert>
-            <c-fieldset>
-                <p>{{ message }}</p>
-            </c-fieldset>
-            <p class="mt-20">
-                Please return to Discord and try again. If the problem persists, contact an administrator for assistance.
-            </p>
-        </c-module>
+        <c-alert variant="error">{{ message }}</c-alert>
+        <p>If you still can't link your account, contact an administrator.</p>
     </div>
 {% endblock content %}

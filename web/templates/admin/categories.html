@@ -7,7 +7,7 @@
     <c-page_header title="Ticket Categories" />
     <c-module filtered="true">
         <c-slot name="toolbar">
-            <c-link href="{% url 'admin_category_create' %}" variant="add">Add Category</c-link>
+            <c-link href="{% url 'admin_category_create' %}" variant="primary">Add Category</c-link>
         </c-slot>
         <c-filter_toolbar form_id="categories-filter"
                           hx_get="{% url 'admin_categories' %}"
@@ -20,7 +20,7 @@
                         aria-label="Filter by visibility">
                     <option value="" {% if not filters.visibility %}selected{% endif %}>All</option>
                     <option value="visible"
-                            {% if filters.visibility == "visible" %}selected{% endif %}>User Visible</option>
+                            {% if filters.visibility == "visible" %}selected{% endif %}>Visible</option>
                     <option value="hidden"
                             {% if filters.visibility == "hidden" %}selected{% endif %}>Hidden</option>
                 </select>

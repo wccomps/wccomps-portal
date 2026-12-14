@@ -6,51 +6,34 @@
 {% block admin_content %}
     <div x-data="syncRolesAdmin">
         <c-page_header title="Sync Roles" />
-        <c-module>
-            <c-slot name="title">
-                Authentik Role Synchronization
-            </c-slot>
-            <div>
-                <p>Synchronize competition Discord roles with Authentik groups and team seats.</p>
-                <ul class="text-muted mb-10">
-                    <li>Linked users get the Discord role for each of their Authentik groups (e.g., {{ example_group }}); members linked to an active team get its team role and Blueteam</li>
-                    <li>Anyone else holding one of those roles loses it, including members who haven't linked; they get it back once they link and are in the group or on an active team</li>
-                    <li>Bots, and roles the bot can't manage, are left alone; problems are listed with the results</li>
-                    <li>This also runs automatically every few minutes</li>
-                </ul>
-                <c-button_row class="mt-20">
-                    <c-button variant="primary"
-                              @click="requestSyncPreview"
-                              ::disabled="loading"
-                              data-confirm="Preview role changes? No changes will be made.">
-                        <span x-show="notLoading">Preview Changes (Dry Run)</span>
-                        <span x-show="loading">Working...</span>
-                    </c-button>
-                    <c-button variant="default"
-                              @click="requestSyncLive"
-                              ::disabled="loading"
-                              data-confirm="Sync Discord roles now? Anyone holding a synced role their groups or team seat do not grant loses it, including members who have not linked. Run the preview first to see who.">
-                        Sync Roles Now
-                    </c-button>
-                </c-button_row>
-            </div>
-        </c-module>
-        <c-module class="mt-20">
-            <c-slot name="title">
-                Preview from Discord
-            </c-slot>
-            <p>The same preview (dry run, no changes) is available in Discord:</p>
-            <code class="code-block">/admin sync-roles</code>
-        </c-module>
+        <p>Discord roles sync with Authentik every few minutes. Preview changes before running a manual sync.</p>
+        <ul>
+            <li>Linked members get roles for their Authentik groups (such as {{ example_group }}). Members linked to an active team also get its team role and Blueteam.</li>
+            <li>Members who no longer qualify or haven't linked lose synced roles. They regain them when linked and eligible.</li>
+            <li>The sync skips bots and roles it can't manage. Problems appear in the results.</li>
+        </ul>
+        <c-button_row class="mt-20">
+            <c-button variant="primary"
+                      @click="requestSyncPreview"
+                      ::disabled="loading"
+                      data-confirm="Preview role changes? No changes will be made.">
+                <span x-show="notLoading">Preview Changes (Dry Run)</span>
+                <span x-show="loading">Working...</span>
+            </c-button>
+            <c-button variant="secondary"
+                      @click="requestSyncLive"
+                      ::disabled="loading"
+                      data-confirm="Sync Discord roles now? Anyone holding a synced role their groups or team seat do not grant loses it, including members who have not linked. Run the preview first to see who.">
+                Sync Roles Now
+            </c-button>
+        </c-button_row>
+        <p class="help">To preview in Discord, use <code>/admin sync-roles</code>.</p>
         <c-toast />
         <template x-if="hasChanges">
-            <c-module class="mt-20">
-                <c-slot name="title">
-                    Results
-                </c-slot>
+            <c-module class="mt-20" title="Results">
                 <ul class="list-none">
                     <template x-for="change in changes" :key="change">
-                        <li x-text="change" class="font-mono text-sm"></li>
+                        <li x-text="change"></li>
                     </template>
                 </ul>
             </c-module>

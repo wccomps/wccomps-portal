@@ -39,10 +39,6 @@ def test_pages_do_not_render_messages_themselves() -> None:
 # {% for e in grading_form.points.errors %}
 FIELD_USE = re.compile(r"{[{%][^}]*?\b\w*form\.(?!non_field_errors\b|errors\b|is_bound\b)\w+")
 
-FORM_ERRORS_ALLOWLIST = {
-    "registration/register.html": "the standalone public page, styled on its own: its summary shows the form's errors",
-}
-
 
 def test_forms_rendered_field_by_field_show_their_form_errors() -> None:
     """An error from a form's clean() belongs to no field: a page that renders the fields one by one and not the
@@ -52,7 +48,7 @@ def test_forms_rendered_field_by_field_show_their_form_errors() -> None:
         for p in tracked_templates()
         if p not in component_templates() and FIELD_USE.search(text(p)) and "<c-form_errors" not in text(p)
     }
-    fail_with("Forms whose own errors never render", found, FORM_ERRORS_ALLOWLIST)
+    fail_with("Forms whose own errors never render", found, {})
 
 
 # A form's field as a bare widget, or looped over: {{ form.notes }}, {% for radio in form.source %}

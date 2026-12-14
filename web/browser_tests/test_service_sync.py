@@ -21,12 +21,12 @@ def test_gold_sees_a_held_import_and_the_previous_maximum(quotient, live_server,
         sync = page.get_by_role("button", name="Sync Service Scores")
         sync.click()
         expect(page.get_by_text("Synced 1 teams", exact=True)).to_be_visible()
-        expect(page.get_by_text("45.00", exact=True)).to_be_visible()
+        expect(page.get_by_text("Service: 45.00", exact=False)).to_be_visible()
 
         monkeypatch.delitem(source.EXPORT[0]["services"][0], "max_points")
         sync.click()
         expect(page.get_by_text("Failed to sync scores:", exact=False)).to_contain_text("max_points")
         expect(page.get_by_text("Synced 1 teams", exact=True)).to_have_count(0)
-        expect(page.get_by_text("45.00", exact=True)).to_be_visible()
+        expect(page.get_by_text("Service: 45.00", exact=False)).to_be_visible()
     finally:
         context.close()

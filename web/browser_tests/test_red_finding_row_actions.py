@@ -85,7 +85,8 @@ def test_gold_can_page_through_all_findings_after_switching_from_pending(live_se
         expect(finding).to_be_visible()
 
         status.select_option("pending")
-        expect(page.get_by_text("Page 1 of 1", exact=True)).to_be_visible()
+        expect(page.get_by_role("link", name="Previous", exact=True)).to_have_count(0)
+        expect(finding).to_be_visible()
         page.go_back()
         expect(status).to_have_value("all")
         expect(page.get_by_text("Page 2 of 2", exact=True)).to_be_visible()

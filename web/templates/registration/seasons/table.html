@@ -22,9 +22,7 @@
         </c-slot>
         {% for season in seasons %}
             <tr>
-                <td>
-                    <a href="{% url 'registration_event_list' season_id=season.id %}">{{ season.name }}</a>
-                </td>
+                <td>{{ season.name }}</td>
                 <td>{{ season.year }}</td>
                 <td>
                     {% if season.is_active %}
@@ -53,10 +51,7 @@
                     {% if filtered %}
                         <c-no_matches items="seasons" href="{% url 'registration_season_list' %}" />
                     {% else %}
-                        <c-empty_state title="No seasons yet">
-                            <c-link href="{% url 'registration_season_create' %}"
-                                    variant="add">Create Season</c-link>
-                        </c-empty_state>
+                        <c-empty_state title="No seasons yet" />
                     {% endif %}
                 </td>
             </tr>

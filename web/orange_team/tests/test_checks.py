@@ -140,7 +140,7 @@ class TestCheckDetail:
         response = client.get(f"/orange-team/checks/{check.pk}/")
         assert response.status_code == 200
         assert b"Test" in response.content
-        assert b'<span class="whitespace-pre-wrap">Step 1\nStep 2</span>' in response.content
+        assert b'whitespace-pre-wrap">Step 1\nStep 2<' in response.content
 
     def test_non_lead_denied(self) -> None:
         user = User.objects.create_user(username="orange1", password="test")

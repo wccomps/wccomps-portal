@@ -7,7 +7,7 @@
              hx-trigger="every 2s"
              hx-swap="none"></div>
     {% endif %}
-    <div class="status-bar">
+    <div class="mb-20">
         <div data-scorecard-summary>
             <div class="d-flex justify-between items-center flex-wrap gap-10">
                 <div class="d-flex items-center gap-10 flex-wrap">
@@ -17,13 +17,11 @@
                         <c-badge variant="info">Scorecard delivery in progress</c-badge>
                     {% endif %}
                     {% if overview.live %}
-                        <span>{{ overview.rows|length }} team{{ overview.rows|length|pluralize }}</span>
-                        <span class="text-muted">|</span>
-                        <span>{{ address_count }} address{{ address_count|pluralize:"es" }}</span>
-                        <span class="text-muted">|</span>
-                        <span>{{ sent_count }} marked sent</span>
+                        <span>
+                            {{ overview.rows|length }} team{{ overview.rows|length|pluralize }},
+                            {{ address_count }} address{{ address_count|pluralize:"es" }}, {{ sent_count }} marked sent
+                        </span>
                         {% if attention_count %}
-                            <span class="text-muted">|</span>
                             <span class="text-warning">{{ attention_count }} need{{ attention_count|pluralize:"s," }} attention</span>
                         {% endif %}
                     {% else %}
@@ -89,30 +87,30 @@
     <c-fieldset heading="Distribution Status" tabindex="-1" aria-label="Distribution Status">
         <div class="px-10" data-scorecard-drafts></div>
         <p data-scorecard-guidance class="text-muted" {% if not overview.live %}hidden{% endif %}>
-            Send and Resend use every filled address in the row. Clear a field to remove an address.
+            Send and Resend use every filled address field. Clear a field to remove its address.
         </p>
         <div data-scorecard-distribution {% if not delivery_rows %}hidden{% endif %}>
-                <c-table id="email_preview" aria_label="Scorecard delivery by team">
-                    <c-slot name="headers">
-                        <tr>
-                            <c-table_header sortable="false">Team</c-table_header>
-                            <c-table_header sortable="false">Status</c-table_header>
-                            <c-table_header sortable="false">Email 1</c-table_header>
-                            <c-table_header sortable="false">Other Emails</c-table_header>
-                            <c-table_header sortable="false">Action</c-table_header>
-                        </tr>
-                    </c-slot>
-                    {% for row in delivery_rows %}
-                        {% include "scoring/_scorecard_dispatch_row.html" %}
-                    {% endfor %}
-                </c-table>
+            <c-table id="email_preview" aria_label="Scorecard delivery by team">
+                <c-slot name="headers">
+                    <tr>
+                        <c-table_header sortable="false">Team</c-table_header>
+                        <c-table_header sortable="false">Status</c-table_header>
+                        <c-table_header sortable="false">Email 1</c-table_header>
+                        <c-table_header sortable="false">Other Emails</c-table_header>
+                        <c-table_header sortable="false">Action</c-table_header>
+                    </tr>
+                </c-slot>
+                {% for row in delivery_rows %}
+                    {% include "scoring/_scorecard_dispatch_row.html" %}
+                {% endfor %}
+            </c-table>
         </div>
         <div class="px-10" data-scorecard-empty>
             {% if not delivery_rows %}
                 {% if overview.live %}
-                    <c-empty_state title="No schools assigned" description="No schools are assigned for scorecard delivery yet." />
+                    <c-empty_state title="No schools assigned" />
                 {% else %}
-                    <c-empty_state title="No delivery history" description="No per-address delivery history has been recorded for this event." />
+                    <c-empty_state title="No delivery history" />
                 {% endif %}
             {% endif %}
         </div>

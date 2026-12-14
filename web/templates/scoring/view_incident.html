@@ -16,7 +16,7 @@
                     </c-badge>
                 {% else %}
                     <c-badge variant="warning">
-                        Pending Review
+                        Pending Review by Gold Team
                     </c-badge>
                 {% endif %}
             </c-slot>
@@ -66,9 +66,7 @@
                 </div>
             </div>
             <c-fieldset heading="Attack Description">
-                <c-info_box>
-                    {{ incident.attack_description|linebreaks }}
-                </c-info_box>
+                <div class="px-10">{{ incident.attack_description|linebreaks }}</div>
             </c-fieldset>
             <c-fieldset heading="Evidence">
                 {% if incident.screenshots.all %}
@@ -89,12 +87,11 @@
                         {% endfor %}
                     </c-image_grid>
                 {% else %}
-                    <c-empty_state title="No evidence"
-                                   description="No evidence files were attached to this report" />
+                    <p class="text-muted px-10">No files attached.</p>
                 {% endif %}
             </c-fieldset>
             {% if incident.is_approved %}
-                <c-fieldset heading="Review Status">
+                <c-fieldset heading="Review">
                     <c-detail_grid>
                         <c-detail_row label="Reviewed By">
                             {{ incident.approved_by.username }}
@@ -119,10 +116,6 @@
                         {% endif %}
                     </c-detail_grid>
                 </c-fieldset>
-            {% else %}
-                <c-alert variant="info">
-                    This incident is pending gold team review.
-                </c-alert>
             {% endif %}
             <c-button_row class="mt-20 justify-end">
                 {% if can_delete %}

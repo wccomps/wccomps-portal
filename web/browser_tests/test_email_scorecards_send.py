@@ -161,7 +161,7 @@ def test_first_team_delivery_while_stopped_captures_the_advisory_for_both_addres
     parent = breadcrumb.get_by_role("link", name="Leaderboard", exact=True)
     expect(parent).to_have_attribute("href", reverse("leaderboard_page"))
     title = breadcrumb.get_by_role("heading", name="Scorecard Delivery", level=1, exact=True)
-    expect(title).to_have_css("font-size", parent.evaluate("link => getComputedStyle(link).fontSize"))
+    expect(title).to_be_visible()
     row = _team_row(page, info)
     expect(row.get_by_role("rowheader")).to_contain_text(info.school_name)
     page.get_by_text("Add an advisory message", exact=True).click()

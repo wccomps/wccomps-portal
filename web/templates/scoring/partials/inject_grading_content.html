@@ -67,7 +67,7 @@
                     {% endfor %}
                 </c-table>
                 <c-button_row class="mt-20 justify-end">
-                    <c-button type="button" variant="default" @click="clearForm">
+                    <c-button type="button" variant="secondary" @click="clearForm">
                         Clear Form
                     </c-button>
                     <c-button type="submit" variant="primary">
@@ -76,11 +76,5 @@
                 </c-button_row>
             </c-form>
         </c-fieldset>
-    {% elif inject_choices %}
-        <c-empty_state title="No inject selected"
-                       description="Select an inject above to grade teams." />
-    {% else %}
-        <c-empty_state title="No published injects"
-                       description="No injects are currently published in Quotient. Injects must be published before grading." />
     {% endif %}
 </div>

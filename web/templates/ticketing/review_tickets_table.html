@@ -1,4 +1,3 @@
-{# Review tickets table - swappable content for htmx #}
 {% load cotton %}
 <div id="review-tickets-content"
      x-data="ticketsBulkSelect">
@@ -12,7 +11,6 @@
                                :checked="allSelected"
                                :indeterminate="someSelected"
                                @click="toggleAll"
-                               title="Select all"
                                aria-label="Select all tickets">
                     </th>
                     <c-table_header sortable="false">
@@ -55,7 +53,7 @@
                                    @change="toggleItem">
                         {% endif %}
                     </td>
-                    <th>
+                    <th scope="row">
                         <c-link href="{% url 'ticket_detail' item.ticket.ticket_number %}">{{ item.ticket.ticket_number }}</c-link>
                     </th>
                     <td>Team {{ item.ticket.team.team_number }}</td>
@@ -93,7 +91,7 @@
                         {% if filtered %}
                             <c-no_matches items="tickets" href="{% url 'ops_review_tickets' %}" />
                         {% else %}
-                            No pending tickets. All resolved tickets have been approved.
+                            No tickets to review.
                         {% endif %}
                     </td>
                 </tr>

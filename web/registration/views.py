@@ -7,8 +7,7 @@ from typing import cast
 from django.contrib import messages
 from django.db import transaction
 from django.db.models import Count, Q
-from django.forms import CheckboxSelectMultiple
-from django.http import Http404, HttpRequest, HttpResponse, QueryDict
+from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils.text import slugify
 from django.views.decorators.http import require_GET, require_POST
@@ -16,8 +15,6 @@ from django_stubs_ext import WithAnnotations
 from packets.models import packets_sent
 
 from core.auth_utils import require_permission
-from core.form_errors import fields_with_errors
-from core.form_renderer import PortalFormRenderer
 from core.utils import client_ip, list_filters, optional_int, requested_sort, stable_order
 
 from .forms import EventForm, RegistrationForm, RejectRegistrationForm, SeasonForm, ShownSchoolForm
@@ -85,30 +82,6 @@ EVENT_DETAIL_STATUS_SHOWN: dict[RegistrationPageStatus, tuple[str, str]] = {
 }
 
 
-class PublicPageRenderer(PortalFormRenderer):
-    """Renders a field as a row of the standalone register page, in its own look."""
-
-    field_template_name = "registration/public/field.html"
-
-
-def public_registration_form(data: QueryDict | None = None) -> RegistrationForm:
-    form = RegistrationForm(data, renderer=PublicPageRenderer())
-    events = cast(CheckboxSelectMultiple, form.fields["events"].widget)
-    events.template_name = "registration/public/event_cards.html"
-    events.option_template_name = "registration/public/event_card.html"
-    return form
-
-
-def error_summary(form: RegistrationForm) -> list[tuple[str, str]]:
-    """The register page's failed-submit summary: (link to the field, or "" for the form's own error, line)."""
-    lines = [("", str(error)) for error in form.non_field_errors()]
-    for field, label, anchor in fields_with_errors(form):
-        # The events' and rules' own messages name what to do; their labels are whole sentences
-        named = not (field.use_fieldset or field.widget_type == "checkbox")
-        lines += [(f"#{anchor}", f"{label}: {error}" if named else str(error)) for error in field.errors]
-    return lines
-
-
 def register(request: HttpRequest) -> HttpResponse:
     """Public registration form (no authentication required)."""
     if request.method == "POST":
@@ -116,18 +89,18 @@ def register(request: HttpRequest) -> HttpResponse:
         with RegistrationRateLimit.held(ip) as over_limit:
             if over_limit:
                 messages.error(request, "Too many registration submissions. Please try again later.")
-                return render(request, "registration/register.html", {"form": public_registration_form()}, status=429)
+                return render(request, "registration/register.html", {"form": RegistrationForm()}, status=429)
 
-            form = public_registration_form(request.POST)
+            form = RegistrationForm(request.POST)
             if form.is_valid():
                 RegistrationRateLimit.record(ip)  # Only count successful submissions
                 form.save()
                 messages.success(request, "Registration submitted successfully!")
                 return redirect("registration_register")
     else:
-        form = public_registration_form()
+        form = RegistrationForm()
 
-    return render(request, "registration/register.html", {"form": form, "error_summary": error_summary(form)})
+    return render(request, "registration/register.html", {"form": form})
 
 
 @require_permission("gold_team")

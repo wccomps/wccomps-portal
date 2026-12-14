@@ -328,7 +328,8 @@ class TestAdminCategoryDelete:
         client.force_login(gold_team_user)
         response = client.get(reverse("admin_category_delete", kwargs={"category_id": category.pk}))
         assert response.status_code == 200
-        assert b"1 ticket(s)" in response.content
+        assert b"1 ticket" in response.content
+        assert b"The tickets stay." in response.content
 
     def test_nonexistent_category_returns_404(self, gold_team_user):
         """Deleting nonexistent category returns 404."""

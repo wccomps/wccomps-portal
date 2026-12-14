@@ -127,10 +127,10 @@ follows `aria-pressed`, which `togglePicker` (`static/js/utils.js`) sets.
 Styled links.
 ```django
 <c-link href="/back">Back</c-link>
-<c-link href="/add" variant="add">Add New</c-link>
+<c-link href="/add" variant="primary">Add New</c-link>
 ```
 
-Props: `href`, `variant` (default|primary|secondary|add|change|danger|warning|cancel)
+Props: `href`, `variant` (default|primary|secondary|danger|warning|cancel)
 
 ### Display
 
@@ -177,7 +177,7 @@ Empty state display for when no data is available.
 ```django
 <c-empty_state title="No incidents found" />
 <c-empty_state title="No tickets yet" description="Tickets your team opens show here.">
-    <c-link href="{% url 'create_ticket' %}" variant="add">Create your first ticket</c-link>
+    <c-link href="{% url 'create_ticket' %}" variant="primary">Create your first ticket</c-link>
 </c-empty_state>
 ```
 

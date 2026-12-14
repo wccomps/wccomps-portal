@@ -5,6 +5,7 @@ from django import forms
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import QuerySet
+from django.utils.formats import date_format
 from django.utils.html import format_html
 
 from .models import Event, RegistrationContact, RegistrationEventEnrollment, Season, TeamRegistration
@@ -18,6 +19,9 @@ EMAIL = "name@school.edu"
 
 class OpenEventsField(forms.ModelMultipleChoiceField[Event]):
     """Names a ticked event that isn't open, where Django's invalid choice error gives only the posted id."""
+
+    def label_from_instance(self, obj: Event) -> str:
+        return f"{obj.name} ({date_format(obj.date, 'F j, Y')}, {obj.get_event_type_display()})"
 
     def clean(self, value: object) -> QuerySet[Event]:
         try:

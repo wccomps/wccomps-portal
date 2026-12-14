@@ -1,9 +1,6 @@
 {# Live numbers, shown while the competition runs #}
 {% load cotton %}
-<c-module class="mt-20" id="{{ panel.section }}">
-    <c-slot name="title">
-        Right now
-    </c-slot>
+<c-module class="mt-20" id="{{ panel.section }}" title="Right now">
     <c-table id="live_list" class="w-full" aria_label="Live numbers">
         <c-slot name="headers">
             <tr>

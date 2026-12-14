@@ -3,17 +3,21 @@
 <c-vars page_obj="" />
 {% if page_obj %}
     <p class="paginator">
-        Showing {{ page_obj.start_index }}-{{ page_obj.end_index }} of {{ page_obj.paginator.count }} results
-        <span>
+        {% if page_obj.has_other_pages %}
+            Showing {{ page_obj.start_index }}-{{ page_obj.end_index }} of {{ page_obj.paginator.count }} results
             {% if page_obj.has_previous %}
-                <a href="{% querystring page=1 %}">First</a>
+                {% if page_obj.number > 2 %}<a href="{% querystring page=1 %}">First</a>{% endif %}
                 <a href="{% querystring page=page_obj.previous_page_number %}">Previous</a>
             {% endif %}
             <span class="this-page">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
             {% if page_obj.has_next %}
                 <a href="{% querystring page=page_obj.next_page_number %}">Next</a>
-                <a href="{% querystring page=page_obj.paginator.num_pages %}">Last</a>
+                {% if page_obj.next_page_number < page_obj.paginator.num_pages %}
+                    <a href="{% querystring page=page_obj.paginator.num_pages %}">Last</a>
+                {% endif %}
             {% endif %}
-        </span>
+        {% else %}
+            {{ page_obj.paginator.count }} result{{ page_obj.paginator.count|pluralize }}
+        {% endif %}
     </p>
 {% endif %}

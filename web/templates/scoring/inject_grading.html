@@ -17,7 +17,7 @@
             <c-empty_state title="No injects"
                            description="No injects are configured in Quotient yet." />
         {% else %}
-            <c-form_field label="Select Inject" id="inject-select">
+            <c-form_field label="Inject" id="inject-select">
                 <select id="inject-select"
                         class="vTextField"
                         hx-get="{% url 'scoring:inject_grading' %}"
@@ -26,7 +26,7 @@
                         hx-push-url="true"
                         hx-include="this"
                         name="inject">
-                    <option value="">Select an inject to grade</option>
+                    <option value="">Select an inject</option>
                     {% for id, title in inject_choices %}
                         <option value="{{ id }}"
                                 {% if id == selected_inject_id %}selected{% endif %}>{{ title }}</option>

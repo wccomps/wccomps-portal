@@ -22,7 +22,7 @@
         <c-form>
             {% csrf_token %}
             <c-form_errors :form="form" />
-            <c-fieldset heading="Category Details" aligned="true">
+            <c-fieldset aligned="true">
                 {{ form.display_name.as_field_group }}
                 {{ form.points.as_field_group }}
                 {{ form.playbook.as_field_group }}
@@ -32,7 +32,7 @@
                 {{ form.required_fields.as_field_group }}
                 {{ form.optional_fields.as_field_group }}
             </c-fieldset>
-            <c-fieldset heading="Options" aligned="true">
+            <c-fieldset heading="Scoring and visibility" aligned="true">
                 {{ form.variable_points.as_field_group }}
                 {{ form.user_creatable.as_field_group }}
                 {{ form.variable_cost_note.as_field_group }}
@@ -42,7 +42,7 @@
             <c-button_row class="mt-20 justify-end">
                 <c-link href="{% url 'admin_categories' %}" variant="cancel">Cancel</c-link>
                 {% if category %}
-                    <c-link href="{% url 'admin_category_delete' category.pk %}" variant="danger">Delete</c-link>
+                    <c-link href="{% url 'admin_category_delete' category.pk %}" variant="secondary">Delete</c-link>
                 {% endif %}
                 <c-button type="submit" variant="primary">
                     Save

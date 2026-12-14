@@ -22,12 +22,12 @@ def test_seasons_and_events_pages(live_server, pw_browser):
     try:
         page, status, errors = visit_and_capture_errors(context, f"{live_server.url}/register/seasons/")
         assert status == 200
-        assert page.get_by_role("link", name="Create Season").first.is_visible()
+        assert page.get_by_role("button", name="Create Season").is_visible()
         assert page.get_by_role("button", name="Edit", exact=True).is_visible()
         page.get_by_role("button", name="Events", exact=True).click()
         page.wait_for_load_state("networkidle")
         assert page.get_by_role("cell", name="Invitational").first.is_visible()
-        assert page.get_by_role("link", name="Create Event").first.is_visible()
+        assert page.get_by_role("button", name="Create Event").is_visible()
         assert page.get_by_role("button", name="Edit", exact=True).is_visible()
 
         page.get_by_role("button", name="View", exact=True).click()

@@ -70,9 +70,7 @@
                     </td>
                     <td>
                         {% if incident.screenshots.all %}
-                            <c-badge variant="success">
-                                {{ incident.screenshots.all|length }} files
-                            </c-badge>
+                            {{ incident.screenshots.all|length }} files
                         {% else %}
                             <span class="text-muted">No evidence</span>
                         {% endif %}
@@ -97,8 +95,6 @@
                         {% if not incident.is_approved %}
                             <c-link href="{% url 'scoring:match_incident' incident.id %}"
                                     variant="primary">Review</c-link>
-                        {% else %}
-                            <span class="text-muted">Approved</span>
                         {% endif %}
                     </td>
                 </tr>
@@ -108,7 +104,7 @@
                         {% if filtered %}
                             <c-no_matches items="incidents" href="{% url 'scoring:review_incidents' %}" />
                         {% else %}
-                            No pending incidents. All incident reports have been approved.
+                            No pending incidents.
                         {% endif %}
                     </td>
                 </tr>

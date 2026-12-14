@@ -29,7 +29,7 @@
         </div>
     {% endif %}
     <c-button type="button"
-              variant="default"
+              variant="secondary"
               hx-get="{% url 'ticket_box_reset_panel' ticket.ticket_number %}"
               hx-target="closest #box-reset-panel"
               hx-swap="innerHTML">
@@ -58,12 +58,9 @@
     </div>
 {% endif %}
 {% if ticket.status == "resolved" and not has_completed_reset %}
-    <div class="d-flex items-center flex-wrap gap-10 text-sm mt-10">
-        <c-badge variant="info">
-            Resolved manually
-        </c-badge>
-        <span class="text-muted">No automated portal reset was run for this ticket.</span>
-    </div>
+    <p class="text-sm mt-10">
+        <strong>Resolved manually.</strong> No automated portal reset was run for this ticket.
+    </p>
 {% endif %}
 {% if matched_vm and not proxmox_unreachable %}
     {% if not snapshots %}

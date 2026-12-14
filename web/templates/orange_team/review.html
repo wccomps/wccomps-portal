@@ -1,5 +1,5 @@
 {% extends "orange_team/base.html" %}
-{% load cotton status_variants %}
+{% load cotton %}
 {% block orange_title %}
     Review Queue - Orange Team
 {% endblock orange_title %}
@@ -9,7 +9,7 @@
         Alpine.data('orangeReviewBulkSelect', () => bulkSelectMixin('assignment-id', 'assignment'));
     });
     </script>
-    <c-page_header title="Review Queue" subtitle="Submitted assignments awaiting review" />
+    <c-page_header title="Review Queue" />
     <c-module filtered="true">
         <c-slot name="toolbar">
             <c-link href="{% url 'orange_team:export_scores' %}" variant="default">Export CSV</c-link>
