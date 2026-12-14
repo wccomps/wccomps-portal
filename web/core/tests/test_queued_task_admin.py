@@ -64,20 +64,17 @@ def test_admin_cannot_delete_an_active_scorecard_job(admin_client, status):
     assert QueuedTask.objects.filter(pk=task.pk, status=status).exists()
 
 
-def test_bulk_admin_delete_rechecks_scorecard_jobs_on_confirmation(admin_client):
-    (task,) = QueuedTask.enqueue(SendScorecardTeam(card_id=1))
-    QueuedTask.objects.filter(pk=task.pk).update(status="completed")
-    other = QueuedTask.objects.create(task_type="log_to_channel", payload={"message": "hi"}, status="completed")
-    url = reverse("admin:core_queuedtask_changelist")
-    selection = {"action": "delete_selected", ACTION_CHECKBOX_NAME: [task.pk, other.pk]}
-    assert admin_client.post(url, {**selection, "index": "0"}).status_code == 200
-
-    QueuedTask.objects.filter(pk=task.pk).update(status="processing")
-    admin_client.post(url, {**selection, "post": "yes"})
-
-    assert QueuedTask.objects.filter(pk=task.pk, status="processing").exists()
-    assert QueuedTask.objects.filter(pk=other.pk, status="completed").exists()
-
-    QueuedTask.objects.filter(pk=task.pk).update(status="completed")
-    assert admin_client.post(url, {**selection, "post": "yes"}).status_code == 302
-    assert not QueuedTask.objects.filter(pk__in=[task.pk, other.pk]).exists()
+def test_admin_can_inspect_but_not_rewrite_or_delete_tasks(admin_client):
+    task = QueuedTask.objects.create(task_type="log_to_channel", payload={"message": "original"}, status="completed")
+    change = reverse("admin:core_queuedtask_change", args=[task.pk])
+    assert b"original" in admin_client.get(change).content
+    assert admin_client.post(reverse("admin:core_queuedtask_add"), {}).status_code == 403
+    assert admin_client.post(change, {"status": "pending"}).status_code == 403
+    delete = reverse("admin:core_queuedtask_delete", args=[task.pk])
+    assert admin_client.post(delete, {"post": "yes"}).status_code == 403
+    admin_client.post(
+        reverse("admin:core_queuedtask_changelist"),
+        {"action": "delete_selected", ACTION_CHECKBOX_NAME: [task.pk], "post": "yes"},
+    )
+    task.refresh_from_db()
+    assert task.status == "completed"

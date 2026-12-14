@@ -11,7 +11,6 @@ from django.contrib.admin.widgets import RelatedFieldWidgetWrapper
 from django.contrib.auth import REDIRECT_FIELD_NAME
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
 from django.db.models import Model, QuerySet
 from django.forms.models import BaseInlineFormSet
 from django.forms.utils import pretty_name
@@ -141,52 +140,13 @@ class AuditLogAdmin(InspectionOnly[AuditLog], PortalModelAdmin[AuditLog]):
 
 
 @admin.register(QueuedTask)
-class QueuedTaskAdmin(PortalModelAdmin[QueuedTask]):
+class QueuedTaskAdmin(InspectionOnly[QueuedTask], PortalModelAdmin[QueuedTask]):
     list_display = ["task_type", "status", "retry_count", "created_at", "completed_at"]
     list_filter = ["status", "task_type"]
     search_fields = ["task_type", "error_message"]
     ordering = ["-created_at"]
-    readonly_fields = ["result", "created_at", "completed_at"]
-
+    readonly_fields = ["created_at", "completed_at"]
     actions = ["retry_failed_tasks"]
-
-    @staticmethod
-    def _active_scorecard_task(task_type: str, status: str) -> bool:
-        return task_type == SendScorecardTeam.task_type and status in ("pending", "processing")
-
-    def has_change_permission(self, request: HttpRequest, obj: QueuedTask | None = None) -> bool:
-        if obj is not None and obj.task_type == SendScorecardTeam.task_type:
-            return False
-        return super().has_change_permission(request, obj)
-
-    def has_delete_permission(self, request: HttpRequest, obj: QueuedTask | None = None) -> bool:
-        if obj is not None and self._active_scorecard_task(obj.task_type, obj.status):
-            return False
-        return super().has_delete_permission(request, obj)
-
-    @transaction.atomic
-    def delete_model(self, request: HttpRequest, obj: QueuedTask) -> None:
-        state = (
-            QueuedTask.objects.select_for_update(no_key=True)
-            .filter(pk=obj.pk)
-            .values_list("task_type", "status")
-            .first()
-        )
-        if state is not None and self._active_scorecard_task(*state):
-            raise PermissionDenied
-        super().delete_model(request, obj)
-
-    @transaction.atomic
-    def delete_queryset(self, request: HttpRequest, queryset: QuerySet[QueuedTask]) -> None:
-        # The confirmation page is not a lock. Recheck the exact rows being deleted.
-        ids = []
-        for pk, task_type, status in (
-            queryset.select_for_update(no_key=True).order_by("pk").values_list("pk", "task_type", "status")
-        ):
-            if self._active_scorecard_task(task_type, status):
-                raise PermissionDenied
-            ids.append(pk)
-        super().delete_queryset(request, queryset.filter(pk__in=ids))
 
     @admin.action(description="Retry failed tasks")
     def retry_failed_tasks(self, request: HttpRequest, queryset: QuerySet[QueuedTask]) -> None:
