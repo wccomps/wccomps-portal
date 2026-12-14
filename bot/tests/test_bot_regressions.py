@@ -9,7 +9,6 @@ from bot.cogs.admin_competition import AdminCompetitionCog
 from bot.cogs.admin_teams import AdminTeamsCog
 from bot.cogs.admin_tickets import AdminTicketsCog
 from bot.cogs.help_panels import TeamHelpView, TicketButton
-from bot.cogs.scoring import ScoringCog
 from bot.cogs.ticketing import TicketingCog
 from bot.tests.bot_harness import (
     EVERYONE,
@@ -292,7 +291,6 @@ DASHBOARD = Item("button", DashboardControlView.sort_created, dashboard_view, ma
 TICKET_LIST = Command(AdminTicketsCog, AdminTicketsCog.admin_ticket_list.callback, may("ticketing_support"))
 TEAM_LIST = Command(AdminTeamsCog, AdminTeamsCog.admin_teams.callback, may("admin"))
 TEAM_INFO = Command(AdminTeamsCog, AdminTeamsCog.admin_team_info.callback, may("admin"))
-INCIDENT = Command(ScoringCog, ScoringCog.incident_report.callback, frozenset({"blue_team", "other_team"}))
 
 
 def long_tickets(text: str, count: int) -> Chosen:
@@ -355,23 +353,6 @@ def test_a_ticket_thread_embed_fits(bot_world: World, hostname: str, text: str) 
         )
         ticket = Ticket.objects.select_related("team", "assigned_to").get(pk=bot_world.tickets["resolved"].pk)
         assert not embed_problems([format_ticket_embed(ticket)])
-
-
-@example(source_ip="not an address")
-@views_profile()
-@given(source_ip=option_text(1, 45))
-def test_an_incident_report_is_checked_as_the_model_checks_it(bot_world: World, source_ip: str) -> None:
-    """/incident-report saved any text as the source IP (a GenericIPAddressField) and any length of service, so the
-    insert failed (the bot answered "Failed to submit" for what was the reporter's typo)."""
-    chosen = {
-        "role": "blue_team",
-        "affected_box": "web",
-        "affected_service": "http",
-        "source_ip": source_ip,
-        "attack_vector": "SQL injection",
-        "description": "We saw a SQL injection in the web logs and blocked the address at the firewall.",
-    }
-    drive(INCIDENT, bot_world, Chosen(chosen))
 
 
 @example(name="n" * 100)

@@ -5,9 +5,12 @@ from collections.abc import Awaitable, Callable, Iterable
 from typing import cast
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 from django.conf import settings
+from django.urls import reverse
 
+from bot.permissions import check_team_member
 from bot.ticket_input import file_ticket
 from bot.utils import DISCORD_EMBED_DESCRIPTION_CHAR_LIMIT, DISCORD_SELECT_OPTION_LIMIT, fit_lines
 from core.utils import fit, run_blocking
@@ -219,6 +222,12 @@ class HelpPanelsCog(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+
+    @app_commands.command(name="incident-report", description="[BLUE TEAM] Open the portal incident report form")
+    @app_commands.check(check_team_member)
+    async def incident_report(self, interaction: discord.Interaction) -> None:
+        url = settings.BASE_URL.rstrip("/") + reverse("scoring:submit_incident_report")
+        await interaction.response.send_message(f"[File an incident report in the Portal]({url})", ephemeral=True)
 
     async def cog_load(self) -> None:
         self.bot.add_view(TeamHelpView(self.bot, show_link=True, show_ticket=False))

@@ -84,7 +84,7 @@ def _school_assignment(team: Team) -> tuple[int | None, int | None]:
     return event_id, school_id
 
 
-def _submission_seat(link: DiscordLink | None) -> tuple[DiscordLink, Seat] | str:
+def _team_seat(link: DiscordLink | None) -> tuple[DiscordLink, Seat] | str:
     if link is None or (seat := link.seat()) is None:
         return NOT_ON_A_TEAM
     if not seat.enabled:
@@ -104,7 +104,7 @@ def team_submission(discord_id: int, expected: TeamBinding | None = None) -> Sea
     # Order with team resets and relinks; a direct unlink can still win before the link lock.
     Team.objects.filter(pk=team_id).lock()
     link = links.select_for_update(of=("self",)).filter(pk=link_id, team_id=team_id).first()
-    current = _submission_seat(link)
+    current = _team_seat(link)
     if isinstance(current, str):
         return current
     link, seat = current
@@ -122,11 +122,20 @@ def team_submission(discord_id: int, expected: TeamBinding | None = None) -> Sea
 def _checked_team_binding(discord_id: int) -> TeamBinding | str:
     if not try_school_list_read_lock():
         return SCHOOL_LIST_BUSY
-    current = _submission_seat(_active_links(discord_id).first())
+    current = _team_seat(_active_links(discord_id).first())
     if isinstance(current, str):
         return current
     link, seat = current
     return TeamBinding(link.pk, seat.team.pk, *_school_assignment(seat.team))
+
+
+async def check_team_member(interaction: discord.Interaction) -> bool:
+    """Read-only team commands need a current seat but no binding for a later write."""
+    current = _team_seat(await _active_links(interaction.user.id).afirst())
+    if isinstance(current, str):
+        await interaction.response.send_message(current, ephemeral=True)
+        return False
+    return True
 
 
 async def check_blue_team(interaction: discord.Interaction) -> bool:

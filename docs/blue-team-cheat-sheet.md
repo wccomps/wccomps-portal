@@ -33,7 +33,9 @@
 
 ## Got Hacked? Get 80% of the Points Back
 
-Submit an **Incident Report** at `portal.wccomps.org/scoring/incident/submit/` to recover **up to 80%** of Red Team deductions.
+File an [Incident Report in the Portal](https://portal.wccomps.org/scoring/incident/submit/) with your team login
+to recover **up to 80%** of Red Team deductions. If your Discord account is linked to an active team with an
+enabled account, `/incident-report` gives you the link to the form.
 
 **What to include (vague reports get `0`):**
 - **Attacker Source IP** + **Target Box / Service** (enter the affected IP if the box does not fill it in)
