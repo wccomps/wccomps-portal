@@ -66,7 +66,7 @@ class EventFacts:
     stage: EventStage
     schools: int
     draft_packets: int
-    incomplete_distributions: int  # Number of teams, not packets
+    teams_to_check: int
     members_linked: int  # Discord accounts linked to a team
     starts_at: datetime | None  # The scheduled start, while the schedule will still start it
     ends_at: datetime | None  # The scheduled stop
@@ -90,8 +90,8 @@ def _packets_detail(facts: EventFacts) -> str:
     lines = []
     if facts.draft_packets:
         lines.append(f"{_plural(facts.draft_packets, 'draft packet is', 'draft packets are')} not sent.")
-    if facts.incomplete_distributions:
-        teams = _plural(facts.incomplete_distributions, "team", "teams")
+    if facts.teams_to_check:
+        teams = _plural(facts.teams_to_check, "team", "teams")
         lines.append(
             f"Check Distribution Status for {teams}. Use Send to New Teams for missing records. "
             "Check unconfirmed sends with the relay before resending."
@@ -224,10 +224,10 @@ def event_panel(facts: EventFacts) -> EventPanel:
 
 def event_facts(stage: EventStage) -> EventFacts:
     """The counts and schedule the Event and Steps sections show, from a fixed number of queries."""
-    incomplete_distributions = 0
+    teams_to_check = 0
     if stage.packets_sent:
         sent = Packet.objects.sent().filter(event=stage.event)
-        incomplete_distributions = teams_with_incomplete_distribution(sent).count()
+        teams_to_check = teams_with_incomplete_distribution(sent).count()
     config = CompetitionConfig.get_config()
     retrying = None
     match current_timer_plan(timezone.now()):
@@ -239,7 +239,7 @@ def event_facts(stage: EventStage) -> EventFacts:
         stage=stage,
         schools=SchoolInfo.objects.count(),
         draft_packets=Packet.objects.filter(status="draft").count(),
-        incomplete_distributions=incomplete_distributions,
+        teams_to_check=teams_to_check,
         members_linked=DiscordLink.objects.filter(is_active=True, team__isnull=False).count(),
         starts_at=config.competition_start_time if config.schedule_will_start() else None,
         ends_at=config.competition_end_time,

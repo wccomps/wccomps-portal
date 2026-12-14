@@ -303,24 +303,53 @@ def test_resending_to_one_team_records_the_outcome(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_downloading_a_packet_while_its_email_waits_does_not_cancel_submission(current_event, team_1):
+@pytest.mark.parametrize("change", ["download", "packet", "team"])
+def test_a_waiting_email_follows_the_selected_distribution_not_its_downloads(current_event, team_1, change):
+    from team.models import Team
+
     packet = _packet(current_event)
     dist = PacketDistribution.objects.create(packet=packet, team=team_1)
     service = PacketDistributionService()
     send = service._parallel_send
 
-    def download_then_send(distributions):
-        dist.record_download("team")
+    def change_then_send(distributions):
+        if change == "download":
+            dist.record_download("team")
+        elif change == "packet":
+            PacketDistribution.objects.filter(pk=dist.pk).update(packet=_packet(current_event))
+        else:
+            replacement = Team.objects.create(team_number=2, team_name="Team 02")
+            PacketDistribution.objects.filter(pk=dist.pk).update(team=replacement)
         yield from send(distributions)
 
     with (
-        patch.object(service, "_parallel_send", download_then_send),
+        patch.object(service, "_parallel_send", change_then_send),
         patch.object(service, "send_packet_email") as submit,
     ):
-        list(service.stream_resend(packet, "pending"))
-    submit.assert_called_once_with(dist, None)
+        result = json.loads(list(service.stream_resend(packet, "pending"))[-1])
     dist.refresh_from_db()
-    assert dist.download_count == 1
+    if change == "download":
+        submit.assert_called_once_with(dist, None)
+        assert dist.download_count == 1 and result["success"]
+    else:
+        submit.assert_not_called()
+        assert not result["success"] and not dist.email_error_message
+
+
+@pytest.mark.parametrize("failure", ["PacketDistribution.objects.filter", "advisory_lock", "_claim_send"])
+def test_a_database_error_before_submission_reports_no_send(current_event, team_1, failure):
+    packet = _packet(current_event)
+    dist = PacketDistribution.objects.create(packet=packet, team=team_1)
+    service = PacketDistributionService()
+    with (
+        patch(f"packets.services.{failure}", side_effect=DatabaseError),
+        patch.object(service, "send_packet_email") as submit,
+    ):
+        error = service.resend_to_team(packet, team_1, "new@example.edu")
+    assert "Email was not sent" in error
+    submit.assert_not_called()
+    dist.refresh_from_db()
+    assert dist.email_status == "pending" and not dist.email_error_message
 
 
 @pytest.mark.django_db(transaction=True)

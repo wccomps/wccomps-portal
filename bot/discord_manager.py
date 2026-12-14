@@ -39,8 +39,8 @@ async def delete_team_infrastructure(
     """Delete a team's category, channels and role (by ID or name); return the kinds deleted. An ID is cleared once
     its object is gone; channels_need_clearing is set while one is left (a failed channel delete is only logged).
     then_setup queues the setup in the same transaction when nothing is left and members are linked. Deleting the
-    chat channel deletes its ticket threads, so their IDs are cleared too. During a rebuild, gone tracks IDs
-    confirmed absent, so a stale gateway cache cannot resurrect them."""
+    chat channel deletes its ticket threads, so their IDs are cleared too. During a rebuild, ignore role and
+    category IDs already confirmed absent: Discord may still cache them."""
     deleted_items: list[str] = []
     category_gone = role_gone = True
 

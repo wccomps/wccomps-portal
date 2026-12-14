@@ -41,7 +41,7 @@ def _panel(stage, **facts):
             _stage(stage, **facts),
             schools=3,
             draft_packets=0,
-            incomplete_distributions=0,
+            teams_to_check=0,
             members_linked=0,
             starts_at=None,
             ends_at=None,
@@ -195,7 +195,7 @@ def test_the_facts_count_schools_drafts_and_teams_without_a_delivered_copy(curre
     Packet.objects.create(title="Draft", file_data=b"x", filename="d.pdf", mime_type="application/pdf", file_size=1)
 
     before = event_facts(event_stage())
-    assert (before.schools, before.stage.packets_sent, before.draft_packets, before.incomplete_distributions) == (
+    assert (before.schools, before.stage.packets_sent, before.draft_packets, before.teams_to_check) == (
         3,
         False,
         1,
@@ -215,7 +215,7 @@ def test_the_facts_count_schools_drafts_and_teams_without_a_delivered_copy(curre
     PacketDistribution.objects.create(packet=sent, team=teams[1], email_status="failed")
 
     after = event_facts(event_stage())
-    assert (after.stage.packets_sent, after.draft_packets, after.incomplete_distributions) == (True, 1, 2)
+    assert (after.stage.packets_sent, after.draft_packets, after.teams_to_check) == (True, 1, 2)
     packets = next(row for row in event_panel(after).steps if row.action == Action.SEND_PACKETS)
     assert "1 draft packet is not sent." in packets.detail
     assert "Check Distribution Status for 2 teams." in packets.detail
@@ -240,4 +240,4 @@ def test_a_packet_sent_for_an_earlier_event_does_not_count(current_event):
     ServiceScore.objects.create(team=team, service_points=Decimal(1))
 
     facts = event_facts(event_stage())
-    assert (facts.stage.stage, facts.stage.packets_sent, facts.incomplete_distributions) == (Stage.PLAYED, False, 0)
+    assert (facts.stage.stage, facts.stage.packets_sent, facts.teams_to_check) == (Stage.PLAYED, False, 0)

@@ -190,7 +190,7 @@ class PacketDistributionServiceTestCase(TestCase):
 
         with (
             patch("core.authentik_utils.AuthentikManager") as cls,
-            self.assertRaisesMessage(ValueError, "Failed to set Authentik password for team 1. Check the audit log."),
+            self.assertRaisesMessage(ValueError, "Ask a Portal admin to check the audit log."),
         ):
             cls.return_value.__enter__.return_value.find_user.return_value = None
             self.service.send_packet_email(distribution)
