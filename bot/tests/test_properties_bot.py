@@ -13,7 +13,6 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from bot.cogs.admin import AdminCog
 from bot.cogs.admin_competition import AdminCompetitionCog
 from bot.cogs.admin_teams import AdminTeamsCog
 from bot.cogs.admin_tickets import AdminTicketsCog
@@ -121,7 +120,6 @@ def help_modal(run: Run, data: Draws) -> TicketModal:
 
 CASES: list[BotCase] = [
     # Slash commands
-    Command(AdminCog, AdminCog.admin_sync_roles.callback, ADMIN),
     Command(AdminCompetitionCog, AdminCompetitionCog.admin_cleanup_competition.callback, ADMIN),
     Command(
         AdminCompetitionCog,

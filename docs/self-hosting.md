@@ -710,6 +710,9 @@ Every setting, with its default when unset and its meaning. `.env.example` has t
 
 ### Discord settings
 
+Roles sync automatically in the competition server. Gold team and admins can use **Sync Roles** in the portal to
+preview Discord role changes without applying them, or run a sync on demand.
+
 An ID at `0` turns off what needs it.
 
 | Setting | Default | Meaning |
