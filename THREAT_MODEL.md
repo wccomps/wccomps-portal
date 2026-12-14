@@ -258,8 +258,8 @@ queue Zulip fills with the messages in the streams the bot is subscribed to, so 
   there is the only source of roles. The service token's own permissions bound what the portal can do.
 - **Gold team holds near-admin power by design**: credential resets, app and account toggles, broadcasts and packet
   passwords. Only `PORTAL_ADMIN_GROUP` (default `Portal_Admin`, WRCCDC's `WCComps_Discord_Admin`) reaches Django admin.
-  Django admin exposes neither ticket categories nor competition configuration. Portal category changes require
-  a CSRF-protected Gold, ticketing admin or Portal admin POST (`web/core/admin_views/categories.py`
+  Django admin has no dedicated pages for ticket categories or competition configuration. Portal category changes
+  require a CSRF-protected Gold, ticketing admin or Portal admin POST (`web/core/admin_views/categories.py`
   `admin_category_create`, `admin_category_edit`, `admin_category_delete`); schedule, controlled-app and team-limit
   changes require a Gold/admin POST (`web/core/admin_views/competition.py` `admin_competition_action`).
 - **Upstream truth.** Quotient's scores and Proxmox's VM state are validated for shape, not for honesty.
