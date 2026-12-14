@@ -56,14 +56,25 @@ def test_a_draft_can_be_cancelled(gold_team_user, current_event):
     assert done["success"] is True
 
 
-@pytest.mark.parametrize("page", ["detail", "list"])
 @pytest.mark.parametrize(("status", "shown"), [("draft", True), ("distributing", False), ("completed", False)])
-def test_the_cancel_button_shows_only_for_drafts(gold_team_user, current_event, page, status, shown):
+def test_packet_detail_only_offers_distribute_and_cancel_for_drafts(gold_team_user, current_event, status, shown):
     packet = _packet(current_event, status)
     client = Client()
     client.force_login(gold_team_user)
-    url = reverse("packet_detail", args=[packet.pk]) if page == "detail" else reverse("packets_list")
 
-    content = client.get(url).content.decode()
+    content = client.get(reverse("packet_detail", args=[packet.pk])).content.decode()
 
     assert ('data-action="cancel"' in content) is shown
+    assert ('data-action="distribute"' in content) is shown
+
+
+def test_the_list_links_to_the_draft_send_console(gold_team_user, current_event):
+    packet = _packet(current_event, "draft")
+    client = Client()
+    client.force_login(gold_team_user)
+
+    content = client.get(reverse("packets_list")).content.decode()
+
+    assert f'href="{reverse("packet_detail", args=[packet.pk])}"' in content
+    assert reverse("packet_action", args=[packet.pk]) not in content
+    assert "Send Test" not in content

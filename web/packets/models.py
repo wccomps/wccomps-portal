@@ -138,10 +138,6 @@ class Packet(StoredFile):
         self.actual_distribution_time = timezone.now()
         self.save(update_fields=["status", "actual_distribution_time", "updated_at"])
 
-    def mark_as_completed(self) -> None:
-        self.status = "completed"
-        self.save(update_fields=["status", "updated_at"])
-
     def complete_if_done(self) -> None:
         """Mark a distributing packet completed once every team's email has gone out.
 

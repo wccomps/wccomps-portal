@@ -192,12 +192,12 @@ def test_retry_pending_only_shows_when_there_are_eligible_teams(current_event, g
     client = Client()
     client.force_login(gold_team_user)
 
-    pages = [reverse("packet_detail", args=[packet.pk])]
+    content = client.get(reverse("packet_detail", args=[packet.pk])).content.decode()
+    assert ("Retry Pending" in content) is shown
+    assert "1 pending" in content
     if status == "distributing":
-        pages.append(reverse("packets_list"))
-    for page in pages:
-        content = client.get(page).content.decode()
-        assert ("Retry Pending" in content) is shown
+        content = client.get(reverse("packets_list")).content.decode()
+        assert "Retry Pending" not in content
         assert "1 pending" in content
 
 

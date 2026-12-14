@@ -64,18 +64,14 @@ class TestPacket:
         assert packet.status == "distributing"
         assert packet.actual_distribution_time is not None
 
-    def test_mark_as_completed(self, packet):
-        """Test marking packet as completed."""
-        packet.mark_as_completed()
-        assert packet.status == "completed"
-
-    @pytest.mark.parametrize("mark", ["mark_as_distributing", "mark_as_completed"])
-    def test_a_status_written_from_a_stale_row_keeps_web_access_turned_off_since(self, packet, mark):
+    def test_a_status_written_from_a_stale_row_keeps_web_access_turned_off_since(self, packet):
         Packet.objects.filter(pk=packet.pk).update(web_access_enabled=False)
 
-        getattr(packet, mark)()
+        packet.mark_as_distributing()
+        packet.complete_if_done()
 
         packet.refresh_from_db()
+        assert packet.status == "completed"
         assert packet.web_access_enabled is False
 
 

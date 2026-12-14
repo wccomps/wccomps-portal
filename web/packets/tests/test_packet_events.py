@@ -5,15 +5,15 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from smtplib import SMTPDataError
 from threading import Event as ThreadEvent
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
+from django.core import mail
 from django.db import DatabaseError, connection
-from django.test import Client, TestCase
+from django.test import Client
 from django.urls import reverse
-from registration.models import Event
+from registration.models import Event, School
 
-from core.tests.detached import join_detached_runs
 from packets.models import Packet, PacketDistribution
 from packets.services import NO_EVENT_OPEN, NO_OPEN_EVENT, PacketDistributionService
 
@@ -97,44 +97,45 @@ def test_sending_with_no_open_event_is_refused():
     assert packet.status == "draft"
 
 
-def test_distribute_packet_stamps_the_open_event(current_event):
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("missing_address", [False, True])
+def test_packet_detail_distribution_records_delivery_and_completion(gold_team_user, current_event, missing_address):
+    from team.models import SchoolInfo, Team
+
     packet = _packet(None, status="draft")
-    packet.send_via_email = False
-    packet.save()
+    unselected = _packet(None, "Unselected", status="draft")
+    for number in (1, 2):
+        team = Team.objects.create(team_number=number, team_name=f"Team {number}", is_active=True)
+        SchoolInfo.objects.create(
+            team=team,
+            school=School.for_name(f"School {number}"),
+            contact_email="" if missing_address and number == 2 else f"team{number}@example.edu",
+            password="pw",
+        )
+    client = Client()
+    client.force_login(gold_team_user)
 
-    PacketDistributionService().distribute_packet(packet)
+    with patch("packets.services.enable_team_account"):
+        response = client.post(reverse("packet_action", args=[packet.pk]), {"action": "distribute"})
+        result = json.loads(list(response.streaming_content)[-1])
 
+    assert result["done"] and result["success"] is not missing_address
     packet.refresh_from_db()
+    unselected.refresh_from_db()
     assert packet.event == current_event
-    assert packet.status == "completed"
-
-
-def test_distribute_packet_with_no_open_event_is_refused():
-    packet = _packet(None, status="draft")
-
-    with pytest.raises(ValueError, match="No event is open. Import the next school list"):
-        PacketDistributionService().distribute_packet(packet)
-
-    packet.refresh_from_db()
-    assert packet.status == "draft"
-
-
-def test_admin_distribute_now_shows_the_refusal():
-    from django.contrib import admin, messages
-
-    from packets.admin import PacketAdmin
-
-    packet = _packet(None, status="draft")
-    model_admin = PacketAdmin(Packet, admin.site)
-
-    with patch.object(model_admin, "message_user") as message_user:
-        model_admin.distribute_now(MagicMock(), Packet.objects.filter(pk=packet.pk))
-
-    texts = [call.args[1] for call in message_user.call_args_list]
-    assert any(NO_OPEN_EVENT in t for t in texts)
-    assert message_user.call_args_list[0].kwargs["level"] == messages.ERROR
-    packet.refresh_from_db()
-    assert packet.status == "draft"
+    assert packet.actual_distribution_time is not None
+    assert packet.status == ("distributing" if missing_address else "completed")
+    assert unselected.status == "draft"
+    first, second = packet.distributions.all()
+    assert (first.team.team_number, first.email_status) == (1, "sent")
+    assert second.team.team_number == 2
+    if missing_address:
+        assert second.email_status == "failed"
+        assert second.email_error_message == "No email address for team 2"
+    else:
+        assert second.email_status == "sent"
+    expected = [["team1@example.edu"]] if missing_address else [["team1@example.edu"], ["team2@example.edu"]]
+    assert sorted(message.to for message in mail.outbox) == expected
 
 
 def test_resending_an_earlier_events_packet_is_refused(current_event, team_1):
@@ -182,28 +183,6 @@ def test_a_completed_packet_from_an_earlier_event_cannot_be_distributed(current_
     packet.refresh_from_db()
     assert packet.event == earlier
     assert packet.status == "completed"
-
-
-def test_admin_retry_for_an_earlier_events_packet_is_refused(current_event, team_1):
-    from django.contrib import admin, messages
-
-    from packets.admin import PacketDistributionAdmin
-
-    earlier = Event.objects.create(
-        season=current_event.season, name="Earlier", event_type="invitational", date=date(2026, 9, 1)
-    )
-    dist = PacketDistribution.objects.create(packet=_packet(earlier), team=team_1, email_status="failed")
-    model_admin = PacketDistributionAdmin(PacketDistribution, admin.site)
-
-    with (
-        patch.object(model_admin, "message_user") as message_user,
-        patch.object(PacketDistributionService, "send_packet_email") as send,
-    ):
-        model_admin.retry_failed_emails(MagicMock(), PacketDistribution.objects.filter(pk=dist.pk))
-
-    send.assert_not_called()
-    assert message_user.call_args_list[0].kwargs["level"] == messages.ERROR
-    assert "earlier event" in message_user.call_args_list[0].args[1]
 
 
 def test_resending_to_a_team_with_no_school_on_file_is_refused(gold_team_user, current_event, team_1):
@@ -434,61 +413,22 @@ def test_resending_a_packet_sent_before_events_were_recorded_is_refused(current_
     assert "before events were recorded" in refusal
 
 
-def _admin_retry(*dists):
-    from django.contrib import admin
-
-    from packets.admin import PacketDistributionAdmin
-
-    model_admin = PacketDistributionAdmin(PacketDistribution, admin.site)
-    with patch.object(model_admin, "message_user") as message_user, TestCase.captureOnCommitCallbacks(execute=True):
-        model_admin.retry_failed_emails(MagicMock(), PacketDistribution.objects.filter(pk__in=[d.pk for d in dists]))
-    return [call.args[1] for call in message_user.call_args_list]
-
-
-@pytest.mark.django_db(transaction=True)  # the resend runs in threads of its own, as in production
-def test_the_admin_retry_records_a_repeat_failure(current_event, team_1):
+@pytest.mark.django_db(transaction=True)
+def test_retrying_failed_from_packet_detail_records_a_repeat_failure(gold_team_user, current_event, team_1):
+    packet = _packet(current_event)
     dist = PacketDistribution.objects.create(
-        packet=_packet(current_event), team=team_1, email_status="failed", email_error_message="Earlier failure"
+        packet=packet, team=team_1, email_status="failed", email_error_message="Earlier failure"
     )
+    client = Client()
+    client.force_login(gold_team_user)
 
     with patch.object(PacketDistributionService, "send_packet_email", side_effect=RuntimeError("Mail server down")):
-        _admin_retry(dist)
-        join_detached_runs()
+        response = client.post(reverse("packet_action", args=[packet.pk]), {"action": "resend_failed"})
+        result = json.loads(list(response.streaming_content)[-1])
 
+    assert result == {"done": True, "success": False, "message": "Resent 0, 1 with errors"}
     dist.refresh_from_db()
     assert (dist.email_status, dist.email_error_message) == ("failed", "Email was not sent.")
-
-
-@pytest.mark.django_db(transaction=True)  # the worker must see the failed row to claim it
-def test_the_admin_retry_resends_only_the_selected_failed_emails(current_event, team_1):
-    from team.models import Team
-
-    packet = _packet(current_event)
-    chosen = PacketDistribution.objects.create(packet=packet, team=team_1, email_status="failed")
-    other_team = Team.objects.create(team_number=2, team_name="Team 02")
-    PacketDistribution.objects.create(packet=packet, team=other_team, email_status="failed")
-
-    with patch.object(PacketDistributionService, "send_packet_email") as send:
-        said = _admin_retry(chosen)
-        join_detached_runs()
-
-    assert [call.args[0].pk for call in send.call_args_list] == [chosen.pk]
-    assert "Rules" in said[0]
-
-
-def test_the_admin_retry_sends_in_the_background(current_event, team_1):
-    from packets import admin as packets_admin
-
-    dist = PacketDistribution.objects.create(packet=_packet(current_event), team=team_1, email_status="failed")
-
-    with (
-        patch.object(packets_admin, "start_detached") as start,
-        patch.object(PacketDistributionService, "send_packet_email") as send,
-    ):
-        _admin_retry(dist)
-
-    send.assert_not_called()
-    assert start.call_count == 1
 
 
 @pytest.mark.django_db(transaction=True)  # the sends run in threads of their own, as in production

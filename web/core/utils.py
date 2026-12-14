@@ -202,15 +202,6 @@ def advisory_xact_lock(key: str) -> None:
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [key])
 
 
-def _inline(lines: Iterator[str]) -> Iterator[str]:
-    """The operation's lines, ending with a failure line if it raises."""
-    try:
-        yield from lines
-    except Exception as e:
-        logger.exception("Streamed operation failed")
-        yield ndjson_done(f"Failed: {e}", success=False)
-
-
 RUN_DETACHED_THREAD = "run-detached"
 
 
@@ -224,27 +215,17 @@ def run_detached(lines: Iterator[str]) -> Iterator[str]:
 
     def run() -> None:
         try:
-            for line in _inline(lines):
+            for line in lines:
                 relay.put(line)
+        except Exception as e:
+            logger.exception("Streamed operation failed")
+            relay.put(ndjson_done(f"Failed: {e}", success=False))
         finally:
             relay.put(None)
 
     _start(run)
     while (line := relay.get()) is not None:
         yield line
-
-
-def start_detached(lines: Iterator[str]) -> None:
-    """Run a streamed operation to the end in its own thread, with nobody reading its lines.
-
-    The thread starts once the caller's transaction commits (at once outside one), so it sees what the caller wrote.
-    """
-
-    def run() -> None:
-        for _line in _inline(lines):
-            pass
-
-    transaction.on_commit(lambda: _start(run))
 
 
 def _start(run: Callable[[], None]) -> None:
