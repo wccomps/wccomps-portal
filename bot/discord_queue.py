@@ -137,7 +137,7 @@ class DiscordQueueProcessor(QueueProcessor[ChatNotice | DiscordOnly]):
         if await Team.objects.filter(pk=team.pk, channels_need_clearing=True).aexists():
             raise RuntimeError(
                 f"Team {number}'s old Discord role or category could not be deleted. Delete them in Discord, then "
-                f"go to Competition → Teams in the portal and choose Recreate Discord Channels for team {number}."
+                f"go to Teams in the portal and choose Recreate Discord Channels for team {number}."
             )
 
     async def _handle_setup_team_infrastructure(

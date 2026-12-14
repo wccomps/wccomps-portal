@@ -81,7 +81,7 @@ def test_recreate_from_either_page_queues_the_confirmed_teams(team_page, live_se
     QueuedTask.objects.filter(payload__team_number=8).update(status="failed", error_message="Missing permission")
     QueuedTask.objects.filter(payload__team_number=9).update(status="completed")
     page.get_by_role("link", name="Refresh status").click()
-    page.get_by_text("Team 8: Failed — Missing permission").wait_for()
+    page.get_by_text("Team 8: Failed (Missing permission)").wait_for()
     if bulk:
         page.get_by_text("Team 9: Completed").wait_for()
 

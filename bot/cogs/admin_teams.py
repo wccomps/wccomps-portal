@@ -260,7 +260,7 @@ class AdminTeamsCog(commands.Cog):
             channels = "the role and channels are being recreated"
         else:
             channels = (
-                "recreating the role and channels could not be queued; in the portal, go to Competition → Teams "
+                "recreating the role and channels could not be queued; go to Teams in the portal "
                 "and choose Recreate Discord Channels for this team"
             )
         response = f"**Team {team_number} Reset**\n\n{credentials.describe()}; {channels}"

@@ -869,7 +869,7 @@ class TestAdminCommands:
 
         message = mock_interaction.followup.send.call_args.args[0]
         assert "could not be queued" in message
-        assert "Competition → Teams" in message
+        assert "Teams in the portal" in message
         assert "Recreate Discord Channels" in message
 
     async def test_activate_invalid_range(self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any) -> None:

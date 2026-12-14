@@ -15,7 +15,7 @@
                     {% for task in rebuilds %}
                         <li>
                             Team {{ task.payload.team_number }}: {{ task.get_status_display }}
-                            {% if task.status == "failed" %}— {{ task.error_message }}{% endif %}
+                            {% if task.status == "failed" and task.error_message %}({{ task.error_message }}){% endif %}
                         </li>
                     {% empty %}
                         <li>No matching rebuild records.</li>

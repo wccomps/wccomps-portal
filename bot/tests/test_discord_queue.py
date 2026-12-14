@@ -905,7 +905,7 @@ class TestClearTeamChannels:
         assert task.status == "failed"
         notice = ops.await_args.args[1]
         assert "Delete them in Discord" in notice
-        assert "Competition → Teams" in notice
+        assert "Teams in the portal" in notice
         assert "Recreate Discord Channels for team 30" in notice
         await test_team.arefresh_from_db()
         assert test_team.channels_need_clearing
