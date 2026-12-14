@@ -125,29 +125,34 @@ def guest_role_permissions() -> dict[str, dict[str, bool]]:
 type Overwrites = dict[discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite]
 
 
+class TeamRecreateState(StepsState, total=False):
+    gone: list[int]
+
+
 async def recreate_team_infrastructure(
     guild: discord.Guild,
     team: Team,
     reason: str,
     bot: discord.Client | None = None,
-    progress: TaskProgress[StepsState] | None = None,
-) -> tuple[list[str], discord.CategoryChannel]:
-    """Delete what the team has in Discord and set it up again; returns what was deleted and the new category. With
-    progress the delete counts as a step, so a retry keeps what the first attempt built."""
-    deleted: list[str] = []
-    gone: set[int] = set()
-    if not (progress and progress.done) or team.channels_need_clearing:
-        old = {"role": find_team_role(guild, team), "category": find_team_category(guild, team)}
-        deleted = await delete_team_infrastructure(guild, team, reason=reason)
+    *,
+    progress: TaskProgress[TeamRecreateState],
+) -> discord.CategoryChannel:
+    """Rebuild the team's Discord infrastructure without repeating the teardown on a setup retry."""
+    gone = set(progress.state.get("gone", ()))
+    if not progress.state.get("done") or team.channels_need_clearing:
+        old = (find_team_role(guild, team, gone), find_team_category(guild, team, gone))
+        await delete_team_infrastructure(guild, team, reason=reason)
         if team.channels_need_clearing:
             raise TeamInfrastructureError(f"Could not delete team {team.team_number}'s old role or category")
-        gone = {item.id for kind, item in old.items() if item and kind in deleted}
-        if progress:
-            await progress.advance()
+        gone.update(item.id for item in old if item is not None)
+        # The gateway can still cache the deleted IDs when even the next attempt looks them up.
+        progress.state["done"] = 1
+        progress.state["gone"] = sorted(gone)
+        await progress.saved()
     category = await setup_team_infrastructure(guild, team, bot=bot, gone=gone)
     if category is None:
         raise TeamInfrastructureError(f"Could not delete team {team.team_number}'s old role or category")
-    return deleted, category
+    return category
 
 
 async def setup_team_infrastructure(

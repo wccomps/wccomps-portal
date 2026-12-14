@@ -30,10 +30,11 @@ def test_an_admin_action_after_a_csv_export_reaches_the_server(live_server, pw_b
         page.select_option("select[name=action]", "export_as_csv")
         with page.expect_download():
             page.get_by_role("button", name="Run").click()
-        page.select_option("select[name=action]", "delete_selected")
-        with page.expect_navigation():
+        page.locator("input.action-select").first.check()
+        page.select_option("select[name=action]", "export_as_csv")
+        with page.expect_download() as second:
             page.get_by_role("button", name="Run").click()
-        assert "Are you sure" in page.content()
+        assert second.value.suggested_filename == "tickets.csv"
     finally:
         context.close()
 

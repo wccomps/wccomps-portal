@@ -340,7 +340,8 @@ def _ticket_admin_use(w: World, form: Any) -> None:
     ticket.refresh_from_db()
     assert ticket.team_id == w.resolved.team_id
     assert ticket.title == form.cleaned_data["title"]
-    assert ticket.points_charged == form.cleaned_data["points_charged"]
+    assert ticket.status == w.resolved.status
+    assert ticket.points_charged == w.resolved.points_charged
 
 
 def _orange_admin_use(w: World, form: Any) -> None:
@@ -810,17 +811,8 @@ CASES = [
         _TicketAdminForm,
         make=lambda w, draw: _frozen_admin_edit(w, w.resolved),
         use=_ticket_admin_use,
-        valid_examples=(
-            lambda w: {
-                "team": str(w.resolved.team_id),
-                "title": "Updated",
-                "status": "resolved",
-                "points_charged": "3",
-            },
-        ),
-        examples=(
-            lambda w: {"team": str(w.teams[1].pk), "title": "Moved", "status": "resolved", "points_charged": "3"},
-        ),
+        valid_examples=(lambda w: {"team": str(w.resolved.team_id), "title": "Updated"},),
+        examples=(lambda w: {"team": str(w.teams[1].pk), "title": "Moved"},),
     ),
     FormCase(CreateTicketForm, hints=_ticket_hints, use=lambda w, f: _create_ticket(w, f)),
     FormCase(

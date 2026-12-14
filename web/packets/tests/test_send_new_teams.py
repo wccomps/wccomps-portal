@@ -87,10 +87,7 @@ def test_a_failed_team_is_left_to_resend_failed(current_event):
     assert result == {
         "done": True,
         "success": True,
-        "message": (
-            "No team on the list is without a copy of this packet; teams whose send failed or is pending are not "
-            "included (use Resend Failed / Retry Pending)."
-        ),
+        "message": "No new teams. Check existing deliveries in Distribution Status.",
     }
     assert not mail.outbox
     assert PacketDistribution.objects.get(packet=packet).email_status == "failed"

@@ -1,10 +1,12 @@
 """Inject feedback's in-place editor never approves, or later saves, text other than what the reviewer kept."""
 
 from decimal import Decimal
+from unittest.mock import patch
 
 import pytest
 from django.urls import reverse
 from playwright.sync_api import expect
+from quotient.client import Inject
 
 from core.tests.roles import role_user
 
@@ -56,6 +58,29 @@ def test_the_rows_save_posts_the_edit_without_asking(page, score):
     score.refresh_from_db()
     assert questions == []
     assert score.feedback == "Better work"
+
+
+def test_a_stale_grid_changes_points_without_replacing_reviewed_feedback(page, score, live_server):
+    grading = page.context.new_page()
+    url = reverse("scoring:inject_grading", query={"inject": "1"})
+    inject = Inject(inject_id=1, title=score.inject_name, description="")
+    with patch("quotient.client.QuotientClient.get_injects", return_value=[inject]):
+        grading.goto(f"{live_server.url}{url}")
+        _edit(page, "Better & clearer <notes>\nSecond line")
+        with page.expect_navigation():
+            page.get_by_role("button", name="Save", exact=True).click()
+        score.refresh_from_db()
+        reviewer = score.feedback_approved_by_id
+        assert reviewer is not None
+
+        grading.get_by_role("spinbutton", name="Points for Team 1").fill("90")
+        with grading.expect_navigation():
+            grading.get_by_role("button", name="Save Grades").click()
+
+    score.refresh_from_db()
+    assert score.points_awarded == Decimal("90") and not score.is_approved
+    assert score.feedback == "Better & clearer <notes>\nSecond line"
+    assert score.feedback_approved and score.feedback_approved_by_id == reviewer
 
 
 def test_approve_is_disabled_while_the_edit_is_unsaved(page):

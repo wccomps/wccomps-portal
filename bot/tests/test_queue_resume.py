@@ -235,7 +235,7 @@ async def test_a_long_broadcast_retried_sends_each_part_once() -> None:
 
 
 async def test_a_team_channel_discord_says_is_gone_is_retried() -> None:
-    """A recreate beside the queue can delete the channel between lookup and send; the retry finds the new one."""
+    """Discord can report a channel gone while it is still cached; a retry looks it up again."""
     await Team.objects.acreate(team_number=39, team_name="Team 39", discord_category_id=39)
     gone = discord.NotFound(MagicMock(status=404), "Unknown Channel")
     guild, chats = team_guild({39: [gone, None]})

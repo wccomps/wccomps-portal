@@ -121,6 +121,7 @@
                 hidden>
             {% csrf_token %}
             <input type="hidden" name="score_id" value="{{ score.id }}">
+            <input type="hidden" name="loaded_feedback" value="{{ score.feedback }}">
         </c-form>
         {% if not score.feedback_approved %}
             <c-form id="approve-{{ score.id }}"

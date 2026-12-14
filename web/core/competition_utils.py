@@ -16,18 +16,17 @@ from scoring.models import (
 )
 
 from core.models import QueuedAnnouncement
-from team.models import DiscordLink, Team
+from team.models import DiscordLink
 from ticketing.models import Ticket, TicketAttachment, TicketComment, TicketHistory
+from ticketing.utils import purge_tickets, used_ticket_counters
 
 TEAM_LINKS = "BlueTeamDiscordLink"
 QUEUED_ANNOUNCEMENTS = "QueuedAnnouncement"
 
-# What the wipe deletes, in order: (count label, the rows)
-COMPETITION_DATA: tuple[tuple[str, Callable[[], QuerySet[Model]]], ...] = (
-    ("TicketAttachment", TicketAttachment.objects.all),
-    ("TicketComment", TicketComment.objects.all),
-    ("TicketHistory", TicketHistory.objects.all),
-    ("Ticket", Ticket.objects.all),
+_TICKET_MODELS = (TicketAttachment, TicketComment, TicketHistory, Ticket)
+
+# What the wipe deletes after the tickets, in order: (count label, the rows)
+_OTHER_COMPETITION_DATA: tuple[tuple[str, Callable[[], QuerySet[Model]]], ...] = (
     ("RedTeamScreenshot", RedTeamScreenshot.objects.all),
     ("IncidentScreenshot", IncidentScreenshot.objects.all),
     ("IncidentReport", IncidentReport.objects.all),
@@ -45,8 +44,7 @@ COMPETITION_DATA: tuple[tuple[str, Callable[[], QuerySet[Model]]], ...] = (
 )
 
 
-def _used_ticket_counters() -> QuerySet[Team]:
-    return Team.objects.filter(ticket_counter__gt=0)
+COMPETITION_DATA = (*((model.__name__, model.objects.all) for model in _TICKET_MODELS), *_OTHER_COMPETITION_DATA)
 
 
 @dataclass(frozen=True)
@@ -58,21 +56,25 @@ class WipedData:
 
 
 def wipe_competition_data() -> WipedData:
-    """Wipe competition data for a fresh start.
+    """Wipe competition data for a fresh start, in the caller's transaction.
 
-    Preserves teams, orange checks (reusable rubrics), AuditLog, BotState, QueuedTask and LinkToken/LinkAttempt.
+    Preserves teams, orange checks (reusable rubrics), AuditLog, BotState, unrelated QueuedTask rows and
+    LinkToken/LinkAttempt.
     Each team's ticket counter is reset with its tickets, so the next event's numbering starts at T0NN-001.
     """
-    Team.objects.all().lock()
-    deleted = {label: rows().delete()[0] for label, rows in COMPETITION_DATA}
-    return WipedData(deleted=deleted, ticket_counters_reset=_used_ticket_counters().update(ticket_counter=0))
+    ticket_deletions, counters_reset = purge_tickets()
+    deleted = {model.__name__: ticket_deletions.get(model._meta.label, 0) for model in _TICKET_MODELS}
+    # The event total includes other ticket dependents (e.g. queued tasks) under Ticket.
+    deleted["Ticket"] += sum(ticket_deletions.values()) - sum(deleted.values())
+    deleted.update((label, rows().delete()[0]) for label, rows in _OTHER_COMPETITION_DATA)
+    return WipedData(deleted=deleted, ticket_counters_reset=counters_reset)
 
 
 def competition_data_counts() -> WipedData:
-    """What wipe_competition_data would delete and reset now."""
+    """Count live rows and used ticket counters, without implicit cascades."""
     return WipedData(
         deleted={label: rows().count() for label, rows in COMPETITION_DATA},
-        ticket_counters_reset=_used_ticket_counters().count(),
+        ticket_counters_reset=used_ticket_counters().count(),
     )
 
 
@@ -81,7 +83,7 @@ def live_competition_data_exists() -> bool:
     until the next wipe) or a used ticket counter. Queued announcements don't count: the import that opens an event
     deletes them all, and a hand-over its team's."""
     return (
-        _used_ticket_counters().exists()
+        used_ticket_counters().exists()
         or any(rows().exists() for label, rows in COMPETITION_DATA if label not in (TEAM_LINKS, QUEUED_ANNOUNCEMENTS))
         or DiscordLink.objects.filter(team__isnull=False, is_active=True).exists()
     )

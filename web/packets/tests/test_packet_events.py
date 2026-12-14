@@ -2,9 +2,11 @@
 
 import json
 from datetime import date
+from smtplib import SMTPDataError
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.db import DatabaseError
 from django.test import Client, TestCase
 from django.urls import reverse
 from registration.models import Event
@@ -221,6 +223,82 @@ def test_resending_to_a_team_with_no_school_on_file_is_refused(gold_team_user, c
     assert PacketDistribution.objects.get(packet=packet).email_status == "failed"
 
 
+@pytest.mark.django_db(transaction=True)  # a regressed Retry Pending would run in a worker thread
+@pytest.mark.parametrize(
+    ("outcome", "expected_status", "notice"),
+    [
+        ("accepted", "sent", "Email resent to Team 1 (new@example.edu, coach@example.edu)."),
+        ("refused", "failed", "Email was not sent: (554,"),
+        ("unconfirmed", "pending", "Email submission was not confirmed. Check delivery before resending."),
+        ("unrecorded", "pending", "The mail backend accepted the email, but the result could not be fully recorded."),
+        ("incomplete", "sent", "The mail backend accepted the email, but the result could not be fully recorded."),
+    ],
+)
+def test_resending_to_one_team_records_the_outcome(
+    gold_team_user, current_event, team_1, outcome, expected_status, notice
+):
+    from registration.models import School
+
+    from team.models import SchoolInfo
+
+    school_info = SchoolInfo.objects.create(
+        team=team_1,
+        school=School.for_name("School 1"),
+        contact_email="old@example.edu",
+        secondary_email="previous@example.edu",
+        password="test-password",
+    )
+    packet = _packet(current_event)
+    dist = PacketDistribution.objects.create(
+        packet=packet, team=team_1, email_status="failed", email_error_message="Earlier failure"
+    )
+    client = Client()
+    client.force_login(gold_team_user)
+
+    with (
+        patch("packets.services.EmailMultiAlternatives") as email,
+        patch("packets.services.enable_team_account"),
+        patch.object(
+            PacketDistribution, "mark_as_sent", autospec=True, side_effect=PacketDistribution.mark_as_sent
+        ) as record_sent,
+        patch.object(Packet, "complete_if_done", autospec=True, side_effect=Packet.complete_if_done) as complete,
+    ):
+        send = email.return_value.send
+        send.return_value = 1
+        if outcome == "refused":
+            send.side_effect = SMTPDataError(554, b"Message rejected")
+        elif outcome == "unconfirmed":
+            send.side_effect = TimeoutError("Relay timed out")
+        elif outcome == "unrecorded":
+            record_sent.side_effect = DatabaseError("Could not record the send")
+        elif outcome == "incomplete":
+            complete.side_effect = DatabaseError("Could not complete the packet")
+
+        response = client.post(
+            reverse("packet_resend_team", args=[packet.pk, team_1.pk]),
+            {"primary_email": "new@example.edu", "secondary_email": "coach@example.edu"},
+            follow=True,
+        )
+        if expected_status == "pending":
+            retry = list(PacketDistributionService().stream_resend(packet, "pending"))
+            assert json.loads(retry[-1])["message"] == "No pending distributions eligible for retry"
+            assert b"Retry Pending" not in response.content
+
+    send.assert_called_once_with(fail_silently=False)
+    assert email.call_args.kwargs["to"] == ["new@example.edu", "coach@example.edu"]
+    assert notice in response.content.decode()
+    school_info.refresh_from_db()
+    assert (school_info.contact_email, school_info.secondary_email) == ("new@example.edu", "coach@example.edu")
+    dist.refresh_from_db()
+    assert dist.email_status == expected_status
+    if expected_status == "pending":
+        assert "Check delivery before resending." in dist.email_error_message
+        assert dist.email_error_message in response.content.decode()
+    else:
+        assert dist.email_error_message == ("(554, b'Message rejected')" if expected_status == "failed" else "")
+    assert dist.email_sent_to == ("new@example.edu, coach@example.edu" if expected_status == "sent" else "")
+
+
 def test_resending_with_no_open_event_says_no_event_is_open(current_event):
     from packets.services import check_resendable
 
@@ -266,6 +344,7 @@ def test_the_admin_retry_records_a_repeat_failure(current_event, team_1):
     assert (dist.email_status, dist.email_error_message) == ("failed", "Mail server down")
 
 
+@pytest.mark.django_db(transaction=True)  # the worker must see the failed row to claim it
 def test_the_admin_retry_resends_only_the_selected_failed_emails(current_event, team_1):
     from team.models import Team
 
@@ -276,8 +355,9 @@ def test_the_admin_retry_resends_only_the_selected_failed_emails(current_event, 
 
     with patch.object(PacketDistributionService, "send_packet_email") as send:
         said = _admin_retry(chosen)
+        join_detached_runs()
 
-    assert [(call.args[0].pk, call.args[0].email_status) for call in send.call_args_list] == [(chosen.pk, "pending")]
+    assert [call.args[0].pk for call in send.call_args_list] == [chosen.pk]
     assert "Rules" in said[0]
 
 
@@ -318,7 +398,7 @@ def test_two_overlapping_resends_send_each_email_once(current_event, team_1):
 
     with (
         patch.object(QuerySet, "update", update),
-        patch.object(PacketDistributionService, "send_packet_email", side_effect=lambda dist: sent.append(dist.pk)),
+        patch.object(PacketDistributionService, "send_packet_email", side_effect=lambda dist, _: sent.append(dist.pk)),
     ):
         list(PacketDistributionService().stream_resend(packet, "failed"))
 

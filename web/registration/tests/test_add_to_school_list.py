@@ -49,17 +49,29 @@ def _holders():
 
 def test_new_schools_get_their_teams_and_existing_schools_keep_theirs(event, teams):
     _school_on(teams[0], "School One")
-    Team.objects.filter(team_number=3).update(team_name="Old Name")
+    Team.objects.filter(team_number__in=[3, 4]).update(team_name="Old Name")
+    Team.objects.filter(team_number=4).update(is_active=True)
+    rows = [
+        _row(3, "School Two"),
+        SchoolListRow(4, "School Three", "coach@example.edu", "backup@example.edu", "Contact the coach first."),
+    ]
 
-    counts = add_to_school_list(event, [_row(3, "School Two")], "gold")
+    counts = add_to_school_list(event, rows, "gold")
 
-    assert counts == {"created": 1, "activated": 1}
-    assert _holders() == {1: "School One", 3: "School Two"}
+    assert counts == {"created": 2, "activated": 1}
+    assert _holders() == {1: "School One", 3: "School Two", 4: "School Three"}
     assert dict(event.team_assignments.values_list("team__team_number", "school__name")) == _holders()
-    team_3 = Team.objects.get(team_number=3)
-    assert team_3.is_active
-    assert team_3.team_name == default_team_name(3)
-    assert SchoolInfo.objects.get(team=team_3).updated_by == "gold"
+    for team in Team.objects.filter(team_number__in=[3, 4]):
+        assert team.is_active
+        assert team.team_name == default_team_name(team.team_number)
+    info = SchoolInfo.objects.get(team=teams[3])
+    assert (info.contact_email, info.secondary_email, info.notes, info.updated_by) == (
+        "coach@example.edu",
+        "backup@example.edu",
+        "Contact the coach first.",
+        "gold",
+    )
+    assert event.team_assignments.get(team=teams[3]).registration is None
 
 
 def test_adding_never_touches_existing_teams_names_or_assignments(event, teams):

@@ -1,7 +1,9 @@
 """Admin commands for team management."""
 
+import asyncio
 import logging
 import re
+from collections.abc import Iterable
 from typing import cast
 
 import discord
@@ -9,11 +11,7 @@ from asgiref.sync import sync_to_async
 from discord import app_commands
 from discord.ext import commands
 
-from bot.discord_manager import (
-    TeamInfrastructureError,
-    delete_team_infrastructure,
-    recreate_team_infrastructure,
-)
+from bot.discord_manager import delete_team_infrastructure
 from bot.permissions import permission_check
 from bot.role_sync import sync_member_roles
 from bot.utils import (
@@ -26,13 +24,33 @@ from bot.utils import (
     send_lines,
 )
 from core.authentik_utils import Changed, Refused, parse_team_range, reset_team
-from core.models import AuditLog, CompetitionConfig
+from core.models import AuditLog, CompetitionConfig, QueuedTask
+from core.queued_tasks import SetupTeamInfrastructure
 from core.services.linking import ADMIN_UNLINK, TEAM_REMOVED, unlink_discord_links, unlink_teams
 from core.team_accounts import SEVERAL_ACCOUNTS
 from core.utils import run_blocking, shorten
 from team.models import MAX_TEAMS, DiscordLink, Team, UnassignedActivationError
 
 logger = logging.getLogger(__name__)
+
+_RECREATE_WAIT_SECONDS = 300
+
+
+async def _recreate_results(task_ids: Iterable[int]) -> dict[int, QueuedTask]:
+    """Wait for final outcomes without cancelling any queued work when the interaction stops waiting."""
+    pending = set(task_ids)
+    finished = {}
+    try:
+        async with asyncio.timeout(_RECREATE_WAIT_SECONDS):
+            while pending:
+                async for task in QueuedTask.objects.filter(pk__in=pending, status__in=("completed", "failed")):
+                    finished[task.pk] = task
+                    pending.remove(task.pk)
+                if pending:
+                    await asyncio.sleep(1)
+    except TimeoutError:
+        pass
+    return finished
 
 
 class AdminTeamsCog(commands.Cog):
@@ -376,58 +394,72 @@ class AdminTeamsCog(commands.Cog):
             await interaction.followup.send(f"Error: {e}", ephemeral=True)
             return
 
-        guild = interaction.guild
-
-        results = []
-        success_count = 0
-        failed_count = 0
-
-        for team_number in team_numbers:
-            team = await Team.objects.filter(team_number=team_number).afirst()
-            if not team:
-                results.append(f"Team {team_number:02d}: not found")
-                failed_count += 1
-                continue
-
-            try:
-                _deleted, category = await recreate_team_infrastructure(
-                    guild, team, f"Bulk recreate by {interaction.user}", bot=self.bot
+        actor = str(interaction.user)
+        existing = {
+            n async for n in Team.objects.filter(team_number__in=team_numbers).values_list("team_number", flat=True)
+        }
+        tasks = {}
+        for number in team_numbers:
+            if number in existing:
+                queued = await sync_to_async(QueuedTask.enqueue)(
+                    SetupTeamInfrastructure(team_number=number, recreate=True, requested_by=actor)
                 )
-            except TeamInfrastructureError as e:
-                results.append(f"Team {team_number:02d}: failed to recreate: {e}")
+                if queued:
+                    tasks[number] = queued[0].pk
+
+        finished = await _recreate_results(tasks.values())
+        results = []
+        success_count = failed_count = pending_count = 0
+        for number in team_numbers:
+            task_id = tasks.get(number)
+            if number not in existing:
+                outcome = "not found"
                 failed_count += 1
-            else:
-                results.append(f"Team {team_number:02d}: recreated (role and {len(category.channels)} channels)")
+            elif task_id is None:
+                outcome = "could not queue recreation"
+                failed_count += 1
+            elif (task := finished.get(task_id)) is None:
+                outcome = f"still queued or running (task #{task_id})"
+                pending_count += 1
+            elif task.status == "completed":
+                outcome = "recreated"
+                if task.result is not None:
+                    outcome += f" (role and {task.result['channel_count']} channels)"
                 success_count += 1
+            else:
+                outcome = f"failed to recreate: {task.error_message}"
+                failed_count += 1
+            results.append(f"Team {number:02d}: {outcome}")
 
         await AuditLog.objects.acreate(
             action="teams_recreated",
-            admin_user=str(interaction.user),
+            admin_user=actor,
             target_entity="teams",
             target_id=0,
             details={
                 "team_numbers": team_numbers,
                 "success_count": success_count,
                 "failed_count": failed_count,
+                "pending_count": pending_count,
                 "total_count": len(team_numbers),
             },
         )
+
+        summary = f"**Team Recreation Results**\n\nRecreated: {success_count}/{len(team_numbers)}"
+        if failed_count:
+            summary += f"\nFailed: {failed_count}/{len(team_numbers)}"
+        if pending_count:
+            summary += f"\nStill queued or running: {pending_count}/{len(team_numbers)}"
+        await send_lines(interaction, summary, results, title="Details", filename="results.txt")
 
         await log_to_ops_channel(
             self.bot,
             f"Team Infrastructure Recreate by {interaction.user.mention}\n"
             f"• Teams: {teams}\n"
             f"• Success: {success_count}\n"
-            f"• Failed: {failed_count}",
+            f"• Failed: {failed_count}\n"
+            f"• Still queued or running: {pending_count}",
         )
-
-        summary = "**Team Recreation Results**\n\n"
-        summary += f"Recreated: {success_count}/{len(team_numbers)}\n"
-        if failed_count > 0:
-            summary += f"Failed: {failed_count}/{len(team_numbers)}\n"
-        summary += "\n"
-
-        await send_lines(interaction, summary.rstrip(), results, title="Details", filename="results.txt")
 
 
 async def setup(bot: commands.Bot) -> None:

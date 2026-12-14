@@ -9,11 +9,13 @@ from django.conf import settings
 
 from bot.discord_manager import (
     TeamInfrastructureError,
+    TeamRecreateState,
     delete_team_infrastructure,
     guest_role_permissions,
     recreate_team_infrastructure,
     setup_team_infrastructure,
 )
+from core.task_queue import TaskProgress
 from team.models import Team
 
 
@@ -625,10 +627,12 @@ async def test_recreating_never_reuses_what_it_just_deleted_while_the_cache_stil
     old_category.channels = []
     guild.get_channel = MagicMock(side_effect=lambda cid: next((c for c in guild.categories if c.id == cid), None))
 
-    deleted, category = await recreate_team_infrastructure(guild, team, reason="recreate")
+    progress = TaskProgress.in_memory(TeamRecreateState())
+    category = await recreate_team_infrastructure(guild, team, reason="recreate", progress=progress)
 
     await team.arefresh_from_db()
-    assert deleted == ["category", "role"]
+    old_category.delete.assert_awaited_once()
+    old_role.delete.assert_awaited_once()
     assert category is not old_category
     assert team.discord_category_id == category.id != old_category.id
     assert team.discord_role_id not in (None, old_role.id)

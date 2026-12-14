@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 from django.contrib.auth.models import User
+from django.core import mail
 from django.db import connection, transaction
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
@@ -17,6 +18,7 @@ from packets.services import PacketDistributionService, begin_distribution
 from scoring.models import InjectScore, ServiceScore
 
 from core.models import UserGroups
+from core.tests.detached import join_detached_runs
 from registration.models import Event, EventRosterLockedError, Season
 from registration.services import (
     ImportBlockedError,
@@ -301,22 +303,27 @@ def test_resending_failed_emails_takes_the_lock(_send, team):
     _assert_locks_before_reading_the_open_event(queries)
 
 
-@patch.object(PacketDistributionService, "send_packet_email")
-def test_the_admin_retry_takes_the_lock(_send, team, django_capture_on_commit_callbacks):
+@pytest.mark.django_db(transaction=True)
+@patch("packets.services.enable_team_account")
+def test_the_admin_retry_takes_the_lock(_enable, team):
     packet = _sent_packet(team)
+    school_info = team.school_info
+    school_info.password = "test-password"
+    school_info.save(update_fields=["password"])
     admin = User.objects.create(username="admin")
     UserGroups.objects.update_or_create(user=admin, defaults={"groups": ["WCComps_Discord_Admin"], "authentik_id": "x"})
     client = Client()
     client.force_login(admin)
 
-    with CaptureQueriesContext(connection) as queries, django_capture_on_commit_callbacks(execute=True):
+    with CaptureQueriesContext(connection) as queries:
         client.post(
             reverse("admin:packets_packetdistribution_changelist"),
             {"action": "retry_failed_emails", "_selected_action": [packet.distributions.get().pk]},
         )
+    join_detached_runs()
 
     _assert_locks_before_reading_the_open_event(queries)
-    assert _send.called
+    assert [message.to for message in mail.outbox] == [["c@example.edu"]]
 
 
 def test_adding_schools_takes_the_lock(team):

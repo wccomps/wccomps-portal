@@ -312,11 +312,16 @@ class TestTaskRetry:
         self, mock_bot_with_guild: Any, test_team: Team
     ) -> None:
         task = await QueuedTask.objects.acreate(
-            task_type="setup_team_infrastructure", payload={"team_number": test_team.team_number, "recreate": True}
+            task_type="setup_team_infrastructure",
+            payload={"team_number": test_team.team_number, "recreate": True, "requested_by": "rebuild-admin"},
         )
         processor = DiscordQueueProcessor(mock_bot_with_guild)
-        processor._guild = MagicMock(return_value=MagicMock())
-        setup = AsyncMock(side_effect=[RuntimeError("Discord down"), MagicMock()])
+        guild = MagicMock(spec=discord.Guild)
+        guild.get_role.return_value = MagicMock(spec=discord.Role, id=1001)
+        guild.get_channel.return_value = MagicMock(spec=discord.CategoryChannel, id=2001)
+        processor._guild = MagicMock(return_value=guild)
+        category = MagicMock(spec=discord.CategoryChannel, channels=[MagicMock(), MagicMock()])
+        setup = AsyncMock(side_effect=[RuntimeError("Discord down"), category])
 
         with (
             patch("bot.discord_manager.setup_team_infrastructure", setup),
@@ -329,7 +334,11 @@ class TestTaskRetry:
 
         await task.arefresh_from_db()
         assert task.status == "completed"
-        delete.assert_awaited_once()
+        assert task.result == {"channel_count": 2}
+        delete.assert_awaited_once_with(
+            guild, test_team, reason=f"Team {test_team.team_number} infrastructure recreate by rebuild-admin"
+        )
+        assert setup.await_args.kwargs["gone"] == {1001, 2001}
 
     async def test_member_sync_for_someone_not_in_the_guild_completes_without_syncing(
         self, mock_bot_with_guild: Any

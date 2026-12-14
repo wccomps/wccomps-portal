@@ -181,8 +181,6 @@ def definition_line(cls: type, name: str) -> str:
 FIELD_EXCEPTIONS = {
     "team.LinkAttempt.failure_reason": "Audit trail: linking records why an attempt failed, for admins to read in the "
     "Django admin",
-    "registration.TeamRegistration.rejection_reason": "The reject form requires a reason and stores it, for admins to "
-    "read in the Django admin; no portal page shows it",
 }
 
 
@@ -263,8 +261,6 @@ CODE_EXCEPTIONS = {
     "*:list_filter": DJANGO_ADMIN_OPTION,
     "*:list_select_related": DJANGO_ADMIN_OPTION,
     "*:search_fields": DJANGO_ADMIN_OPTION,
-    "*:autocomplete_fields": DJANGO_ADMIN_OPTION,
-    "*:filter_horizontal": DJANGO_ADMIN_OPTION,
     "*:fieldsets": DJANGO_ADMIN_OPTION,
     "*:inlines": DJANGO_ADMIN_OPTION,
     "*:extra": DJANGO_ADMIN_OPTION,
@@ -370,7 +366,6 @@ URL_EXCEPTIONS = {
     "home": "The site root (/), requested when someone opens the portal domain",
     "admin:login": "The Django admin's own login page: Django links it (AuthentikAdminSite overrides the view to "
     "refuse a signed-in non-admin)",
-    "admin:scoring_servicescore_delete": "Django admin links to Delete from the imported service score change form",
     "health_check": "The Kubernetes readiness probe and the uptime probe request /health/ by path",
     "livez": "Liveness probe (docker-compose.yml healthcheck, the Kubernetes deployment), requested by path",
     "oauth_callback": "Authentik redirects here after login (core/oauth.py sends the path as redirect_uri)",

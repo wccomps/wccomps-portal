@@ -93,6 +93,9 @@ def test_each_sync_reads_the_injects_afresh_not_from_the_page_cache(monkeypatch)
         assert ScoringTemplate.objects.get().inject_max == Decimal("100")
         answers["/api/injects"] = [{"ID": 1, "Title": "Inject 00 (250 pts)", "Description": ""}]
         sync_quotient_metadata()
+        assert ScoringTemplate.objects.get().inject_max == Decimal("250")
+        answers["/api/injects"] = [{"ID": 1, "Title": "Inject 00 (unannounced points)", "Description": ""}]
+        sync_quotient_metadata()
 
     assert ScoringTemplate.objects.get().inject_max == Decimal("250")
 

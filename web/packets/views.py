@@ -229,12 +229,9 @@ def packet_resend_team(request: HttpRequest, packet_id: int, team_id: int) -> Ht
     secondary_email = form.cleaned_data.get("secondary_email", "")
 
     recipients = ", ".join(filter(None, [primary_email, secondary_email]))
-    try:
-        if refusal := PacketDistributionService().resend_to_team(packet, team, primary_email, secondary_email):
-            messages.error(request, refusal)
-        else:
-            messages.success(request, f"Email resent to Team {team.team_number} ({recipients}).")
-    except Exception as e:
-        messages.error(request, f"Failed to resend to Team {team.team_number}: {e}")
+    if error := PacketDistributionService().resend_to_team(packet, team, primary_email, secondary_email):
+        messages.error(request, error)
+    else:
+        messages.success(request, f"Email resent to Team {team.team_number} ({recipients}).")
 
     return redirect("packet_detail", packet_id=packet_id)
