@@ -14,7 +14,7 @@ pytestmark = pytest.mark.django_db
 def test_a_failed_infrastructure_fetch_keeps_metadata_but_publishes_a_fresh_inject_max():
     from quotient.client import Inject
 
-    ScoringTemplate.objects.create(inject_max=100)
+    ScoringTemplate.objects.update(inject_max=100)
     QuotientMetadataCache.objects.create(boxes=[{"name": "web", "ip": "10.0.0.5"}], services=[{"name": "web:http"}])
 
     with patch("scoring.quotient_sync.QuotientClient") as client:
@@ -31,7 +31,7 @@ def test_a_failed_infrastructure_fetch_keeps_metadata_but_publishes_a_fresh_inje
 def test_unstorable_infrastructure_is_reported_without_discarding_the_fresh_inject_max():
     from quotient.client import Inject, QuotientBox, QuotientInfrastructure
 
-    ScoringTemplate.objects.create(inject_max=100)
+    ScoringTemplate.objects.update(inject_max=100)
     QuotientMetadataCache.objects.create(boxes=[{"name": "web", "ip": "10.0.0.5", "services": []}])
 
     with patch("scoring.quotient_sync.QuotientClient") as client:
@@ -46,7 +46,7 @@ def test_unstorable_infrastructure_is_reported_without_discarding_the_fresh_inje
     assert ScoringTemplate.objects.get().inject_max == Decimal("255")
 
 
-def test_first_scoring_setup_directs_gold_to_refresh_the_inject_max(admin_user):
+def test_gold_can_refresh_the_inject_max_before_visiting_scoring_setup(admin_user):
     from django.test import Client
     from django.urls import reverse
     from quotient.client import Inject
@@ -59,13 +59,6 @@ def test_first_scoring_setup_directs_gold_to_refresh_the_inject_max(admin_user):
         client.return_value.get_infrastructure.return_value = None
         client.return_value.get_injects.return_value = [Inject(inject_id=1, title="Web (255 pts)", description="")]
 
-        with pytest.raises(ValueError, match="Failed to retrieve infrastructure"):
-            sync_quotient_metadata()
-        assert not ScoringTemplate.objects.exists()
-
-        page = browser.get(reverse("scoring:scoring_config"))
-        assert b"open Competition setup and select Sync Now under Scoring engine (Quotient)" in page.content
-
         response = browser.post(reverse("admin_competition_action"), {"action": "sync_quotient"})
         assert response.json()["success"] is False  # infrastructure is still unavailable
         assert "Inject maximum set to 255" in response.json()["message"]
@@ -77,9 +70,7 @@ def test_first_scoring_setup_directs_gold_to_refresh_the_inject_max(admin_user):
 def test_metadata_sync_derives_inject_max():
     from quotient.client import Inject
 
-    ScoringTemplate.objects.create(
-        service_weight=Decimal("40"), inject_weight=Decimal("40"), orange_weight=Decimal("20"), inject_max=Decimal("1")
-    )
+    ScoringTemplate.objects.update(inject_max=Decimal("1"))
     infra = MagicMock(boxes=[])
     injects = [
         Inject(inject_id=1, title="Inject 00 (100 pts)", description=""),
@@ -91,7 +82,7 @@ def test_metadata_sync_derives_inject_max():
         client.return_value.get_injects.return_value = injects
         sync_quotient_metadata()
 
-    assert ScoringTemplate.objects.first().inject_max == Decimal("255")
+    assert ScoringTemplate.objects.get().inject_max == Decimal("255")
 
 
 @pytest.fixture
@@ -109,9 +100,7 @@ def test_each_sync_reads_the_injects_afresh_not_from_the_page_cache(monkeypatch)
     import httpx
     from quotient.client import QuotientClient
 
-    ScoringTemplate.objects.create(
-        service_weight=Decimal("40"), inject_weight=Decimal("40"), orange_weight=Decimal("20"), inject_max=Decimal("1")
-    )
+    ScoringTemplate.objects.update(inject_max=Decimal("1"))
     answers = {
         "/api/metadata": {"boxes": []},
         "/api/injects": [{"ID": 1, "Title": "Inject 00 (100 pts)", "Description": ""}],

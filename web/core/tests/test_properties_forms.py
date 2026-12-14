@@ -183,7 +183,7 @@ def world(db: Any, create_user_with_groups: Callable[..., User]) -> World:
     incident = IncidentReport.objects.create(
         team=teams[0], source_ip="10.0.0.9", attack_detected_at=timezone.now(), attack_description="Seen"
     )
-    template = ScoringTemplate.objects.first() or ScoringTemplate.objects.create()
+    template = ScoringTemplate.objects.get()
     registration = TeamRegistration.objects.create(school_name="Registered School")
     check = OrangeCheck.objects.create(title="Phones", description="", max_points=10)
     pending = OrangeAssignment.objects.create(orange_check=check, user=user, team=teams[0])

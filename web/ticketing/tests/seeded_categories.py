@@ -6,7 +6,7 @@ from typing import Any
 from django.apps import apps
 from django.core.management.color import no_style
 from django.db import connection
-from scoring.models import AttackType
+from scoring.models import AttackType, ScoringTemplate
 
 from ticketing.models import TicketCategory
 
@@ -60,3 +60,5 @@ def restore_migration_seeds(app_config: Any, **_: Any) -> None:
         ensure_seeded_categories()
     elif app_config.name == "scoring":
         ensure_seeded_attack_types()
+        if not ScoringTemplate.objects.exists():
+            ScoringTemplate.objects.create()

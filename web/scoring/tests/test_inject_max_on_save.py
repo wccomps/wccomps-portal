@@ -17,7 +17,7 @@ pytestmark = pytest.mark.django_db
 def test_cached_grading_does_not_replace_the_refreshed_max(gold_team_user, django_capture_on_commit_callbacks):
     cached_inject = Inject(inject_id=1, title="Recon report (150 pts)", description="")
     Team.objects.create(team_number=1, team_name="T1", is_active=True)
-    template = ScoringTemplate.objects.create(inject_max=Decimal("250"))
+    ScoringTemplate.objects.update(inject_max=Decimal("250"))
     client = Client()
     client.force_login(gold_team_user)
 
@@ -33,5 +33,4 @@ def test_cached_grading_does_not_replace_the_refreshed_max(gold_team_user, djang
     grade = InjectScore.objects.get(team__team_number=1)
     assert grade.points_awarded == Decimal("120")
     assert grade.max_points == Decimal("150")
-    template.refresh_from_db()
-    assert template.inject_max == Decimal("250")
+    assert ScoringTemplate.objects.get().inject_max == Decimal("250")

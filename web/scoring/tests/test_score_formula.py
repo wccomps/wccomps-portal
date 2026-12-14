@@ -40,8 +40,8 @@ def _inject(team: Team, inject_id: str, points: str) -> InjectScore:
     )
 
 
-def _template(service: str, inject: str, orange: str, service_max: str, inject_max: str) -> ScoringTemplate:
-    return ScoringTemplate.objects.create(
+def _template(service: str, inject: str, orange: str, service_max: str, inject_max: str) -> None:
+    ScoringTemplate.objects.update(
         service_weight=Decimal(service),
         inject_weight=Decimal(inject),
         orange_weight=Decimal(orange),

@@ -208,7 +208,7 @@ CASES = [
     ViewCase(
         "scoring:scoring_config",
         GOLD,
-        post=lambda w: form_fields(ScoringTemplateForm(instance=ScoringTemplate.objects.first())),
+        post=lambda w: form_fields(ScoringTemplateForm(instance=ScoringTemplate.objects.get())),
         idempotent=(ScoringTemplate,),
     ),
     ViewCase("scoring:sync_scores", GOLD, patches=_scores),

@@ -444,7 +444,7 @@ def test_valid_saved_subset_keeps_ranks_unranked_card_and_writer_rounding(stoppe
     event, _, batch = stopped
     Team.objects.filter(team_number__in=[1, 41]).update(is_active=True)
     team = Team.objects.get(team_number=1)
-    ScoringTemplate.objects.create(service_max=300, inject_max=401)
+    ScoringTemplate.objects.update(service_max=300, inject_max=401)
     OrangeCheck.objects.create(title="Synthetic category maximum", max_points=100)
     OrangeTeamScore.objects.create(
         team=team, description="Synthetic fractional check", points_awarded=1, is_approved=True

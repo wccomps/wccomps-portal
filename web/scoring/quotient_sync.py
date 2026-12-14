@@ -375,9 +375,7 @@ def sync_service_scores(user: User | None = None) -> ServiceSyncResult:
                     "Reconcile those checks in Quotient with the event roster, then sync again. "
                     "The previous service scores and maximum were kept."
                 )
-            template = ScoringTemplate.objects.select_for_update().first()
-            if template is None:
-                raise ValueError("Open Scoring setup before importing service scores.")
+            template = ScoringTemplate.objects.select_for_update().earliest("pk")
             service_max = _service_cohort(export_data, teams)
             _check_storable(ScoringTemplate(service_max=service_max), "the service maximum")
             check_legacy_service_scale(event_id, template, service_max)

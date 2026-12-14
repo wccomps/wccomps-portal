@@ -13,8 +13,8 @@ from registration.models import Event, EventResult
 
 from core.models import AuditLog, CompetitionConfig
 from core.services.competition import run_lock
-from scoring.calculator import _template, compute_standings
-from scoring.models import ServiceCorrection, ServiceCorrectionBatch
+from scoring.calculator import compute_standings
+from scoring.models import ScoringTemplate, ServiceCorrection, ServiceCorrectionBatch
 from scoring.service_corrections import (
     MANIFEST_LIMIT,
     Credit,
@@ -170,7 +170,9 @@ class Command(BaseCommand):
                 cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             CompetitionConfig.locked()
             teams = self._checked_teams(event_id, service, sources)
-            if expect_service_max is not None and _template().service_max != expect_service_max:
+            if expect_service_max is not None and (
+                ScoringTemplate.objects.values_list("service_max", flat=True).earliest("pk") != expect_service_max
+            ):
                 raise ValueError("The portal service maximum does not match the expected denominator.")
             batches = ServiceCorrectionBatch.objects.filter(event_id=event_id)
             if batch := batches.filter(service_name=service, ruling=ruling).first():
