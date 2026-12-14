@@ -136,62 +136,12 @@ class TestCommandRegistration:
             if cog_info["cog_class"]:
                 assert cog_info["cog_class"] in bot.cogs, f"Cog {cog_info['cog_class']} from {cog_module} not loaded"
 
-    async def test_02_admin_group_registered(self, bot_with_cogs) -> None:
-        """Test that the admin command groups are registered."""
-        bot = bot_with_cogs
-
-        # Check that separate admin groups exist (admin, teams, tickets, competition)
-        commands_list = bot.tree.get_commands()
-        admin_group = next((cmd for cmd in commands_list if cmd.name == "admin"), None)
-        teams_group = next((cmd for cmd in commands_list if cmd.name == "teams"), None)
-        tickets_group = next((cmd for cmd in commands_list if cmd.name == "tickets"), None)
-        competition_group = next((cmd for cmd in commands_list if cmd.name == "competition"), None)
-
-        assert admin_group is not None, "Admin group not found in command tree"
-        assert teams_group is not None, "Teams group not found in command tree"
-        assert tickets_group is not None, "Tickets group not found in command tree"
-        assert competition_group is not None, "Competition group not found in command tree"
-
-        assert isinstance(admin_group, discord.app_commands.Group), "Admin command is not a group"
-        assert isinstance(teams_group, discord.app_commands.Group), "Teams command is not a group"
-        assert isinstance(tickets_group, discord.app_commands.Group), "Tickets command is not a group"
-        assert isinstance(competition_group, discord.app_commands.Group), "Competition command is not a group"
-
-    async def test_03_admin_group_has_commands(self, bot_with_cogs) -> None:
-        """Test that admin groups have commands registered."""
-        bot = bot_with_cogs
-
-        commands_list = bot.tree.get_commands()
-        admin_group = next((cmd for cmd in commands_list if cmd.name == "admin"), None)
-        teams_group = next((cmd for cmd in commands_list if cmd.name == "teams"), None)
-        tickets_group = next((cmd for cmd in commands_list if cmd.name == "tickets"), None)
-        competition_group = next((cmd for cmd in commands_list if cmd.name == "competition"), None)
-
-        assert admin_group is not None
-        assert teams_group is not None
-        assert tickets_group is not None
-        assert competition_group is not None
-
-        # Verify each group has commands
-        assert len(admin_group.commands) > 0, "Admin group exists but has no commands"
-        assert len(teams_group.commands) > 0, "Teams group exists but has no commands"
-        assert len(tickets_group.commands) > 0, "Tickets group exists but has no commands"
-        assert len(competition_group.commands) > 0, "Competition group exists but has no commands"
-
-    async def test_04_admin_subgroups_exist(self, bot_with_cogs) -> None:
-        """Test that command groups are flat (no nested subgroups needed)."""
-        bot = bot_with_cogs
-
-        # With the new structure, we have flat command groups (admin, teams, tickets, competition)
-        # No subgroups are expected, so this test just verifies the groups exist at top level
-        commands_list = bot.tree.get_commands()
-        group_names = [cmd.name for cmd in commands_list if isinstance(cmd, discord.app_commands.Group)]
-
-        # Verify all four expected groups are present
-        assert "admin" in group_names, "Admin group not found at top level"
-        assert "teams" in group_names, "Teams group not found at top level"
-        assert "tickets" in group_names, "Tickets group not found at top level"
-        assert "competition" in group_names, "Competition group not found at top level"
+    async def test_admin_commands_are_under_their_own_groups(self, bot_with_cogs: commands.Bot) -> None:
+        assert bot_with_cogs.tree.get_command("admin") is None
+        for name in ("teams", "tickets", "competition"):
+            group = bot_with_cogs.tree.get_command(name)
+            assert isinstance(group, discord.app_commands.Group)
+            assert group.commands
 
     async def test_05_user_commands_registered(self, bot_with_cogs) -> None:
         """Test that user-facing commands are registered."""

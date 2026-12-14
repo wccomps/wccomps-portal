@@ -153,7 +153,9 @@ the same Authentik, Nextcloud and Quotient credentials for its `/competition` an
 metadata sync to the worker, and the admin-only `/competition stop-competition` syncs the final scores from Quotient
 (`web/core/services/competition.py` `_run`). Schedule, controlled apps, member limits and broadcast composition go
 through Gold/admin web views (`web/core/admin_views/competition.py` `admin_competition_action`;
-`web/core/admin_views/broadcast.py` `admin_broadcast_action`). Web schedule edits and cancellations, controlled-app
+`web/core/admin_views/broadcast.py` `admin_broadcast_action`). Gold/admin may also preview Discord role changes or
+request a live sync through a CSRF-protected portal POST, which queues `SyncRoles` and records `role_sync_started`
+(`web/core/admin_views/broadcast.py` `admin_sync_roles_action`). Web schedule edits and cancellations, controlled-app
 changes and member-limit changes record an `ops_notice` and queue `LogToChannel` for configured Discord and Zulip
 ops destinations (`web/core/services/ops.py` `notify_ops`). The chat process holds no Proxmox or aweful-proxy
 credentials and never reaches either. Its Zulip runner polls an event

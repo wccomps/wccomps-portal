@@ -743,8 +743,9 @@ class TestStrandedTasks:
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
-async def test_handler_return_is_stored_as_result_and_payload_is_left_alone() -> None:
-    [task] = await sync_to_async(QueuedTask.enqueue)(SyncRoles(requested_by="ops", dry_run=True))
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_role_sync_records_results_and_notifies_ops(dry_run: bool) -> None:
+    [task] = await sync_to_async(QueuedTask.enqueue)(SyncRoles(requested_by="ops", dry_run=dry_run))
     stats = {
         "roles_added": 2,
         "roles_removed": 0,
@@ -752,18 +753,24 @@ async def test_handler_return_is_stored_as_result_and_payload_is_left_alone() ->
         "changes": ["+ alice"],
     }
 
+    guild, bot = MagicMock(), MagicMock()
     with (
-        patch("bot.role_sync.competition_guild", return_value=MagicMock()),
-        patch("bot.discord_queue.sync_roles", new=AsyncMock(return_value=stats)),
-        patch("bot.discord_queue.log_to_ops_channel", new=AsyncMock()),
+        patch("bot.discord_queue.competition_guild", return_value=guild),
+        patch("bot.discord_queue.sync_roles", new=AsyncMock(return_value=stats)) as sync,
+        patch("bot.discord_queue.log_to_ops_channel", new=AsyncMock()) as notify,
     ):
-        await DiscordQueueProcessor(MagicMock())._process_task(task)
+        await DiscordQueueProcessor(bot)._process_task(task)
 
+    sync.assert_awaited_once_with(guild, dry_run=dry_run)
+    notify.assert_awaited_once()
+    notified_bot, summary = notify.await_args.args
+    assert notified_bot is bot
+    assert ("[DRY RUN]" in summary) is dry_run
+    assert ("2 would be added" if dry_run else "2 added") in summary
     await task.arefresh_from_db()
     assert task.status == "completed"
-    assert task.payload == {"requested_by": "ops", "dry_run": True}
-    assert task.result["roles_added"] == 2
-    assert task.result["changes"] == ["+ alice"]
+    assert task.payload == {"requested_by": "ops", "dry_run": dry_run}
+    assert task.result == stats
 
 
 class TestCompetitionGuildLookup:
