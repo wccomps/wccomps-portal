@@ -1,19 +1,18 @@
-"""The packet admin can't set a packet's event or status: sending a packet records them."""
+"""Admin can control downloads but cannot rewrite mail settings or outcomes."""
 
+import csv
+import io
 from datetime import date
-from unittest.mock import patch
 
 import pytest
 from django.contrib.auth.models import User
-from django.contrib.messages import get_messages
-from django.core import mail
 from django.test import Client
 from django.urls import reverse
-from registration.models import Event, School, Season
+from registration.models import Event, Season
 
 from core.models import UserGroups
-from packets.models import Packet
-from team.models import SchoolInfo, Team
+from packets.models import Packet, PacketDistribution
+from team.models import Team
 
 pytestmark = pytest.mark.django_db
 
@@ -46,6 +45,8 @@ def test_the_change_page_has_no_event_or_status_input(staff_client):
         season=season, name="Inv", event_type="invitational", date=date(2026, 10, 3), is_active=True
     )
     packet = _packet()
+    team = Team.objects.create(team_number=1, team_name="Team 1")
+    dist = PacketDistribution.objects.create(packet=packet, team=team, email_error_message="Check delivery")
     url = reverse("admin:packets_packet_change", args=[packet.pk])
 
     page = staff_client.get(url).content.decode()
@@ -58,80 +59,105 @@ def test_the_change_page_has_no_event_or_status_input(staff_client):
             "filename": "p.pdf",
             "notes": "",
             "uploaded_by": "gold",
-            "send_via_email": "on",
-            "web_access_enabled": "on",
-            "distributions-TOTAL_FORMS": "0",
-            "distributions-INITIAL_FORMS": "0",
+            "send_via_email": "",
+            "distributions-TOTAL_FORMS": "1",
+            "distributions-INITIAL_FORMS": "1",
+            "distributions-0-id": dist.pk,
+            "distributions-0-email_status": "sent",
         },
     )
 
     assert 'name="event"' not in page
     assert 'name="status"' not in page
+    assert 'name="send_via_email"' not in page
+    assert 'name="distributions-0-email_status"' not in page
     assert response.status_code == 302
     packet.refresh_from_db()
+    dist.refresh_from_db()
     assert packet.title == "Renamed"
     assert packet.status == "draft"
+    assert packet.send_via_email
     assert packet.event is None
+    assert not packet.web_access_enabled
+    assert dist.web_access_enabled
+    assert (dist.email_status, dist.email_error_message) == ("pending", "Check delivery")
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("missing_address", [False, True])
-def test_distributing_from_admin_records_delivery_and_completion(staff_client, current_event, missing_address):
-    packet = _packet()
-    unselected = _packet("Unselected")
-    for number in (1, 2):
-        team = Team.objects.create(team_number=number, team_name=f"Team {number}", is_active=True)
-        SchoolInfo.objects.create(
-            team=team,
-            school=School.for_name(f"School {number}"),
-            contact_email="" if missing_address and number == 2 else f"team{number}@example.edu",
-            password="pw",
-        )
+def test_admin_can_control_team_downloads_without_rewriting_delivery(staff_client):
+    packet = _packet(status="distributing")
+    other_packet = _packet("Other")
+    team = Team.objects.create(team_number=1, team_name="Team 1")
+    other_team = Team.objects.create(team_number=2, team_name="Team 2")
+    dist = PacketDistribution.objects.create(packet=packet, team=team, email_error_message="Check delivery")
+    url = reverse("admin:packets_packetdistribution_change", args=[dist.pk])
 
-    with patch("packets.services.enable_team_account"):
-        response = staff_client.post(
-            reverse("admin:packets_packet_changelist"),
-            {"action": "distribute_now", "_selected_action": [packet.pk]},
-        )
+    page = staff_client.get(url).content.decode()
+    response = staff_client.post(
+        url,
+        {
+            "packet": other_packet.pk,
+            "team": other_team.pk,
+            "email_status": "sent",
+            "email_sent_to": "other@example.edu",
+            "email_error_message": "",
+            "downloaded_by": "someone",
+        },
+    )
 
     assert response.status_code == 302
-    warnings = [str(message) for message in get_messages(response.wsgi_request) if message.tags == "warning"]
-    assert warnings == ([f"{packet.title}: 1 email(s) had errors."] if missing_address else [])
+    assert "Check delivery" in page
+    assert 'name="web_access_enabled"' in page
+    assert 'name="email_status"' not in page
+    dist.refresh_from_db()
     packet.refresh_from_db()
-    unselected.refresh_from_db()
-    assert packet.event == current_event
-    assert packet.actual_distribution_time is not None
-    assert packet.status == ("distributing" if missing_address else "completed")
-    assert unselected.status == "draft"
-    first, second = packet.distributions.all()
-    assert (first.team.team_number, first.email_status) == (1, "sent")
-    assert second.team.team_number == 2
-    if missing_address:
-        assert second.email_status == "failed"
-        assert second.email_error_message == "No email address for team 2"
-    else:
-        assert second.email_status == "sent"
-    expected = [["team1@example.edu"]] if missing_address else [["team1@example.edu"], ["team2@example.edu"]]
-    assert sorted(message.to for message in mail.outbox) == expected
+    assert not dist.web_access_enabled
+    assert packet.web_access_enabled
+    assert (dist.packet_id, dist.team_id) == (packet.pk, team.pk)
+    assert (dist.email_status, dist.email_error_message, dist.email_sent_to) == ("pending", "Check delivery", "")
+    assert dist.downloaded_by == ""
+    assert staff_client.get(reverse("admin:packets_packetdistribution_add")).status_code == 403
+    assert staff_client.get(reverse("admin:packets_packetdistribution_delete", args=[dist.pk])).status_code == 403
 
 
-def test_marking_completed_completes_only_packets_being_sent(staff_client):
+@pytest.mark.parametrize(
+    ("admin_model", "action"),
+    [("packet", "distribute_now"), ("packet", "mark_as_completed"), ("packetdistribution", "retry_failed_emails")],
+)
+def test_retired_admin_actions_cannot_change_delivery(staff_client, current_event, admin_model, action):
     draft = _packet("Draft")
-    sending = _packet("Sending", status="distributing")
+    sending = _packet("Sending", status="distributing", event=current_event)
+    team = Team.objects.create(team_number=1, team_name="Team 1")
+    dist = PacketDistribution.objects.create(packet=sending, team=team, email_status="failed")
+    selected = [draft.pk, sending.pk] if admin_model == "packet" else [dist.pk]
+    url = reverse(f"admin:packets_{admin_model}_changelist")
+
+    response = staff_client.post(url, {"action": action, "_selected_action": selected}, follow=True)
+
+    assert f'value="{action}"' not in response.content.decode()
+    draft.refresh_from_db()
+    sending.refresh_from_db()
+    dist.refresh_from_db()
+    assert (draft.status, sending.status, dist.email_status) == ("draft", "distributing", "failed")
+
+
+def test_the_admin_can_export_the_recorded_results(staff_client):
+    packet = _packet(status="completed")
+    team = Team.objects.create(team_number=1, team_name="Team 1")
+    PacketDistribution.objects.create(packet=packet, team=team, email_status="sent", email_sent_to="team@example.edu")
 
     response = staff_client.post(
         reverse("admin:packets_packet_changelist"),
-        {"action": "mark_as_completed", "_selected_action": [draft.pk, sending.pk]},
-        follow=True,
+        {"action": "export_distribution_report", "_selected_action": [packet.pk]},
     )
 
-    draft.refresh_from_db()
-    sending.refresh_from_db()
-    assert draft.status == "draft"
-    assert sending.status == "completed"
-    content = response.content.decode()
-    assert "Marked 1 packet(s) as completed." in content
-    assert "Skipped Draft: only a packet being sent can be marked completed." in content
+    assert response.headers["Content-Type"] == "text/csv"
+    [row] = list(csv.DictReader(io.StringIO(response.content.decode())))
+    assert (row["Packet Title"], row["Team Number"], row["Email Status"], row["Email Sent To"]) == (
+        packet.title,
+        "1",
+        "sent",
+        "team@example.edu",
+    )
 
 
 def test_a_sent_packet_cannot_be_deleted(staff_client):

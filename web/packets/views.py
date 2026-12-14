@@ -105,7 +105,6 @@ def packets_list(request: HttpRequest) -> HttpResponse:
         "filtered": filtered,
         "sort_by": sort_by,
         "status_choices": Packet.STATUS_CHOICES,
-        "teams": Team.objects.filter(is_active=True).order_by("team_number"),
     }
 
     if request.headers.get("HX-Request"):
@@ -134,7 +133,7 @@ def upload_packet(request: HttpRequest) -> HttpResponse:
             request,
             f"Packet '{title}' uploaded successfully. Use 'Distribute' to send to all teams.",
         )
-        return redirect("packets_list")
+        return redirect("packet_detail", packet_id=packet.pk)
 
     return render(request, "packets/ops_upload_packet.html", {"form": form})
 

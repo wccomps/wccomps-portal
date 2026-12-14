@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Collection, Generator, Iterator
+from collections.abc import Generator, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from smtplib import (
     SMTPAuthenticationError,
@@ -186,13 +186,6 @@ def _claim_send(dist: PacketDistribution, contacts: tuple[str, str] | None) -> s
 
 
 class PacketDistributionService:
-    def distribute_packet(self, packet: Packet) -> int:
-        """Wait for admin distribution to finish and return the number of emails with errors."""
-        distributions = begin_distribution(packet)
-        if not distributions or not packet.send_via_email:
-            return 0
-        return sum(error is not None for _, error in self._parallel_send(distributions))
-
     def _team_password(self, team: Team) -> str:
         """The team account's password for this competition, setting a new one in Authentik on first use.
 
@@ -383,13 +376,11 @@ class PacketDistributionService:
             message = f"Distributed to {len(distributions)} teams" if distributions else "No teams to distribute to"
         yield ndjson_done(message, errors == 0)
 
-    def stream_resend(self, packet: Packet, status_filter: str, only: Collection[int] | None = None) -> Iterator[str]:
+    def stream_resend(self, packet: Packet, status_filter: str) -> Iterator[str]:
         if refusal := check_resendable(packet):
             yield ndjson_done(refusal, success=False)
             return
         matching = PacketDistribution.objects.filter(packet=packet, email_status=status_filter)
-        if only is not None:
-            matching = matching.filter(pk__in=only)
         if status_filter == "pending":
             matching = matching.filter(email_error_message="", packet__send_via_email=True)
         dists = list(matching.select_related("team"))
