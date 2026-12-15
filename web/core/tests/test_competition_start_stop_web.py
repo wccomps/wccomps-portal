@@ -42,6 +42,7 @@ def _post(client, action, **data):
 def test_start_streams_progress_and_posts_to_ops(admin_client):
     CompetitionConfig.objects.update_or_create(pk=1, defaults={"controlled_applications": ["scoring"]})
     event = _open_event()
+    _team_with_school()
     manager = MagicMock()
     manager.__enter__.return_value = manager
     manager.team_account.return_value = (True, "")
@@ -316,7 +317,7 @@ def test_later_eventless_results_can_be_recovered_into_an_unused_event(admin_cli
 
     assert "not recorded at any event yet" in page
     assert '@click="closeOutEvent"' in page
-    assert f'<option value="{recovered.pk}">Qualifier' in page
+    assert re.search(rf'<option value="{recovered.pk}" data-revision="[0-9a-f]+">Qualifier', page)
 
 
 def test_live_data_without_scores_points_at_advanced(admin_client, admin_user):
