@@ -72,6 +72,7 @@ def test_reset_team_keeps_the_password_up_and_hides_the_unlinked_members(live_se
                 page.get_by_role("button", name="Reset Team").click()
             page.get_by_text("Team-Pass-7!").wait_for()
             expect(page.get_by_text("It was saved to the school's record for packet resends.")).to_be_visible()
+            expect(page.get_by_text("It was not saved to a school record.")).to_be_hidden()
             page.clock.run_for(6000)
             assert page.get_by_text("Team-Pass-7!").is_visible(), (
                 "Reset Team used to reload after 3s, wiping the password"
