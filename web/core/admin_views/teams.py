@@ -98,28 +98,7 @@ def admin_team_action(request: HttpRequest, team_number: int) -> HttpResponse:
 
     action = form.cleaned_data["action"]
     if action in ("activate", "deactivate"):
-        target_active = action == "activate"
-        try:
-            Team.objects.filter(pk=team.pk).set_active(target_active)
-        except UnassignedActivationError as e:
-            raise BadRequest(str(e)) from e
-        for member_discord_id in DiscordLink.objects.filter(team=team, is_active=True).values_list(
-            "discord_id", flat=True
-        ):
-            QueuedTask.enqueue(SyncMemberRoles(discord_id=member_discord_id))
-        AuditLog.objects.create(
-            action="team_activated" if target_active else "team_deactivated",
-            admin_user=authentik_username,
-            target_entity="team",
-            target_id=team_number,
-            details={"team_name": team.team_name},
-        )
-        msg = (
-            f"Team {team_number} activated; its members get their team roles within a few minutes"
-            if target_active
-            else f"Team {team_number} deactivated; its members lose their team roles within a few minutes"
-        )
-        return JsonResponse({"success": True, "message": msg})
+        return _set_teams_active(team, action == "activate", authentik_username)
 
     elif action == "unlink_user":
         discord_id = form.cleaned_data.get("discord_id")
@@ -191,33 +170,49 @@ def admin_teams_bulk_action(request: HttpRequest) -> HttpResponse:
     action = form.cleaned_data["action"]
     team_numbers = form.cleaned_data["team_numbers"]
     if action in ("activate", "deactivate"):
-        target_active = action == "activate"
-        try:
-            updated = Team.objects.filter(team_number__in=team_numbers).set_active(target_active)
-        except UnassignedActivationError as e:
-            raise BadRequest(str(e)) from e
-        for discord_id in DiscordLink.objects.filter(team__team_number__in=team_numbers, is_active=True).values_list(
-            "discord_id", flat=True
-        ):
-            QueuedTask.enqueue(SyncMemberRoles(discord_id=discord_id))
-        AuditLog.objects.create(
-            action="teams_activated" if target_active else "teams_deactivated",
-            admin_user=authentik_username,
-            target_entity="teams",
-            target_id=0,
-            details={"team_numbers": team_numbers, "updated_count": updated},
-        )
-        msg = (
-            f"Activated {updated} teams; their members get their team roles within a few minutes"
-            if target_active
-            else f"Deactivated {updated} teams; their members lose their team roles within a few minutes"
-        )
-        return JsonResponse({"success": True, "message": msg})
+        return _set_teams_active(team_numbers, action == "activate", authentik_username)
 
     elif action == "recreate":
         return _recreate(team_numbers, authentik_username)
 
     raise BadRequest("Unknown action")
+
+
+@transaction.atomic
+def _set_teams_active(selection: Team | list[int], active: bool, actor: str) -> JsonResponse:
+    if isinstance(selection, Team):
+        teams = Team.objects.filter(pk=selection.pk)
+    else:
+        teams = Team.objects.filter(team_number__in=selection)
+    try:
+        updated = teams.set_active(active)
+    except UnassignedActivationError as e:
+        raise BadRequest(str(e)) from e
+
+    for discord_id in DiscordLink.objects.filter(team__in=teams, is_active=True).values_list("discord_id", flat=True):
+        QueuedTask.enqueue(SyncMemberRoles(discord_id=discord_id))
+
+    verb = "activated" if active else "deactivated"
+    roles = "get" if active else "lose"
+    details: dict[str, object]
+    if isinstance(selection, Team):
+        entity = "team"
+        target_id = selection.team_number
+        details = {"team_name": selection.team_name}
+        message = f"Team {target_id} {verb}; its members {roles} their team roles within a few minutes"
+    else:
+        entity = "teams"
+        target_id = 0
+        details = {"team_numbers": selection, "updated_count": updated}
+        message = f"{verb.capitalize()} {updated} teams; their members {roles} their team roles within a few minutes"
+    AuditLog.objects.create(
+        action=f"{entity}_{verb}",
+        admin_user=actor,
+        target_entity=entity,
+        target_id=target_id,
+        details=details,
+    )
+    return JsonResponse({"success": True, "message": message})
 
 
 @transaction.atomic

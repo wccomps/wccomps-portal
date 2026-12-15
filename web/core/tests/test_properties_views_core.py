@@ -164,7 +164,11 @@ CASES = [
     ViewCase(
         "admin_team_action",
         OPS,
-        post=lambda w: _fields(TeamActionForm(), discord_id=st.sampled_from([str(7_000_000_002), "1"])),
+        post=lambda w: _fields(
+            TeamActionForm(),
+            action=st.one_of(st.sampled_from(("activate", "deactivate")), hostile_text()),
+            discord_id=st.sampled_from([str(7_000_000_002), "1"]),
+        ),
         methods=("POST",),
     ),
     ViewCase("admin_broadcast", OPS),

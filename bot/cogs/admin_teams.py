@@ -11,22 +11,13 @@ from discord.ext import commands
 
 from bot.discord_manager import delete_team_infrastructure
 from bot.permissions import permission_check
-from bot.role_sync import sync_member_roles
-from bot.utils import (
-    DISCORD_EMBED_DESCRIPTION_CHAR_LIMIT,
-    DISCORD_EMBED_FIELD_CHAR_LIMIT,
-    add_field,
-    find_team,
-    fit_lines,
-    log_to_ops_channel,
-    send_lines,
-)
-from core.authentik_utils import Changed, Refused, parse_team_range, reset_team
-from core.models import AuditLog, CompetitionConfig
+from bot.utils import find_team, log_to_ops_channel, send_lines
+from core.authentik_utils import Changed, Refused, reset_team
+from core.models import AuditLog
 from core.services.linking import ADMIN_UNLINK, TEAM_REMOVED, unlink_discord_links, unlink_teams
 from core.team_accounts import SEVERAL_ACCOUNTS
-from core.utils import run_blocking, shorten
-from team.models import MAX_TEAMS, DiscordLink, Team, UnassignedActivationError
+from core.utils import run_blocking
+from team.models import MAX_TEAMS, DiscordLink, Team
 
 logger = logging.getLogger(__name__)
 
@@ -38,53 +29,6 @@ class AdminTeamsCog(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-
-    @teams_group.command(name="list", description="[ADMIN] List all teams with status")
-    @app_commands.check(permission_check("admin"))
-    async def admin_teams(self, interaction: discord.Interaction) -> None:
-        """List all teams with member counts."""
-        teams = [team async for team in Team.objects.with_active_member_count()]
-        max_members = (await sync_to_async(CompetitionConfig.get_config)()).max_team_members
-        team_statuses = [
-            f"#{team.team_number:02d} {team.team_name}: {team.get_member_count()}/{max_members} members"
-            for team in teams
-        ]
-
-        embed = discord.Embed(
-            title=f"Team Status ({len(team_statuses)} teams)",
-            description=fit_lines(team_statuses, DISCORD_EMBED_DESCRIPTION_CHAR_LIMIT) or "No teams",
-            color=discord.Color.blue(),
-        )
-
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
-    @teams_group.command(name="info", description="[ADMIN] Get detailed info about a specific team")
-    @app_commands.describe(team_number=f"Team number (1-{MAX_TEAMS})")
-    @app_commands.check(permission_check("admin"))
-    async def admin_team_info(self, interaction: discord.Interaction, team_number: int) -> None:
-        """Get detailed information about a team."""
-        team = await find_team(team_number)
-        if isinstance(team, str):
-            await interaction.response.send_message(team, ephemeral=True)
-            return
-
-        member_count = await team.members.filter(is_active=True).acount()
-        max_members = (await sync_to_async(CompetitionConfig.get_config)()).max_team_members
-        members = [m async for m in team.members.filter(is_active=True).select_related("user").order_by("linked_at")]
-
-        embed = discord.Embed(title=f"{team.team_name} Details", color=discord.Color.blue())
-        embed.add_field(name="Team Number", value=f"#{team.team_number}", inline=True)
-        embed.add_field(name="Members", value=f"{member_count}/{max_members}", inline=True)
-        add_field(embed, "Authentik Group", team.authentik_group or "(none)")
-
-        if members:
-            member_lines = [
-                f"• {shorten(m.discord_username, 40)} (ID: {m.discord_id}), via `{shorten(m.user.username, 40)}`"
-                for m in members
-            ]
-            add_field(embed, "Team Members", fit_lines(member_lines, DISCORD_EMBED_FIELD_CHAR_LIMIT))
-
-        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @teams_group.command(
         name="unlink",
@@ -271,89 +215,6 @@ class AdminTeamsCog(commands.Cog):
             case Refused():
                 pass
         await interaction.followup.send(response, ephemeral=True)
-
-    async def _set_teams_active(self, interaction: discord.Interaction, teams: str, *, active: bool) -> None:
-        await interaction.response.defer(ephemeral=True)
-
-        try:
-            team_numbers = parse_team_range(teams)
-        except ValueError as e:
-            await interaction.followup.send(f"Error: {e}", ephemeral=True)
-            return
-
-        already_state = "active" if active else "inactive"
-        verb = "activated" if active else "deactivated"
-        title_verb = "Activated" if active else "Deactivated"
-        noun = "Activation" if active else "Deactivation"
-
-        results = []
-        success_count = 0
-        for team_number in team_numbers:
-            team = await Team.objects.filter(team_number=team_number).afirst()
-            if not team:
-                results.append(f"Team {team_number:02d}: not found")
-                continue
-
-            try:
-                changed = await sync_to_async(Team.objects.filter(pk=team.pk, is_active=not active).set_active)(active)
-            except UnassignedActivationError as e:
-                results.append(str(e))
-                continue
-            if not changed:
-                results.append(f"Team {team_number:02d}: already {already_state}")
-                continue
-            if interaction.guild:
-                async for link in DiscordLink.objects.filter(team=team, is_active=True):
-                    member = interaction.guild.get_member(link.discord_id)
-                    if member:
-                        await sync_member_roles(interaction.guild, member)
-            results.append(f"Team {team_number:02d}: {verb}")
-            success_count += 1
-
-        await AuditLog.objects.acreate(
-            action=f"teams_{verb}",
-            admin_user=str(interaction.user),
-            target_entity="teams",
-            target_id=0,
-            details={
-                "team_numbers": team_numbers,
-                "success_count": success_count,
-                "total_count": len(team_numbers),
-            },
-        )
-
-        await log_to_ops_channel(
-            self.bot,
-            f"Team {noun} by {interaction.user.mention}\n"
-            f"• Teams: {teams}\n"
-            f"• {title_verb}: {success_count}/{len(team_numbers)}",
-        )
-
-        summary = f"**Team {noun} Results**\n\n{title_verb}: {success_count}/{len(team_numbers)}\n"
-        if not active:
-            summary += "Their members lose their team roles; reactivating restores them.\n"
-
-        await send_lines(interaction, summary.rstrip(), results, title="Details", filename="results.txt")
-
-    @teams_group.command(
-        name="activate",
-        description="[ADMIN] Activate multiple teams in database",
-    )
-    @app_commands.describe(teams="Team numbers (e.g., '1,3,5-10,15')")
-    @app_commands.check(permission_check("admin"))
-    async def admin_activate_teams(self, interaction: discord.Interaction, teams: str) -> None:
-        """Activate multiple teams in database (sets is_active=True)."""
-        await self._set_teams_active(interaction, teams, active=True)
-
-    @teams_group.command(
-        name="deactivate",
-        description="[ADMIN] Deactivate multiple teams in database",
-    )
-    @app_commands.describe(teams="Team numbers (e.g., '1,3,5-10,15')")
-    @app_commands.check(permission_check("admin"))
-    async def admin_deactivate_teams(self, interaction: discord.Interaction, teams: str) -> None:
-        """Deactivate multiple teams in database (sets is_active=False)."""
-        await self._set_teams_active(interaction, teams, active=False)
 
 
 async def setup(bot: commands.Bot) -> None:

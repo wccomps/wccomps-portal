@@ -10,16 +10,7 @@ from registration.models import Event
 
 from core.admin import PortalModelAdmin
 
-from .models import (
-    DiscordLink,
-    LinkAttempt,
-    LinkRateLimit,
-    LinkToken,
-    SchoolInfo,
-    Team,
-    locked_roster_activation_problem,
-    single_account,
-)
+from .models import DiscordLink, LinkAttempt, LinkRateLimit, LinkToken, SchoolInfo, Team, single_account
 
 
 def _password_reset_button(team: Team) -> str:
@@ -27,19 +18,6 @@ def _password_reset_button(team: Team) -> str:
     if team._state.adding or not single_account():
         return ""
     return render_to_string("admin/includes/team_password_reset.html", {"team_number": team.team_number})
-
-
-class TeamAdminForm(ModelForm[Team]):
-    def clean(self) -> dict[str, object]:
-        cleaned = super().clean() or {}
-        number = cleaned.get("team_number", self.instance.team_number)
-        if (
-            cleaned.get("is_active")
-            and isinstance(number, int)
-            and (problem := locked_roster_activation_problem([number]))
-        ):
-            self.add_error("is_active", problem)
-        return cleaned
 
 
 class _RosterAdmin[T: Team | SchoolInfo](PortalModelAdmin[T]):
@@ -59,7 +37,6 @@ class _RosterAdmin[T: Team | SchoolInfo](PortalModelAdmin[T]):
 
 @admin.register(Team)
 class TeamAdmin(_RosterAdmin[Team]):
-    form = TeamAdminForm
     list_display = [
         "team_number",
         "team_name",
@@ -71,7 +48,13 @@ class TeamAdmin(_RosterAdmin[Team]):
     list_filter = ["is_active", "created_at"]
     search_fields = ["team_name", "authentik_group"]
     ordering = ["team_number"]
+    exclude = ["is_active"]
     readonly_fields = ["created_at", "updated_at", "ticket_counter", "password_reset"]
+
+    def save_model(self, request: HttpRequest, obj: Team, form: ModelForm[Team], change: bool) -> None:
+        if not change:
+            obj.is_active = False
+        super().save_model(request, obj, form, change)
 
     def get_readonly_fields(self, request: HttpRequest, obj: Team | None = None) -> list[str]:
         if (

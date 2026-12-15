@@ -229,6 +229,9 @@ groups `BLACKTEAM_ROLE_ID` and the other role settings map to Discord roles.
 
 ### Teams and team accounts
 
+Admins and Gold Team can activate or deactivate slots under **Teams**, individually or through **Bulk Actions**.
+Slots created manually in Django admin start inactive.
+
 `prepare_database` creates teams 1 to `MAX_TEAMS` the first time. A new team's Authentik group is
 `TEAM_GROUP_PATTERN` (`Portal_BlueTeam01` by default); after that each team keeps the group stored on it (editable in
 Django's admin). An active team's group grants blue team access to its members.

@@ -261,8 +261,6 @@ def reset_bot_module_references() -> None:
     import bot.cogs.admin_teams
 
     bot.cogs.admin_teams.log_to_ops_channel = _real_log
-    bot.cogs.admin_teams.generate_blueteam_password = _real_generate_pw
-    bot.cogs.admin_teams.parse_team_range = _real_parse_range
 
     import bot.cogs.admin_competition
 

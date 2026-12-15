@@ -108,7 +108,6 @@ from core.tests.strategies import (
     rolled_back,
 )
 from core.utils import TIMEZONE_CHOICES
-from team.admin import TeamAdminForm
 from team.forms import CSVUploadForm, ImportConfirmForm, ImportEventForm, parse_csv_file
 from team.models import DiscordLink, LinkToken, Team
 from ticketing.admin import _TicketAdminForm
@@ -320,19 +319,11 @@ def _school_info_use(w: World, form: Any) -> None:
         )
 
 
-def _frozen_admin_edit(w: World, obj: Team | Ticket | OrangeAssignment) -> Factory:
+def _frozen_admin_edit(w: World, obj: Ticket | OrangeAssignment) -> Factory:
     Event.objects.filter(pk=w.open_event.pk).update(roster_state=Event.RosterState.FROZEN)
     model = type(obj)
     form = admin.site.get_model_admin(model).get_form(request_for(w.user), obj, change=True)
     return lambda data, files: form(data, files, instance=model.objects.get(pk=obj.pk))
-
-
-def _team_admin_use(w: World, form: Any) -> None:
-    team = form.save()
-    team.refresh_from_db()
-    assert team.team_name == form.cleaned_data["team_name"]
-    assert team.team_number == w.teams[1].team_number
-    assert not team.is_active  # This slot has no school in the frozen event.
 
 
 def _ticket_admin_use(w: World, form: Any) -> None:
@@ -799,13 +790,6 @@ CASES = [
                 "roster": _grading_version(w.pending),
             },
         ),
-    ),
-    FormCase(
-        TeamAdminForm,
-        make=lambda w, draw: _frozen_admin_edit(w, w.teams[1]),
-        use=_team_admin_use,
-        valid_examples=({"team_name": "Unused slot"},),
-        examples=({"team_name": "Unused slot", "is_active": "on"},),
     ),
     FormCase(
         _TicketAdminForm,

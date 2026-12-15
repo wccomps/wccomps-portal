@@ -10,9 +10,9 @@ from django.utils import timezone
 from registration.models import Event, School, Season
 
 from core.models import AuditLog, QueuedTask
-from core.queued_tasks import SetupTeamInfrastructure
+from core.queued_tasks import SetupTeamInfrastructure, SyncMemberRoles
 from core.tests.roles import role_user
-from team.models import Team
+from team.models import DiscordLink, Team
 
 pytestmark = pytest.mark.django_db
 
@@ -151,7 +151,7 @@ class TestAdminTeamDetailView:
 
 
 @pytest.mark.parametrize("state", [Event.RosterState.FROZEN, Event.RosterState.LEGACY])
-@pytest.mark.parametrize("route", ["single", "bulk", "django"])
+@pytest.mark.parametrize("route", ["single", "bulk"])
 def test_locked_roster_blocks_activation_only_for_unassigned_slots(client, admin_user, route, state):
     client.force_login(admin_user)
     assigned = Team.objects.create(team_number=1, team_name="Assigned slot", is_active=False)
@@ -170,27 +170,82 @@ def test_locked_roster_blocks_activation_only_for_unassigned_slots(client, admin
     def activate(team, *, mixed=False):
         if route == "single":
             return client.post(reverse("admin_team_action", args=[team.team_number]), {"action": "activate"})
-        if route == "bulk":
-            numbers = "1,2" if mixed else str(team.team_number)
-            return client.post(reverse("admin_teams_bulk_action"), {"action": "activate", "team_numbers": numbers})
-        return client.post(
-            reverse("admin:team_team_change", args=[team.pk]),
-            {"team_name": team.team_name, "authentik_group": team.authentik_group, "is_active": "on"},
-        )
+        numbers = "1,2" if mixed else str(team.team_number)
+        return client.post(reverse("admin_teams_bulk_action"), {"action": "activate", "team_numbers": numbers})
 
     response = activate(unassigned, mixed=True)
-    refusal = "Cannot activate team slots 02: no school is assigned in the open event."
-    if route == "django":
-        assert response.status_code == 200
-        assert response.context["adminform"].form.errors["is_active"] == [refusal]
-    else:
-        assert response.status_code == 400
-        assert response.json()["error"] == refusal
+    assert response.status_code == 400
+    assert response.json()["error"] == "Cannot activate team slots 02: no school is assigned in the open event."
     assert not Team.objects.filter(is_active=True).exists()
+    assert not AuditLog.objects.exists()
+    assert not QueuedTask.objects.filter(task_type=SyncMemberRoles.task_type).exists()
 
-    assert activate(assigned).status_code == (302 if route == "django" else 200)
+    assert activate(assigned).status_code == 200
     assigned.refresh_from_db()
     assert assigned.is_active
+
+
+@pytest.mark.parametrize(("role", "allowed"), [("admin", True), ("gold_team", True), ("blue_team", False)])
+@pytest.mark.parametrize("bulk", [False, True])
+def test_activation_actions_keep_selection_attribution_and_role_sync(client, role, allowed, bulk, monkeypatch):
+    actor = role_user(role)
+    client.force_login(actor)
+    for number in (7, 8, 9):
+        team = Team.objects.create(team_number=number, team_name=f"Team {number}")
+        DiscordLink.objects.create(team=team, user=actor, discord_id=number, discord_username=f"member-{number}")
+    DiscordLink.objects.create(team=team, user=actor, discord_id=10, discord_username="former", is_active=False)
+    if bulk:
+        url = reverse("admin_teams_bulk_action")
+        data = {"action": "deactivate", "team_numbers": "8-9,8"}
+        selected = [8, 9]
+    else:
+        monkeypatch.setattr("core.authentik_utils.MAX_TEAMS", 7)
+        monkeypatch.setattr("team.models.MAX_TEAMS", 7)
+        url = reverse("admin_team_action", args=[9])
+        data = {"action": "deactivate"}
+        selected = [9]
+
+    response = client.post(url, data)
+
+    tasks = QueuedTask.objects.filter(task_type=SyncMemberRoles.task_type, status="pending")
+    if not allowed:
+        assert response.status_code == 403
+        assert Team.objects.filter(team_number__in=(7, 8, 9), is_active=True).count() == 3
+        assert not tasks.exists()
+        assert not AuditLog.objects.exists()
+        return
+
+    assert response.status_code == 200
+    assert list(Team.objects.filter(is_active=False).values_list("team_number", flat=True)) == selected
+    assert sorted(task.typed_payload().discord_id for task in tasks) == selected
+    audit = AuditLog.objects.get(action="teams_deactivated" if bulk else "team_deactivated")
+    assert audit.admin_user == actor.username
+    assert audit.target_id == (0 if bulk else 9)
+    assert audit.details == ({"team_numbers": selected, "updated_count": 2} if bulk else {"team_name": "Team 9"})
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_django_admin_repairs_team_names_without_editing_activation(admin_client, active):
+    team = Team.objects.create(team_number=1, team_name="Old Name", is_active=active)
+    url = reverse("admin:team_team_change", args=[team.pk])
+    form = admin_client.get(url).context["adminform"].form
+    assert "is_active" not in form.fields
+    data = {"team_number": 1, "team_name": "New Name", "authentik_group": "NewGroup"}
+    if not active:
+        data["is_active"] = "on"
+
+    assert admin_client.post(url, data).status_code == 302
+    team.refresh_from_db()
+    assert (team.team_name, team.authentik_group, team.is_active) == ("New Name", "NewGroup", active)
+
+
+def test_django_admin_creates_new_slots_inactive(admin_client):
+    response = admin_client.post(
+        reverse("admin:team_team_add"),
+        {"team_number": 1, "team_name": "New Slot", "authentik_group": "NewGroup", "is_active": "on"},
+    )
+    assert response.status_code == 302
+    assert not Team.objects.get(team_number=1).is_active
 
 
 @pytest.mark.parametrize(("role", "allowed"), [("admin", True), ("gold_team", True), ("blue_team", False)])
