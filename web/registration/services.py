@@ -599,8 +599,8 @@ def open_for_roster_problem(event: Event, stage: EventStage) -> str:
 OPENING_CLEANUP_WARNING = (
     "Opening queues Discord channel and role cleanup by team slot, if Discord is configured. "
     "If Nextcloud is configured when cleanup runs, it can delete team accounts and files. "
-    "Preserve any needed files before opening. Wait for cleanup to finish before switching events, "
-    "provisioning resources or starting the competition. "
+    "Preserve any needed files before opening. Wait for cleanup to finish before canceling, closing out, "
+    "switching events, provisioning resources or starting the competition. "
     "Earlier queued announcements are discarded."
 )
 

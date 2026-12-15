@@ -266,7 +266,10 @@ def season_edit(request: HttpRequest, season_id: int) -> HttpResponse:
     if request.method == "POST":
         form = SeasonForm(request.POST, instance=season)
         if form.is_valid():
-            form.save()
+            try:
+                form.save()
+            except Season.NotUpdated as missing:
+                raise Http404 from missing
             messages.success(request, f"Season '{season.name}' updated successfully.")
             return redirect("registration_season_list")
     else:

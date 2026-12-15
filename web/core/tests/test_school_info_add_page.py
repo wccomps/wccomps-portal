@@ -6,7 +6,7 @@ import pytest
 from django.test import Client
 from django.urls import reverse
 from registration.models import Event, EventTeamAssignment, Season
-from registration.services import set_team_school
+from registration.services import event_revision, set_team_school
 from scoring.models import ServiceScore
 
 from team.models import SchoolInfo, Team
@@ -35,7 +35,27 @@ def teams():
 
 
 def _add(client, name="Example University", **extra):
-    return client.post(reverse("school_info_add"), {"school_name": name, "contact_email": "coach@example.edu", **extra})
+    event = Event.objects.open()
+    data = {
+        "school_name": name,
+        "contact_email": "coach@example.edu",
+        "revision": event_revision(event) if event else "",
+    }
+    return client.post(reverse("school_info_add"), {**data, **extra})
+
+
+def test_add_does_not_move_a_submission_to_a_different_event(client, event, teams):
+    shown = client.get(reverse("school_info_add"))
+    assert event.name in shown.content.decode()
+    Event.objects.filter(pk=event.pk).update(is_active=False)
+    other = Event.objects.create(
+        season=event.season, name="Another", event_type="regional", date=date(2026, 11, 1), is_active=True
+    )
+
+    response = _add(client, revision=shown.context["revision"])
+
+    assert b"The event changed" in response.content and other.name in response.content.decode()
+    assert not SchoolInfo.objects.exists() and not EventTeamAssignment.objects.exists()
 
 
 def test_adds_the_school_on_the_lowest_free_team(client, gold_team_user, event, teams):

@@ -147,6 +147,20 @@ def test_a_stale_season_form_does_not_undo_an_activation(initially_active, djang
     assert list(Season.objects.filter(is_active=True)) == [winner]
 
 
+def test_season_deleted_during_edit_is_not_recreated(gold_client, monkeypatch):
+    season = Season.objects.create(name="2026", year=2026)
+    save = SeasonForm.save
+
+    def delete_then_save(form):
+        Season.objects.filter(pk=season.pk).delete()
+        return save(form)
+
+    monkeypatch.setattr(SeasonForm, "save", delete_then_save)
+    response = gold_client.post(reverse("registration_season_edit", args=[season.pk]), {"name": "Edited", "year": 2026})
+    assert response.status_code == 404
+    assert not Season.objects.filter(pk=season.pk).exists()
+
+
 def test_the_season_form_saves_and_activates_in_one_transaction():
     from unittest.mock import patch
 

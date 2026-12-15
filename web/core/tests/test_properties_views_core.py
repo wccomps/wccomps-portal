@@ -7,7 +7,7 @@ import pytest
 from django.urls import reverse
 from hypothesis import given
 from hypothesis import strategies as st
-from registration.forms import ShownSchoolForm
+from registration.forms import OpenEventForm, ShownSchoolForm
 from registration.services import event_revision
 
 from core.admin_views.competition import _COMPETITION_ACTION_HANDLERS
@@ -120,7 +120,11 @@ CASES = [
     ViewCase("school_info_export", GOLD),
     ViewCase("school_info_clear", GOLD),
     ViewCase("school_info_import", GOLD, post=_school_import),
-    ViewCase("school_info_add", GOLD, post=lambda w: _fields(SchoolInfoEditForm())),
+    ViewCase(
+        "school_info_add",
+        GOLD,
+        post=lambda w: _fields(SchoolInfoEditForm(), OpenEventForm(), revision=st.just(event_revision(w.event))),
+    ),
     ViewCase(
         "school_info_edit",
         GOLD,

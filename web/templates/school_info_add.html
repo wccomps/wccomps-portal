@@ -10,6 +10,10 @@
                        parent_label="Schools" />
         <c-form>
             {% csrf_token %}
+            {% if event %}
+                <p>{{ event }}, {{ event.date }}</p>
+                <input type="hidden" name="revision" value="{{ revision }}">
+            {% endif %}
             <c-module>
                 {% if page_error %}<c-alert variant="error">{{ page_error }}</c-alert>{% endif %}
                 <c-fieldset aligned="true">

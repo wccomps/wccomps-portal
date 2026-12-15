@@ -1,7 +1,7 @@
 from django.contrib import admin, messages
 from django.db.models import QuerySet
 from django.forms import ModelForm
-from django.http import HttpRequest
+from django.http import Http404, HttpRequest
 
 from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 
@@ -82,7 +82,10 @@ class SeasonAdmin(PortalModelAdmin[Season]):
 
     def save_model(self, request: HttpRequest, obj: Season, form: ModelForm[Season], change: bool) -> None:
         if change:
-            obj.save(update_fields=form.changed_data)
+            try:
+                obj.save(update_fields=form.changed_data)
+            except Season.NotUpdated as missing:
+                raise Http404 from missing
         else:
             super().save_model(request, obj, form, change)
 

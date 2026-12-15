@@ -12,7 +12,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from registration.forms import ShownSchoolForm
+from registration.forms import OpenEventForm, ShownSchoolForm
 from registration.locks import school_list_lock
 from registration.models import Event, EventRosterLockedError, Season
 from registration.services import (
@@ -269,15 +269,19 @@ def school_info(request: HttpRequest) -> HttpResponse:
 def school_info_add(request: HttpRequest) -> HttpResponse:
     """Add one school to the open event on the lowest free team, as the import's Add mode does for a file."""
     values = {"school_name": "", "contact_email": "", "secondary_email": "", "notes": ""}
-    error = ""
+    event = Event.objects.open()
+    revision = event_revision(event) if event else ""
+    error = "" if event else ADD_NEEDS_OPEN_EVENT
     if request.method == "POST":
         form = SchoolInfoEditForm(request.POST)
+        shown = OpenEventForm(request.POST)
         values = {name: form.data.get(name, "") for name in values}
-        event = Event.objects.open()
         if not form.is_valid():
             error = " ".join(str(e) for errors in form.errors.values() for e in errors)
         elif event is None:
             error = ADD_NEEDS_OPEN_EVENT
+        elif not shown.is_valid() or shown.cleaned_data["revision"] != revision:
+            error = "The event changed. Check the event before adding this school."
         elif problem := roster_edit_problem(event):
             error = problem
         elif (team := free_teams(event).order_by("team_number").first()) is None:
@@ -292,7 +296,7 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
             )
             try:
                 add_to_school_list(
-                    event.pk, [row], updated_by=cast(User, request.user).username, reviewed_event=event_revision(event)
+                    event.pk, [row], updated_by=cast(User, request.user).username, reviewed_event=revision
                 )
             except ImportBlockedError as blocked:
                 error = str(blocked).removesuffix(" Upload the file again.")
@@ -305,7 +309,11 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
                 )
                 return redirect("school_info")
 
-    return render(request, "school_info_add.html", {"values": values, "page_error": error})
+    return render(
+        request,
+        "school_info_add.html",
+        {"values": values, "page_error": error, "event": event, "revision": revision},
+    )
 
 
 @require_permission("gold_team")

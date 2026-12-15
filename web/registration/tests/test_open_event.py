@@ -50,7 +50,7 @@ def test_gold_post_opens_an_empty_event_and_queues_cleanup_for_it(client, gold_t
     page = client.get(reverse("registration_event_detail", args=[target.pk])).content.decode()
     assert "Discord channel and role cleanup by team slot" in page
     assert "delete team accounts and files" in page
-    assert "Wait for cleanup to finish before switching events" in page
+    assert "Wait for cleanup to finish before canceling, closing out, switching events" in page
     revision = re.search(r'name="revision" value="([^"]+)"', page)[1]
 
     response = client.post(url, {"revision": revision})

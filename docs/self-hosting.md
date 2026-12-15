@@ -380,8 +380,8 @@ Set up the season and event under **Seasons** first. On the event page choose **
 assign approved registrations or add schools manually without a CSV. This opens the roster, not the competition;
 it does not turn public registration on or off. Opening queues Discord and Nextcloud cleanup where configured,
 which can delete team channels, roles, accounts and files by team number. Preserve needed files before opening.
-Wait for queued cleanup to finish before switching events, setting up new Discord or Nextcloud resources, or
-starting the competition.
+Wait for queued cleanup to finish before canceling, closing out, switching events, setting up new Discord
+or Nextcloud resources, or starting the competition.
 If the previous school list remains, use **Export CSV** on **School Information** to review the full list,
 including inactive slots, before using **Clear All**. Or choose **Import schools from CSV** and **Replace**
 for the next existing event.
