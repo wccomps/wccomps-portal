@@ -177,18 +177,6 @@ def test_the_import_takes_the_lock_before_checking_the_event(team):
     assert event.team_assignments.get().team == team
 
 
-def test_starting_a_packet_send_takes_the_lock():
-    _event()
-    packet = Packet.objects.create(
-        title="Packet", file_data=b"x", filename="p.pdf", mime_type="application/pdf", file_size=1, uploaded_by="gold"
-    )
-
-    with CaptureQueriesContext(connection) as queries:
-        begin_distribution(packet)
-
-    _assert_locks_before_reading_the_open_event(queries)
-
-
 def test_starting_a_packet_send_creates_its_distributions_under_the_lock(team):
     _event()
     set_team_school(team, "Example University", contact_email="c@example.edu")
@@ -200,6 +188,7 @@ def test_starting_a_packet_send_creates_its_distributions_under_the_lock(team):
     with CaptureQueriesContext(connection) as queries:
         distributions = begin_distribution(packet)
 
+    _assert_locks_before_reading_the_open_event(queries)
     assert [dist.team for dist in distributions] == [team]
     assert list(PacketDistribution.objects.values_list("pk", flat=True)) == [distributions[0].pk]
     sql = [query["sql"] for query in queries.captured_queries]
@@ -277,18 +266,27 @@ def _sent_packet(team):
     return packet
 
 
-@patch.object(PacketDistributionService, "send_packet_email")
+@patch.object(PacketDistributionService, "_send_claimed")
 def test_resending_to_a_team_takes_the_lock_before_its_check_and_contact_write(_send, team):
     packet = _sent_packet(team)
 
+    team.refresh_from_db()
+    school_info_id = team.school_info.pk
     with CaptureQueriesContext(connection) as queries:
-        PacketDistributionService().resend_to_team(packet, team, "new@example.edu")
+        PacketDistributionService().resend_to_team(
+            packet,
+            team,
+            "new@example.edu",
+            event_id=packet.event_id,
+            school_revision=team.school_revision,
+            school_info_id=school_info_id,
+        )
 
-    _assert_locks_before_reading_the_open_event(queries)
     sql = [query["sql"] for query in queries.captured_queries]
-    lock = next(i for i, q in enumerate(sql) if "pg_advisory_xact_lock" in q)
+    lock = next(i for i, q in enumerate(sql) if "pg_advisory_lock_shared" in q)
+    check = next(i for i, q in enumerate(sql) if '"registration_event"."is_active"' in q)
     contact_write = next(i for i, q in enumerate(sql) if q.startswith('UPDATE "team_schoolinfo"'))
-    assert lock < contact_write
+    assert lock < check < contact_write
 
 
 def test_adding_schools_takes_the_lock(team):

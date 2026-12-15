@@ -636,7 +636,7 @@ CASES = [
     ),
     FormCase(
         PacketResendForm,
-        examples=({"primary_email": long_email(255)},),
+        examples=({"primary_email": long_email(255), "event_id": "0", "school_revision": "0", "school_info_id": "0"},),
         use=posts_to(lambda w: reverse("packet_resend_team", args=[w.packet.pk, w.teams[0].pk])),
     ),
     FormCase(

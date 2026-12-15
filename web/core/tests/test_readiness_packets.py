@@ -69,6 +69,17 @@ def test_failed_and_pending_copies_count_as_missing(season):
     assert _check_packets_distributed()[:2] == ("warn", "Rules: check distribution for 3 teams")
 
 
+def test_a_refused_resend_does_not_undo_prior_acceptance(season):
+    event = _event(season, "Qual", is_active=True)
+    team = _listed_team(1)
+    packet = _packet("Rules", event)
+    record = PacketDistribution.objects.create(packet=packet, team=team)
+    record.mark_as_sent("accepted@example.edu")
+    record.mark_as_failed("The mail relay refused the email.")
+
+    assert _check_packets_distributed()[0] == "pass"
+
+
 def test_a_web_only_packet_is_delivered_once_distributed(season):
     event = _event(season, "Qual", is_active=True)
     team = _listed_team(1)

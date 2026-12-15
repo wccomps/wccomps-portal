@@ -171,16 +171,19 @@ def database_clock() -> datetime:
 
 
 @contextmanager
-def advisory_lock(key: int | str, *, wait: bool = False, conn: BaseDatabaseWrapper | None = None) -> Iterator[bool]:
+def advisory_lock(
+    key: int | str, *, wait: bool = False, conn: BaseDatabaseWrapper | None = None, shared: bool = False
+) -> Iterator[bool]:
     """Yields whether the lock was taken; re-entrant within one connection."""
     db = conn or connection
     lock_id = "%s" if isinstance(key, int) else "hashtextextended(%s, 0)"
+    suffix = "_shared" if shared else ""
     with db.cursor() as cursor:
         if wait:
-            cursor.execute(f"SELECT pg_advisory_lock({lock_id})", [key])  # noqa: S608 - fixed fragments
+            cursor.execute(f"SELECT pg_advisory_lock{suffix}({lock_id})", [key])  # noqa: S608 - fixed fragments
             acquired = True
         else:
-            cursor.execute(f"SELECT pg_try_advisory_lock({lock_id})", [key])  # noqa: S608 - fixed fragments
+            cursor.execute(f"SELECT pg_try_advisory_lock{suffix}({lock_id})", [key])  # noqa: S608 - fixed fragments
             row = cursor.fetchone()
             acquired = bool(row and row[0])
     try:
@@ -189,7 +192,7 @@ def advisory_lock(key: int | str, *, wait: bool = False, conn: BaseDatabaseWrapp
         if acquired:
             try:
                 with db.cursor() as cursor:
-                    cursor.execute(f"SELECT pg_advisory_unlock({lock_id})", [key])  # noqa: S608 - fixed fragments
+                    cursor.execute(f"SELECT pg_advisory_unlock{suffix}({lock_id})", [key])  # noqa: S608 - fixed fragments
             except DatabaseError, InterfaceError:
                 # Only a closed connection has released it; an aborted transaction still holds it
                 if db.connection is not None and not db.connection.closed:

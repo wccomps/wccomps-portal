@@ -95,6 +95,10 @@ def test_one_request_completes_only_eligible_records(current_event, gold_team_us
     assert "No eligible distributions" in _completion(packet)["message"]
     assert len(mail.outbox) == 4
 
+    history = client.get(reverse("packet_detail", args=[packet.pk])).content.decode()
+    assert history.count(">Check delivery</") == 2
+    assert "Connection unexpectedly closed" not in history
+
 
 def test_web_only_completion_adds_downloads_without_email(current_event, blue_team_user, blue_team, gold_team_user):
     _team_with_school(1, blue_team)
@@ -151,7 +155,14 @@ def test_a_refused_manual_resend_does_not_clear_an_unconfirmed_attempt(current_e
     row = PacketDistribution.objects.create(packet=packet, team=team, email_status=status, email_error_message=error)
     service = PacketDistributionService()
     with patch("packets.services.EmailMultiAlternatives.send", side_effect=SMTPDataError(554, b"Refused")) as submit:
-        assert "refused" in service.resend_to_team(packet, team, "new@example.edu")
+        assert "refused" in service.resend_to_team(
+            packet,
+            team,
+            "new@example.edu",
+            event_id=packet.event_id,
+            school_revision=team.school_revision,
+            school_info_id=team.school_info.pk,
+        )
         assert "No eligible distributions" in _completion(packet)["message"]
     submit.assert_called_once()
     row.refresh_from_db()

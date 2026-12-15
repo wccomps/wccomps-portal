@@ -155,7 +155,6 @@ def packet_detail(request: HttpRequest, packet_id: int) -> HttpResponse:
 @require_POST
 @require_permission("gold_team")
 def packet_action(request: HttpRequest, packet_id: int) -> HttpResponseBase:
-    """Run a Gold Team action on a packet."""
     packet = get_object_or_404(Packet, id=packet_id)
 
     form = PacketActionForm(request.POST)
@@ -218,14 +217,27 @@ def packet_resend_team(request: HttpRequest, packet_id: int, team_id: int) -> Ht
 
     form = PacketResendForm(request.POST)
     if not form.is_valid():
-        messages.error(request, f"Valid primary email is required for Team {team.team_number}.")
+        message = (
+            "Reload the packet page before resending."
+            if {"event_id", "school_revision", "school_info_id"}.intersection(form.errors)
+            else f"Check the email addresses for Team {team.team_number}."
+        )
+        messages.error(request, message)
         return redirect("packet_detail", packet_id=packet_id)
 
     primary_email = form.cleaned_data["primary_email"]
     secondary_email = form.cleaned_data.get("secondary_email", "")
 
     recipients = ", ".join(filter(None, [primary_email, secondary_email]))
-    if error := PacketDistributionService().resend_to_team(packet, team, primary_email, secondary_email):
+    if error := PacketDistributionService().resend_to_team(
+        packet,
+        team,
+        primary_email,
+        secondary_email,
+        event_id=form.cleaned_data["event_id"] or None,
+        school_revision=form.cleaned_data["school_revision"],
+        school_info_id=form.cleaned_data["school_info_id"] or None,
+    ):
         messages.error(request, error)
     else:
         messages.success(request, f"Email resent to Team {team.team_number} ({recipients}).")

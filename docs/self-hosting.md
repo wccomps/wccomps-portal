@@ -475,12 +475,15 @@ Packets use `DEFAULT_FROM_EMAIL` and, when set, `DEFAULT_REPLY_TO_EMAIL`. The pa
 `EMAIL_BACKEND` selects another. The console backend prints packet contents, including team passwords: use it
 only with synthetic data.
 
-On the Packets page, **Distribute** releases a draft for the open event. The packet stays **Released** even if
-some emails fail; **Distribution Status** shows each team's progress. Use **Complete Distribution** to add
-missing teams and, for email-enabled packets, send emails that haven't been attempted or are known not to have
-gone out. It skips accepted sends and failures whose old records do not confirm the outcome. Check those and
-other unconfirmed sends with the mail relay before using a team's **Resend** button. Web-only packets get
-download records without sending email.
+On the Packets page, **Distribute** releases a draft for the open event once at least one active team is on the
+school list. The packet stays **Released** even if some emails fail. **Complete Distribution** adds missing
+eligible teams for the open event and sends only emails that haven't been attempted or are known not to have gone
+out. Check rows marked **Check delivery** with the relay before using **Resend**. A recorded acceptance means
+the mail backend accepted the submission, not that it reached the team's inbox. Web-only packets get download
+records without sending email.
+
+During an upgrade from the old packet sender, let in-flight packet sends finish and wait for all web replicas to
+update before using packet actions or handing team slots to other schools.
 
 Scorecard delivery runs in the **worker**, not in the browser request. Give the worker the SMTP settings, sender
 address and network access required by the relay. The relay must support SMTP AUTH, even on loopback: set

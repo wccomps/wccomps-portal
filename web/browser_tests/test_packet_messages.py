@@ -81,7 +81,8 @@ def test_complete_distribution_updates_the_real_table_without_resending_unconfir
             row = page.get_by_role("row").filter(has_text="Team 2")
             row.get_by_text("Sent", exact=True).wait_for()
             assert row.get_by_role("button", name="Resend", exact=True).is_visible()
-            assert page.get_by_text("Check delivery first.").is_visible()
+            old_row = page.get_by_role("row").filter(has_text="Team 1")
+            assert old_row.get_by_text("Check delivery", exact=True).is_visible()
 
         submit.assert_called_once()
         assert submit.call_args.args[0].to == ["team2@example.edu"]

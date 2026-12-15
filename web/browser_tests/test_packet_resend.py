@@ -28,5 +28,8 @@ def test_resend_posts_the_rows_emails(live_server, pw_browser):
         fields = parse_qs(posted.value.post_data or "")
         assert fields["primary_email"] == ["ops@example.edu"]
         assert fields["secondary_email"] == ["second@example.edu"]
+        assert fields["event_id"] == [str(data["packet"].event_id)]
+        assert fields["school_revision"] == ["0"]
+        assert fields["school_info_id"] == [str(data["packet"].distributions.get().team.school_info.pk)]
     finally:
         context.close()

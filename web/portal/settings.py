@@ -385,6 +385,8 @@ MAILERS = {
                     "use_ssl": env_bool("EMAIL_USE_SSL", False),
                     "username": os.environ.get("EMAIL_HOST_USER", ""),
                     "password": os.environ.get("EMAIL_HOST_PASSWORD", ""),
+                    # Packet submission holds the roster stable while waiting on the relay.
+                    "timeout": 20,
                 }
             }
             if _EMAIL_BACKEND == "django.core.mail.backends.smtp.EmailBackend"

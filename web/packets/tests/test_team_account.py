@@ -24,7 +24,9 @@ DISABLED = {"pk": 5, "username": "team01", "uid": "sub-01", "is_active": False}
 @pytest.fixture
 def distribution():
     season = Season.objects.create(name="2026", year=2026, is_active=True)
-    Event.objects.create(season=season, name="Inv", event_type="invitational", date=date(2026, 10, 3), is_active=True)
+    event = Event.objects.create(
+        season=season, name="Inv", event_type="invitational", date=date(2026, 10, 3), is_active=True
+    )
     team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
     SchoolInfo.objects.create(
         team=team, school=School.for_name("School One"), contact_email="c@example.edu", password="Stored1!"
@@ -36,7 +38,8 @@ def distribution():
         mime_type="application/pdf",
         file_size=3,
         uploaded_by="gold",
-        status="draft",
+        status="completed",
+        event=event,
         send_via_email=True,
     )
     return PacketDistribution.objects.create(packet=packet, team=team)
@@ -52,7 +55,16 @@ def _send(distribution, user=DISABLED, error=None):
         manager = cls.return_value.__enter__.return_value
         manager.find_user.return_value = user
         manager.set_user_active.side_effect = error
-        PacketDistributionService().send_packet_email(distribution)
+        email.return_value.send.return_value = 1
+        failure = PacketDistributionService().resend_to_team(
+            distribution.packet,
+            distribution.team,
+            "c@example.edu",
+            event_id=distribution.packet.event_id,
+            school_revision=distribution.team.school_revision,
+            school_info_id=distribution.team.school_info.pk,
+        )
+        assert failure is None
     return manager, email
 
 

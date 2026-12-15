@@ -6,7 +6,7 @@ from django.test import override_settings
 from registration.models import School
 
 from packets.models import Packet, PacketDistribution
-from packets.services import PacketDistributionService
+from packets.services import PacketDistributionService, begin_distribution
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
@@ -44,10 +44,20 @@ def _bodies(message):
 
 @override_settings(BASE_URL="https://portal.example.org/")
 @pytest.mark.parametrize("send", ["distribution", "test"])
-def test_the_email_links_the_team_packet_page(team, packet, send):
+def test_the_email_links_the_team_packet_page(team, packet, send, current_event, monkeypatch):
     service = PacketDistributionService()
     if send == "distribution":
-        service.send_packet_email(PacketDistribution.objects.create(packet=packet, team=team))
+        monkeypatch.setattr("packets.services.enable_team_account", lambda *_args, **_kwargs: None)
+        begin_distribution(packet)
+        error = service.resend_to_team(
+            packet,
+            team,
+            "team7@example.edu",
+            event_id=current_event.pk,
+            school_revision=team.school_revision,
+            school_info_id=team.school_info.pk,
+        )
+        assert error is None
     else:
         service.send_test_packet_email(packet, team, "gold@example.org")
 

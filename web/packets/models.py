@@ -16,6 +16,14 @@ if TYPE_CHECKING:
 RELEASED_STATUS = "completed"
 SENT_STATUSES = (RELEASED_STATUS, "distributing")
 
+EMAIL_ACCEPTED = Q(email_status="sent") | Q(email_sent_at__isnull=False)
+_CHECKED_FAILURES = (
+    "Mail relay authentication failed.",
+    "The mail relay refused the email.",
+    "The mail backend did not send the email.",
+    "Email was not sent.",
+)
+
 
 class DistributionStats(TypedDict):
     """The counts PacketQuerySet.with_distribution_stats() annotates on each packet."""
@@ -29,11 +37,11 @@ class DistributionStats(TypedDict):
 
 class PacketQuerySet(models.QuerySet["Packet"]):
     def sent(self) -> PacketQuerySet:
-        """Packets whose distribution has started."""
+        """Packets released for distribution, regardless of email outcome."""
         return self.filter(status__in=SENT_STATUSES)
 
     def downloadable(self) -> PacketQuerySet:
-        """Sent packets that teams may download from the portal."""
+        """Released packets with web access enabled."""
         return self.sent().filter(web_access_enabled=True)
 
     def with_distribution_stats(self) -> PacketQuerySet:
@@ -62,7 +70,7 @@ class PacketManager(StoredFileManager["Packet"]):
 
 
 def packets_sent(event: Event | None) -> bool:
-    """Whether any packet went out for the event; sent packets reached its teams under their schools."""
+    """Whether a packet was released for this event, regardless of email outcome."""
     return event is not None and Packet.objects.sent().filter(event=event).exists()
 
 
@@ -122,18 +130,18 @@ class Packet(StoredFile):
         return f"{self.title} ({self.release_label})"
 
     @property
-    def is_sent(self) -> bool:
+    def is_released(self) -> bool:
         return self.status in SENT_STATUSES
 
     @property
     def release_label(self) -> str:
-        status = RELEASED_STATUS if self.is_sent else self.status
+        status = RELEASED_STATUS if self.is_released else self.status
         return self.STATUS_CHOICES.get(status, status)
 
 
 class PacketDistributionQuerySet(models.QuerySet["PacketDistribution"]):
     def visible_to(self, team: Team | None) -> PacketDistributionQuerySet:
-        """The team's web-enabled packets sent for the open event (team numbers are reshuffled between events)."""
+        """The team's web-enabled packets for the open event (team numbers are reshuffled between events)."""
         event = Event.objects.open()
         if event is None:
             return self.none()
@@ -181,6 +189,20 @@ class PacketDistribution(models.Model):
 
     def __str__(self) -> str:
         return f"{self.packet.title} for Team {self.team.team_number} ({self.email_status})"
+
+    @property
+    def email_unconfirmed(self) -> bool:
+        if self.email_status == "pending":
+            return bool(self.email_error_message or self.email_attempts)
+        # Old writers recorded arbitrary SMTP exceptions as failures without an attempt number.
+        return (
+            self.email_status == "failed"
+            and not self.email_attempts
+            and self.email_error_message not in _CHECKED_FAILURES
+            and not self.email_error_message.startswith(
+                ("No email address for team ", "Failed to set Authentik password for team ")
+            )
+        )
 
     def mark_as_sent(self, email: str) -> None:
         self.email_status = "sent"
