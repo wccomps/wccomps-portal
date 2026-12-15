@@ -8,7 +8,6 @@ from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.views.decorators.http import require_POST
-from registration.locks import school_list_lock
 
 from core.auth_utils import require_permission
 from core.authentik_utils import Changed, Refused, reset_team, reset_team_credentials
@@ -181,18 +180,20 @@ def admin_teams_bulk_action(request: HttpRequest) -> HttpResponse:
 
 @transaction.atomic
 def _set_teams_active(selection: Team | list[int], active: bool, actor: str) -> JsonResponse:
-    school_list_lock()
-    selected = Q(pk=selection.pk) if isinstance(selection, Team) else Q(team_number__in=selection)
-    changed = dict(Team.objects.filter(selected, is_active=not active).values_list("pk", "team_number"))
-    if not changed:
-        return JsonResponse({"success": True, "message": "No teams changed."})
-    teams = Team.objects.filter(pk__in=changed)
+    selected = (
+        Q(pk=selection.pk, team_number=selection.team_number)
+        if isinstance(selection, Team)
+        else Q(team_number__in=selection)
+    )
     try:
-        updated = teams.set_active(active)
+        changed = Team.objects.filter(selected).set_active(active)
     except UnassignedActivationError as e:
         raise BadRequest(str(e)) from e
+    if not changed:
+        return JsonResponse({"success": True, "message": "No teams changed."})
 
-    for discord_id in DiscordLink.objects.filter(team__in=teams, is_active=True).values_list("discord_id", flat=True):
+    members = DiscordLink.objects.filter(team_id__in=changed, is_active=True)
+    for discord_id in members.values_list("discord_id", flat=True):
         QueuedTask.enqueue(SyncMemberRoles(discord_id=discord_id))
 
     verb = "activated" if active else "deactivated"
@@ -205,7 +206,8 @@ def _set_teams_active(selection: Team | list[int], active: bool, actor: str) -> 
     else:
         entity = "teams"
         target_id = 0
-        details = {"team_numbers": list(changed.values()), "updated_count": updated}
+        updated = len(changed)
+        details = {"team_numbers": sorted(changed.values()), "updated_count": updated}
         message = f"{verb.capitalize()} {updated} {'team' if updated == 1 else 'teams'}."
     AuditLog.objects.create(
         action=f"{entity}_{verb}",

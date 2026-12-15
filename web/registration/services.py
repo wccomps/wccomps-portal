@@ -444,9 +444,7 @@ def activate_teams(teams: list[Team]) -> int:
     """Activate the teams given a school: only active teams show on School Info, get packets and count in standings.
 
     Returns how many were inactive."""
-    with transaction.atomic():
-        locked = Team.objects.filter(pk__in=[team.pk for team in teams], is_active=False).lock()
-        return Team.objects.filter(pk__in=locked).update(is_active=True)
+    return len(Team.objects.filter(pk__in=[team.pk for team in teams]).set_active(True))
 
 
 @transaction.atomic

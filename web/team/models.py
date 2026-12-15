@@ -67,19 +67,28 @@ class TeamQuerySet(models.QuerySet["Team"]):
         return list(self.select_for_update(no_key=True).order_by("pk").values_list("pk", flat=True))
 
     @transaction.atomic
-    def set_active(self, active: bool) -> int:
+    def set_active(self, active: bool) -> dict[int, int]:
+        """Return the changed slots' IDs and team numbers under the same locks as the update."""
         from registration.locks import school_list_lock
         from registration.models import Event
 
         school_list_lock()
-        teams = Team.objects.filter(pk__in=self.lock())
+        changed = dict(
+            self.filter(is_active=not active)
+            .select_for_update(no_key=True)
+            .order_by("pk")
+            .values_list("pk", "team_number")
+        )
+        if not changed:
+            return {}
         if active:
             event = Event.objects.with_locked_roster().filter(is_active=True).first()
-            if event and (missing := event.unassigned_slots_text(teams.values_list("team_number", flat=True))):
+            if event and (missing := event.unassigned_slots_text(changed.values())):
                 raise UnassignedActivationError(
                     f"Cannot activate team slots {missing}: no school is assigned in the open event."
                 )
-        return teams.update(is_active=active)
+        Team.objects.filter(pk__in=changed).update(is_active=active)
+        return changed
 
     def with_active_member_count(self) -> TeamQuerySet:
         return self.annotate(
