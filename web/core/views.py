@@ -440,12 +440,6 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
     )
 
 
-RESET_TEAM_INSTEAD = (
-    "Use Reset Team on the team page, which also unlinks any member who linked meanwhile (its Reset Password keeps "
-    "links)."
-)
-
-
 def _report_new_school(
     request: HttpRequest, team: Team, school_name: str, unlinked: int, signed_out: int, actor: str
 ) -> None:
@@ -461,13 +455,14 @@ def _report_new_school(
         )
         return
     reset = reset_team_credentials(team_number, actor=actor)
+    retry = f"Use Reset Password on the Team {team_number} page before handing over the account."
     match reset:
         case Refused(error=error):
-            messages.error(request, f"{done}, but the password reset failed: {error}. {RESET_TEAM_INSTEAD}")
+            messages.error(request, f"{done}, but the password reset failed: {error}. {retry}")
         case Changed() if not reset.complete:
             messages.warning(
                 request,
-                f"{done}; new password stored for the packet email, but {reset.describe()}. {RESET_TEAM_INSTEAD}",
+                f"{done}; password changed, but {reset.describe()}. {retry}",
             )
         case Changed():
             messages.success(

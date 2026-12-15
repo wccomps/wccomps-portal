@@ -40,7 +40,7 @@ def test_the_team_pages_actions_row_is_boxed(live_server, pw_browser):
     page = context.new_page()
     try:
         page.goto(live_server.url + reverse("admin_team_detail", args=[1]))
-        row = page.locator(".submit-row", has=page.get_by_role("button", name="Reset Team"))
+        row = page.locator(".submit-row", has=page.get_by_role("button", name="Reset Password"))
         assert row.evaluate(BACKGROUND) != "rgba(0, 0, 0, 0)"
         assert float(row.evaluate("e => parseFloat(getComputedStyle(e).paddingTop)")) > 0
     finally:
