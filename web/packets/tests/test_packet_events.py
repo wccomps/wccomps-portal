@@ -118,6 +118,7 @@ def test_sending_with_no_open_event_is_refused():
 
     result = json.loads(lines[-1])
     assert result == {"done": True, "success": False, "message": NO_OPEN_EVENT}
+    assert result["message"].endswith("Then release the packet.")
     packet.refresh_from_db()
     assert packet.status == "draft"
 

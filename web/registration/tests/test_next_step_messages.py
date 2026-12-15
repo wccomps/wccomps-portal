@@ -16,14 +16,14 @@ from registration.services import (
     close_out_problem,
     set_team_school,
 )
-from registration.stage import event_stage
+from registration.stage import ACTIONS, Action, event_stage
 from team.models import Team
 
 pytestmark = pytest.mark.django_db
 
 
 def test_packet_refusals_about_the_open_event_say_what_to_do():
-    assert NO_OPEN_EVENT == "No event is open. Import the next school list to open an event. Then send the packet."
+    assert NO_OPEN_EVENT.startswith(f"No event is open. {ACTIONS[Action.IMPORT].instruction} ")
     assert "Upload the packet again" in NO_EVENT_OPEN
     assert EARLIER_EVENT_PACKET.endswith("upload it again as a new packet for the open event.")
     assert UNRECORDED_EVENT_PACKET.endswith("upload it again as a new packet for the open event.")
