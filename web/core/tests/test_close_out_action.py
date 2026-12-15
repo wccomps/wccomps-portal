@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from django.test import Client
 from django.urls import reverse
+from django.utils.html import strip_tags
 from registration.models import Event, EventResult, EventRosterLockedError, Season
 from registration.services import SchoolChange, set_team_school
 from registration.tests.shown import close_reviewed_event
@@ -314,14 +315,14 @@ def test_the_page_hides_close_out_while_the_competition_runs(client):
 
 
 def test_with_no_event_open_the_page_asks_for_the_event_and_names_the_season(client):
-    _season()
+    season = _season()
     _team_with_school()
 
     page = _page(client)
 
     assert BUTTON in page
     assert 'id="close_out_name"' in page
-    assert "new event in season <strong>2026</strong>" in page
+    assert f"new event in {season.name}" in strip_tags(page)
 
 
 def test_after_closing_out_the_page_points_at_the_next_import(client):

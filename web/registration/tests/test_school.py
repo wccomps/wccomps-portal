@@ -483,7 +483,7 @@ def test_event_detail_offers_no_unassign_once_packets_went_out(gold_team_user, e
 
     assert UNASSIGN.search(before)
     assert not UNASSIGN.search(after)
-    assert "Packets sent" in after
+    assert "Teams can no longer be unassigned" in after
 
 
 def test_unassign_is_refused_when_the_school_changed_since_the_page_was_opened(gold_team_user, event):
@@ -595,7 +595,7 @@ def test_event_detail_notes_sent_packets_once_for_the_event(gold_team_user, even
 
     content = _client(gold_team_user).get(reverse("registration_event_detail", args=[event.pk])).content.decode()
 
-    assert content.count("Packets sent") == 1
+    assert content.count("Packets were sent") == 1
 
 
 def test_event_detail_offers_no_unassign_for_an_earlier_event(gold_team_user, event):
