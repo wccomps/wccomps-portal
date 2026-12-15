@@ -62,19 +62,21 @@ def test_failed_and_pending_copies_count_as_missing(season):
     teams = [_listed_team(n) for n in (1, 2, 3, 4)]
     Team.objects.create(team_number=5, team_name="Team 05", is_active=True)  # Not on the list: no packet goes to it
     packet = _packet("Rules", event)
-    PacketDistribution.objects.create(packet=packet, team=teams[0], email_status="sent")
+    PacketDistribution.objects.create(packet=packet, team=teams[0]).mark_as_sent("accepted@example.edu")
     PacketDistribution.objects.create(packet=packet, team=teams[1], email_status="failed")
     PacketDistribution.objects.create(packet=packet, team=teams[2], email_status="pending")
 
     assert _check_packets_distributed()[:2] == ("warn", "Rules: check distribution for 3 teams")
 
 
-def test_a_refused_resend_does_not_undo_prior_acceptance(season):
+@pytest.mark.parametrize("legacy_acceptance", [False, True])
+def test_a_refused_resend_does_not_undo_prior_acceptance(season, legacy_acceptance):
     event = _event(season, "Qual", is_active=True)
     team = _listed_team(1)
     packet = _packet("Rules", event)
-    record = PacketDistribution.objects.create(packet=packet, team=team)
-    record.mark_as_sent("accepted@example.edu")
+    record = PacketDistribution.objects.create(packet=packet, team=team, legacy_email_accepted=legacy_acceptance)
+    if not legacy_acceptance:
+        record.mark_as_sent("accepted@example.edu")
     record.mark_as_failed("The mail relay refused the email.")
 
     assert _check_packets_distributed()[0] == "pass"

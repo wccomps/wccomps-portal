@@ -13,7 +13,7 @@ from team.models import Team
 pytestmark = pytest.mark.django_db
 
 
-def _packet(title: str, status: str, sends: list[tuple[str, bool]]) -> Packet:
+def _packet(title: str, status: str, sends: list[tuple[str, bool]], *, send_via_email: bool = True) -> Packet:
     """A packet with one distribution per (email_status, downloaded) pair, each to its own team."""
     packet = Packet.objects.create(
         title=title,
@@ -23,6 +23,7 @@ def _packet(title: str, status: str, sends: list[tuple[str, bool]]) -> Packet:
         file_size=1,
         uploaded_by="gold",
         status=status,
+        send_via_email=send_via_email,
     )
     for number, (email_status, downloaded) in enumerate(sends, start=1):
         team, _ = Team.objects.get_or_create(team_number=number, defaults={"team_name": f"Team {number:02d}"})
@@ -30,6 +31,7 @@ def _packet(title: str, status: str, sends: list[tuple[str, bool]]) -> Packet:
             packet=packet,
             team=team,
             email_status=email_status,
+            email_sent_at=timezone.now() if email_status == "sent" else None,
             downloaded_at=timezone.now() if downloaded else None,
         )
     return packet
@@ -94,9 +96,12 @@ def test_the_packet_page_shows_its_counts(client, packets):
 
 
 def test_the_packet_admin_shows_the_counts(client, packets):
+    web_only = _packet("Web only", "completed", [("pending", False)] * 2, send_via_email=False)
+    web_only_change = _text(client.get(reverse("admin:packets_packet_change", args=[web_only.pk])))
     change = _text(client.get(reverse("admin:packets_packet_change", args=[packets[0].pk])))
     changelist = _text(client.get(reverse("admin:packets_packet_changelist")))
 
     assert " Total: 9 Accepted (ever): 7 Latest failed: 2 Unconfirmed: 1 Pending: 2 Downloaded: 1 " in change
     assert " Total: 9 Accepted (ever): 7 Latest failed: 2 Unconfirmed: 1 Pending: 2 Downloaded: 1 " in changelist
     assert " Total: 5 Accepted (ever): 3 Latest failed: 2 Unconfirmed: 0 Pending: 0 Downloaded: 2 " in changelist
+    assert " Total: 2 Accepted (ever): 0 Latest failed: 0 Unconfirmed: 0 Pending: 0 Downloaded: 0 " in web_only_change

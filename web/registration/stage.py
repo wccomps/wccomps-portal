@@ -199,7 +199,7 @@ def freeze_roster(event: Event) -> str:
 
 @dataclass(frozen=True)
 class EventStage:
-    """The stage, open event, whether competition runs, live data, prior closeout and packet release for this event."""
+    """Live event progress. Packet release does not imply email acceptance or download."""
 
     stage: Stage
     event: Event | None

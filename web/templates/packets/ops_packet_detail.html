@@ -20,7 +20,7 @@
                     <span>{{ packet.total_distributions }} teams</span>
                     {% if packet.send_via_email %}
                         <span class="text-muted">|</span>
-                        <span>{{ packet.sent_count }} accepted at least once</span>
+                        <span>{{ packet.ever_accepted_count }} accepted at least once</span>
                         {% if packet.pending_count %}
                             <span class="text-muted">|</span>
                             <span class="text-warning">{{ packet.pending_count }} pending</span>
@@ -123,21 +123,31 @@
                                     {% endif %}
                                 </td>
                                 <td>
-                                    <input type="email"
-                                           form="resend-{{ dist.team.id }}"
-                                           name="primary_email"
-                                           value="{{ dist.team.school_info.contact_email|default:'' }}"
-                                           aria-label="Primary email for Team {{ dist.team.team_number }}"
-                                           required>
+                                    {% if review_token %}
+                                        <input type="email"
+                                               form="resend-{{ dist.team.id }}"
+                                               name="primary_email"
+                                               value="{{ dist.team.school_info.contact_email|default:'' }}"
+                                               aria-label="Primary email for Team {{ dist.team.team_number }}"
+                                               required>
+                                    {% endif %}
                                 </td>
                                 <td>
-                                    <input type="email"
-                                           form="resend-{{ dist.team.id }}"
-                                           name="secondary_email"
-                                           value="{{ dist.team.school_info.secondary_email|default:'' }}"
-                                           aria-label="Secondary email for Team {{ dist.team.team_number }}">
+                                    {% if review_token %}
+                                        <input type="email"
+                                               form="resend-{{ dist.team.id }}"
+                                               name="secondary_email"
+                                               value="{{ dist.team.school_info.secondary_email|default:'' }}"
+                                               aria-label="Secondary email for Team {{ dist.team.team_number }}">
+                                    {% endif %}
                                 </td>
-                                <td>{{ dist.email_sent_at|date:"Y-m-d H:i" }}</td>
+                                <td>
+                                    {% if dist.legacy_email_accepted %}
+                                        Time not recorded
+                                    {% else %}
+                                        {{ dist.email_sent_at|date:"Y-m-d H:i" }}
+                                    {% endif %}
+                                </td>
                                 <td>
                                     {% if dist.downloaded_at %}
                                         <c-badge variant="success">
@@ -146,16 +156,20 @@
                                     {% endif %}
                                 </td>
                                 <td>
-                                    {# The row's email inputs join this form with form=: a form can't wrap table cells #}
-                                    <c-form id="resend-{{ dist.team.id }}"
-                                            action="{% url 'packet_resend_team' packet.id dist.team.id %}"
-                                            class="m-0">
-                                        {% csrf_token %}
-                                        <input type="hidden" name="review_token" value="{{ review_token }}">
-                                        <c-button type="submit" variant="default">
-                                            Resend
-                                        </c-button>
-                                    </c-form>
+                                    {% if review_token %}
+                                        {# The row's email inputs join this form with form=: a form can't wrap table cells #}
+                                        <c-form id="resend-{{ dist.team.id }}"
+                                                action="{% url 'packet_resend_team' packet.id dist.team.id %}"
+                                                class="m-0">
+                                            {% csrf_token %}
+                                            <input type="hidden" name="review_token" value="{{ review_token }}">
+                                            <c-button type="submit" variant="default">
+                                                Resend
+                                            </c-button>
+                                        </c-form>
+                                    {% else %}
+                                        No school on file
+                                    {% endif %}
                                 </td>
                         </tr>
                     {% endfor %}

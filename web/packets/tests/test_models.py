@@ -142,7 +142,11 @@ def counted_packet(packet):
     for number, (status, downloaded) in enumerate(rows, start=1):
         team = Team.objects.create(team_number=number, team_name=f"Team {number:02d}", is_active=True)
         PacketDistribution.objects.create(
-            packet=packet, team=team, email_status=status, downloaded_at=timezone.now() if downloaded else None
+            packet=packet,
+            team=team,
+            email_status=status,
+            email_sent_at=timezone.now() if status == "sent" else None,
+            downloaded_at=timezone.now() if downloaded else None,
         )
     packet.status = "completed"
     packet.save()

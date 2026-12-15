@@ -188,7 +188,7 @@ def test_resending_to_one_team_for_an_earlier_event_is_refused(gold_team_user, c
         reverse("packet_resend_team", args=[packet.id, team_1.id]),
         {
             "primary_email": "a@example.edu",
-            "review_token": packet_resend_token(packet, team_1, None),
+            "review_token": "stale-token",
         },
         follow=True,
     )
@@ -219,12 +219,24 @@ def test_resending_to_a_team_with_no_school_on_file_is_refused(gold_team_user, c
     client = Client()
     client.force_login(gold_team_user)
 
+    school = set_team_school(team_1, "School 1", contact_email="a@example.edu").info
+    detail_url = reverse("packet_detail", args=[packet.pk])
+    page = client.get(detail_url).content.decode()
+    token = re.search(r'name="review_token"\s+value="([^"]+)"', page)
+    assert token
+    school.delete()
+
+    page = client.get(detail_url).content.decode()
+    assert "No school on file" in page
+    assert 'name="review_token"' not in page
+    assert 'name="primary_email"' not in page
+
     with patch("packets.services.EmailMultiAlternatives.send") as send:
         response = client.post(
             reverse("packet_resend_team", args=[packet.id, team_1.id]),
             {
                 "primary_email": "a@example.edu",
-                "review_token": packet_resend_token(packet, team_1, None),
+                "review_token": token[1],
             },
             follow=True,
         )
@@ -236,6 +248,7 @@ def test_resending_to_a_team_with_no_school_on_file_is_refused(gold_team_user, c
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("legacy_acceptance", [False, True])
 @pytest.mark.parametrize(
     ("outcome", "expected_status", "notice"),
     [
@@ -246,7 +259,7 @@ def test_resending_to_a_team_with_no_school_on_file_is_refused(gold_team_user, c
     ],
 )
 def test_resending_to_one_team_records_the_outcome(
-    gold_team_user, current_event, team_1, outcome, expected_status, notice
+    gold_team_user, current_event, team_1, outcome, expected_status, notice, legacy_acceptance
 ):
     school_info = SchoolInfo.objects.create(
         team=team_1,
@@ -256,8 +269,13 @@ def test_resending_to_one_team_records_the_outcome(
         password="test-password",
     )
     packet = _packet(current_event)
-    dist = PacketDistribution.objects.create(packet=packet, team=team_1)
-    dist.mark_as_sent("old@example.edu")
+    if legacy_acceptance:
+        dist = PacketDistribution.objects.create(
+            packet=packet, team=team_1, email_status="sent", email_sent_to="old@example.edu", legacy_email_accepted=True
+        )
+    else:
+        dist = PacketDistribution.objects.create(packet=packet, team=team_1)
+        dist.mark_as_sent("old@example.edu")
     accepted_at = dist.email_sent_at
     client = Client()
     client.force_login(gold_team_user)
@@ -287,9 +305,8 @@ def test_resending_to_one_team_records_the_outcome(
             },
             follow=True,
         )
-        if expected_status == "unconfirmed":
-            retry = list(PacketDistributionService().stream_complete_distribution(packet))
-            assert "No eligible distributions" in json.loads(retry[-1])["message"]
+        retry = list(PacketDistributionService().stream_complete_distribution(packet))
+        assert "No eligible distributions" in json.loads(retry[-1])["message"]
 
     send.assert_called_once_with(fail_silently=False)
     assert email.call_args.kwargs["to"] == ["new@example.edu", "coach@example.edu"]
@@ -304,8 +321,11 @@ def test_resending_to_one_team_records_the_outcome(
         assert re.search(r">\s*Check delivery\s*</", response.content.decode())
     else:
         assert dist.email_error_message == ("The mail relay refused the email." if expected_status == "failed" else "")
+    assert b"1 accepted at least once" in response.content
+    assert (b"Time not recorded" in response.content) == (legacy_acceptance and expected_status != "sent")
     if expected_status == "sent":
         assert dist.email_sent_to == "new@example.edu, coach@example.edu"
+        assert dist.email_sent_at is not None
     else:
         assert (dist.email_sent_to, dist.email_sent_at) == ("old@example.edu", accepted_at)
 
@@ -370,7 +390,7 @@ def test_a_database_error_before_submission_reports_no_send(current_event, team_
             packet,
             team_1,
             "new@example.edu",
-            review_token=packet_resend_token(packet, team_1, None),
+            review_token="stale-token",
         )
     assert "Email was not sent" in error
     submit.assert_not_called()
@@ -503,12 +523,18 @@ def test_a_resend_form_cannot_send_later_credentials_to_old_contacts(gold_team_u
 
 
 @pytest.mark.django_db(transaction=True)
-def test_interruption_before_smtp_leaves_a_hold(current_event, team_1):
+@pytest.mark.parametrize("legacy_acceptance", [False, True])
+def test_interruption_before_smtp_leaves_a_hold(current_event, team_1, legacy_acceptance):
     school = SchoolInfo.objects.create(
         team=team_1, school=School.for_name("School 1"), contact_email="a@example.edu", password="pw"
     )
     packet = _packet(current_event)
-    dist = PacketDistribution.objects.create(packet=packet, team=team_1)
+    dist = PacketDistribution.objects.create(
+        packet=packet,
+        team=team_1,
+        email_status="sent" if legacy_acceptance else "pending",
+        legacy_email_accepted=legacy_acceptance,
+    )
     service = PacketDistributionService()
     with (
         patch.object(service, "_build_packet_email", side_effect=SystemExit),
@@ -521,6 +547,7 @@ def test_interruption_before_smtp_leaves_a_hold(current_event, team_1):
 
         dist.refresh_from_db()
         assert (dist.email_status, dist.email_attempts, dist.email_sent_at) == ("unconfirmed", 1, None)
+        assert Packet.objects.with_distribution_stats().get(pk=packet.pk).ever_accepted_count == int(legacy_acceptance)
         result = json.loads(list(service.stream_complete_distribution(packet))[-1])
         assert "No eligible distributions" in result["message"]
     submit.assert_not_called()

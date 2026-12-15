@@ -16,6 +16,7 @@ def test_release_migration_preserves_history_and_holds_legacy_uncertainty(curren
     old_packets = old_apps.get_model("packets", "Packet").objects
     old_distributions = old_apps.get_model("packets", "PacketDistribution").objects
     team = Team.objects.create(team_number=1, team_name="Team 01")
+    other_team = Team.objects.create(team_number=2, team_name="Team 02")
     release_time = timezone.now()
     fields = {"title": "Rules", "file_data": b"%PDF", "filename": "rules.pdf", "file_size": 4, "uploaded_by": "gold"}
 
@@ -37,6 +38,12 @@ def test_release_migration_preserves_history_and_holds_legacy_uncertainty(curren
             email_error_message="Connection unexpectedly closed",
             email_sent_to="original@example.edu",
             email_sent_at=release_time,
+        )
+        untimed = old_distributions.create(
+            packet_id=already_sent.pk,
+            team_id=other_team.pk,
+            email_status="sent",
+            email_sent_to="legacy@example.edu",
         )
         refused = old_distributions.create(
             packet_id=cancelled.pk,
@@ -80,6 +87,10 @@ def test_release_migration_preserves_history_and_holds_legacy_uncertainty(curren
             "original@example.edu",
             release_time,
         )
+        untimed = PacketDistribution.objects.get(pk=untimed.pk)
+        assert untimed.email_sent_at is None
+        untimed.mark_as_failed("The mail relay refused the email.")
+        assert Packet.objects.with_distribution_stats().get(pk=already_sent.pk).ever_accepted_count == 2
         assert PacketDistribution.objects.get(pk=refused.pk).email_status == "failed"
         assert PacketDistribution.objects.get(pk=pending.pk).email_status == "pending"
         assert PacketDistribution.objects.visible_to(team).filter(packet_id=migrated.pk).exists()

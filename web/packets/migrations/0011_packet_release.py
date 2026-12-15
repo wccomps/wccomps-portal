@@ -5,8 +5,10 @@ def normalize_released_packets(apps, schema_editor):
     Packet = apps.get_model("packets", "Packet")
     Packet.objects.using(schema_editor.connection.alias).filter(status="distributing").update(status="completed")
 
-    # Legacy writers put arbitrary SMTP exceptions in failed rows; only known refusals are safe to retry.
     distributions = apps.get_model("packets", "PacketDistribution").objects.using(schema_editor.connection.alias)
+    distributions.filter(email_status="sent", email_sent_at__isnull=True).update(legacy_email_accepted=True)
+
+    # Legacy failures can hide a relay acceptance; retry only when non-submission is known.
     legacy_uncertain = models.Q(email_status="pending") & ~models.Q(email_error_message="")
     legacy_uncertain |= models.Q(email_status="failed") & ~models.Q(
         models.Q(
@@ -27,6 +29,11 @@ class Migration(migrations.Migration):
     dependencies = [("packets", "0010_packet_stored_file")]
 
     operations = [
+        migrations.AddField(
+            model_name="packetdistribution",
+            name="legacy_email_accepted",
+            field=models.BooleanField(db_default=False, default=False, editable=False),
+        ),
         migrations.RunPython(normalize_released_packets, migrations.RunPython.noop),
         migrations.AlterField(
             model_name="packet",

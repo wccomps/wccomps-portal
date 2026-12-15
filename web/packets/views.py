@@ -144,10 +144,11 @@ def packet_detail(request: HttpRequest, packet_id: int) -> HttpResponse:
     packet = get_object_or_404(Packet.objects.with_distribution_stats(), id=packet_id)
 
     distributions = packet.distributions.select_related("team", "team__school_info")
-    rows = [
-        (dist, packet_resend_token(packet, dist.team, getattr(dist.team, "school_info", None)))
-        for dist in distributions.iterator()
-    ]
+    rows = []
+    for dist in distributions.iterator():
+        school = getattr(dist.team, "school_info", None)
+        token = packet_resend_token(packet, dist.team, school) if school is not None else None
+        rows.append((dist, token))
     teams = Team.objects.filter(is_active=True).order_by("team_number")
 
     context = {

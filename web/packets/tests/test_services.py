@@ -73,7 +73,7 @@ class PacketDistributionServiceTestCase(TestCase):
             team,
             primary,
             secondary,
-            review_token=packet_resend_token(self.packet, team, SchoolInfo.objects.filter(team=team).first()),
+            review_token=packet_resend_token(self.packet, team, team.school_info),
         )
 
     @patch("packets.services.enable_team_account")
@@ -216,9 +216,13 @@ class PacketDistributionServiceTestCase(TestCase):
     def test_team_without_school_info_fails_clearly(self, mock_email_class):
         team = Team.objects.get(team_number=1)
         begin_distribution(self.packet)
+        token = packet_resend_token(self.packet, team, team.school_info)
         SchoolInfo.objects.filter(team=team).delete()
 
-        self.assertIn("Team 1 has no school on file", self.resend(team))
+        self.assertIn(
+            "Team 1 has no school on file",
+            self.service.resend_to_team(self.packet, team, "team1@example.com", review_token=token),
+        )
         with self.assertRaisesMessage(ValueError, "Team 1 has no school info; import the school list first"):
             self.service.send_test_packet_email(self.packet, team, "gold@example.com")
 

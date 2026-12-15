@@ -630,7 +630,7 @@ def import_problem(event: Event | NewEvent) -> str:
     if packets_sent(open_now):
         return (
             f"Packets have already been released for {open_now}. Re-importing could reassign team numbers after "
-            "packets became available to their assigned schools. "
+            "packet release. "
             "Change individual schools on School Info only for slots without grading work, scores, tickets or incident "
             "reports. To add late schools, use Add schools."
         )

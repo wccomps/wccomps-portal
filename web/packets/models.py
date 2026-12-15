@@ -16,7 +16,7 @@ RELEASED_STATUS = "completed"
 
 
 def email_accepted(prefix: str = "") -> Q:
-    return Q(**{f"{prefix}email_status": "sent"}) | Q(**{f"{prefix}email_sent_at__isnull": False})
+    return Q(**{f"{prefix}email_sent_at__isnull": False}) | Q(**{f"{prefix}legacy_email_accepted": True})
 
 
 class DistributionStats(TypedDict):
@@ -24,7 +24,7 @@ class DistributionStats(TypedDict):
 
     total_distributions: int
     pending_count: int
-    sent_count: int
+    ever_accepted_count: int
     failed_count: int
     unconfirmed_count: int
     downloaded_count: int
@@ -43,8 +43,8 @@ class PacketQuerySet(models.QuerySet["Packet"]):
         """Annotate packets with distribution counts in a single query."""
         return self.annotate(
             total_distributions=Count("distributions"),
-            pending_count=Count("distributions", filter=Q(distributions__email_status="pending")),
-            sent_count=Count("distributions", filter=email_accepted("distributions__")),
+            pending_count=Count("distributions", filter=Q(send_via_email=True, distributions__email_status="pending")),
+            ever_accepted_count=Count("distributions", filter=email_accepted("distributions__")),
             failed_count=Count("distributions", filter=Q(distributions__email_status="failed")),
             unconfirmed_count=Count("distributions", filter=Q(distributions__email_status="unconfirmed")),
             downloaded_count=Count("distributions", filter=Q(distributions__downloaded_at__isnull=False)),
@@ -157,6 +157,7 @@ class PacketDistribution(models.Model):
     email_status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="pending", db_index=True)
     email_sent_to = models.EmailField(blank=True, help_text="Email address where packet was sent")
     email_sent_at = models.DateTimeField(null=True, blank=True)
+    legacy_email_accepted = models.BooleanField(db_default=False, default=False, editable=False)
     email_error_message = models.TextField(blank=True)
     email_attempts = models.PositiveIntegerField(db_default=0, default=0, editable=False)
 
@@ -186,12 +187,14 @@ class PacketDistribution(models.Model):
         self.email_status = "sent"
         self.email_sent_to = email
         self.email_sent_at = timezone.now()
+        self.legacy_email_accepted = False
         self.email_error_message = ""
         self.save(
             update_fields=[
                 "email_status",
                 "email_sent_to",
                 "email_sent_at",
+                "legacy_email_accepted",
                 "email_error_message",
                 "updated_at",
             ]

@@ -61,7 +61,7 @@ def stopped():
     for slot, points in [(1, 100), (41, 200), (49, 130), (50, 150)]:
         team = Team.objects.create(team_name=f"Example {slot}", team_number=slot, is_active=slot in (49, 50))
         EventTeamAssignment.objects.create(event=event, school=School.for_name(f"School {slot}"), team=team)
-        PacketDistribution.objects.create(packet=packet, team=team, email_status="sent")
+        PacketDistribution.objects.create(packet=packet, team=team).mark_as_sent("accepted@example.edu")
         ServiceScore.objects.create(team=team, service_points=points, sla_violations=-5)
         ServiceDetail.objects.create(team=team, service_name="Example-HTTPS", points=points, sla_violations=1)
     ServiceDetail.objects.create(team=Team.objects.get(team_number=41), service_name="RestrictedOnly", points=7)

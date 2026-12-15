@@ -262,7 +262,7 @@ def test_reimporting_the_open_event_is_refused_once_its_packets_were_sent(client
 
     assert (
         b"Packets have already been released for Invitational (2026). Re-importing could reassign team numbers after "
-        b"packets became available to their assigned schools. "
+        b"packet release. "
         b"Change individual schools on School Info only for slots without grading work, scores, tickets or incident "
         b"reports. To add late schools, use Add schools."
     ) in response.content

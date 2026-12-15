@@ -211,7 +211,7 @@ def test_the_facts_count_schools_drafts_and_teams_without_a_delivered_copy(curre
         status="completed",
         event=current_event,
     )
-    PacketDistribution.objects.create(packet=sent, team=teams[0], email_status="sent")
+    PacketDistribution.objects.create(packet=sent, team=teams[0]).mark_as_sent("accepted@example.edu")
     PacketDistribution.objects.create(packet=sent, team=teams[1], email_status="failed")
 
     after = event_facts(event_stage())

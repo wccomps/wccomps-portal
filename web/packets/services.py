@@ -155,7 +155,7 @@ def _submit_email(email: EmailMultiAlternatives) -> None:
         raise PacketNotSentError("The mail backend did not send the email.")
 
 
-def packet_resend_token(packet: Packet, team: Team, school: SchoolInfo | None) -> str:
+def packet_resend_token(packet: Packet, team: Team, school: SchoolInfo) -> str:
     return Signer(salt="packets.resend").signature(
         json.dumps(
             (
@@ -164,7 +164,7 @@ def packet_resend_token(packet: Packet, team: Team, school: SchoolInfo | None) -
                 team.pk,
                 team.team_number,
                 team.school_revision,
-                (school.pk, school.contact_email, school.secondary_email) if school is not None else None,
+                (school.pk, school.contact_email, school.secondary_email),
             )
         )
     )

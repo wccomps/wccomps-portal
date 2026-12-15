@@ -134,7 +134,7 @@ class PacketAdmin(PortalModelAdmin[Packet]):
             "<td><strong>Downloaded:</strong> {}</td>"
             "</tr></table>",
             obj.total_distributions,
-            obj.sent_count,
+            obj.ever_accepted_count,
             obj.failed_count,
             obj.unconfirmed_count,
             obj.pending_count,

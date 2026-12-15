@@ -31,7 +31,7 @@
                 </td>
                 <td>
                     <small>{{ packet.total_distributions }} teams, {{ packet.downloaded_count }} downloaded{% if packet.send_via_email %},
-                            {{ packet.sent_count }} accepted at least once
+                            {{ packet.ever_accepted_count }} accepted at least once
                             {% if packet.pending_count %}, <span class="text-warning">{{ packet.pending_count }} pending</span>{% endif %}
                             {% if packet.failed_count %}, <span class="text-danger">{{ packet.failed_count }} latest failed</span>{% endif %}
                             {% if packet.unconfirmed_count %}, <span class="text-warning">{{ packet.unconfirmed_count }} unconfirmed</span>{% endif %}
