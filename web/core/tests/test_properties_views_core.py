@@ -8,6 +8,7 @@ from django.urls import reverse
 from hypothesis import given
 from hypothesis import strategies as st
 from registration.forms import ShownSchoolForm
+from registration.services import event_revision
 
 from core.admin_views.competition import _COMPETITION_ACTION_HANDLERS
 from core.forms import (
@@ -15,6 +16,7 @@ from core.forms import (
     AppSlugForm,
     BroadcastForm,
     CloseOutForm,
+    CloseOutPreviewForm,
     LinkConfirmForm,
     ResetPasswordsForm,
     SchoolInfoEditForm,
@@ -68,7 +70,10 @@ def _competition_action(w: World) -> Fields:
         SetScheduleForm(),
         ResetPasswordsForm(),
         CloseOutForm(),
+        CloseOutPreviewForm(),
         action=st.sampled_from(sorted(_COMPETITION_ACTION_HANDLERS)),
+        event=st.just(str(w.event.pk)),
+        revision=st.just(event_revision(w.event)),
     )
 
 

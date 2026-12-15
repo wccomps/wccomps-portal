@@ -25,7 +25,7 @@ from registration.services import (
     close_out_event,
     close_out_problem,
     close_out_target_problem,
-    recovery_event_revision,
+    event_revision,
     recovery_events,
 )
 from registration.stage import EventStage, event_stage
@@ -50,7 +50,7 @@ from core.forms import (
     AppSlugForm,
     CancelEventForm,
     CloseOutForm,
-    CloseOutTargetForm,
+    CloseOutPreviewForm,
     ResetPasswordsForm,
     SetMaxMembersForm,
     StartMessageForm,
@@ -283,22 +283,18 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
         fixes = []
         capture = None
         recovery_target = None
-        if not problem and stage.event is None:
-            target_form = CloseOutTargetForm(request.POST)
-            if target_form.is_valid():
-                recovery_target = cast(Event, target_form.cleaned_data["event"])
-                if request.POST.get("revision") != recovery_event_revision(recovery_target):
+        if not problem:
+            form = CloseOutPreviewForm(request.POST)
+            if not form.is_valid():
+                problem = str(next(iter(form.errors.values()))[0])
+            else:
+                target = cast(Event, form.cleaned_data["event"])
+                if form.cleaned_data["revision"] != event_revision(target):
                     problem = "This event changed since the page loaded. Reload the page to review it."
                 else:
-                    problem = close_out_target_problem(recovery_target, stage)
-            else:
-                problem = str(target_form.errors["event"][0])
-        elif (
-            not problem
-            and stage.event
-            and (request.POST.get("revision") or request.POST.get("event") not in (None, str(stage.event.pk)))
-        ):
-            problem = "The open event changed. Reload the page before reviewing Close Out."
+                    problem = close_out_target_problem(target, stage)
+                    if stage.event is None:
+                        recovery_target = target
         if not problem:
             try:
                 capture = close_out_capture(stage.event)
@@ -435,7 +431,8 @@ def _close_out_context(stage: EventStage) -> dict[str, object]:
         refusal = "No unused event in the active season. Set up the event this competition was played for on Seasons."
     return {
         "close_out_check_failed": CLOSE_OUT_CHECK_FAILED,
-        "recovery_events": [(event, recovery_event_revision(event)) for event in targets],
+        "recovery_events": [(event, event_revision(event)) for event in targets],
+        "close_out_event_revision": event_revision(stage.event) if stage.event and not refusal else "",
         "can_close_out": not refusal,
         "close_out_refusal": refusal,
     }

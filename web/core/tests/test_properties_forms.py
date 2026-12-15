@@ -51,7 +51,7 @@ from registration.forms import (
     ShownSchoolForm,
 )
 from registration.models import Event, School, Season, TeamRegistration, collapse_whitespace, normalize_school_name
-from registration.services import SchoolChange, SchoolTakenError, set_team_school
+from registration.services import SchoolChange, SchoolTakenError, event_revision, set_team_school
 from scoring.forms import (
     ApproveInjectFeedbackForm,
     IncidentMatchForm,
@@ -84,6 +84,7 @@ from core.forms import (
     BroadcastForm,
     CancelEventForm,
     CloseOutForm,
+    CloseOutPreviewForm,
     CloseOutTargetForm,
     LinkConfirmForm,
     ResetPasswordsForm,
@@ -481,6 +482,12 @@ CASES = [
     ),
     FormCase(CloseOutTargetForm, hints=lambda w: {"event": st.just(str(w.open_event.pk))}),
     FormCase(
+        CloseOutPreviewForm,
+        use=competition_action("close_out_check"),
+        hints=lambda w: {"event": st.just(str(w.open_event.pk)), "revision": st.just(event_revision(w.open_event))},
+        valid_examples=(lambda w: {"event": str(w.open_event.pk), "revision": event_revision(w.open_event)},),
+    ),
+    FormCase(
         CloseOutForm,
         hints=lambda w: {
             "confirm": st.one_of(YOLO, st.sampled_from(("schools verified", " SCHOOLS VERIFIED "))),
@@ -616,7 +623,7 @@ CASES = [
     ),
     FormCase(RejectRegistrationForm, use=lambda w, f: w.registration.reject(f.cleaned_data["reason"])),
     FormCase(ShownSchoolForm, use=lambda w, f: School.objects.filter(pk=f.expected_school_id()).exists()),
-    FormCase(OpenEventForm, hints=lambda w: {"revision": st.just(w.open_event.updated_at.isoformat())}),
+    FormCase(OpenEventForm, hints=lambda w: {"revision": st.just(event_revision(w.open_event))}),
     FormCase(
         RedTeamIPPoolForm,
         make=lambda w, draw: lambda data, files: RedTeamIPPoolForm(data, user=w.user),

@@ -12,7 +12,7 @@ from django.urls import reverse
 from registration.models import Event, EventResult, EventRosterLockedError, Season
 from registration.services import SchoolChange, set_team_school
 from registration.tests.shown import close_reviewed_event
-from scoring.models import InjectScore, ServiceScore
+from scoring.models import InjectScore, ScorecardDispatch, ServiceScore
 
 from core.admin_views.competition import CLOSE_OUT_CHECK_FAILED
 from core.models import CompetitionConfig, QueuedTask
@@ -231,6 +231,7 @@ def test_an_event_draft_cannot_close_out_eventless_scores(client):
 def test_eventless_recovery_requires_review_of_the_roster_at_the_chosen_event(client):
     season = _season()
     target = _recovery_event(season)
+    placeholder = ScorecardDispatch.objects.create(event=target, legacy=True)
     other = _recovery_event(season, "Invitational 2")
     _team_with_school()
 
@@ -258,6 +259,7 @@ def test_eventless_recovery_requires_review_of_the_roster_at_the_chosen_event(cl
     assert not result.event.is_active and result.event.is_finalized
     assert not other.team_assignments.exists()
     assert not ServiceScore.objects.exists()
+    assert ScorecardDispatch.objects.get(event=target) == placeholder
 
 
 @pytest.mark.parametrize("opened_target", [True, False])
@@ -364,11 +366,32 @@ def _shown_revision(client, event):
 
 def _check(client, event=None, *, revision=None):
     data = {"action": "close_out_check"}
+    if revision is None:
+        page = client.get(reverse("admin_competition"))
+        revision = page.context["close_out_event_revision"] if page.status_code == 200 else ""
+        if event is None and revision:
+            event = page.context["panel"].stage.event.pk
     if event is not None:
         data["event"] = event
-    if revision is not None:
+    if revision:
         data["revision"] = revision
     return client.post(reverse("admin_competition_action"), data)
+
+
+def test_close_out_refuses_an_open_event_renamed_through_its_season(client):
+    event = _open_event()
+    _team_with_school()
+    old_revision = client.get(reverse("admin_competition")).context["close_out_event_revision"]
+    preview = _check(client, event.pk, revision=old_revision).json()["preview"]
+    assert preview
+
+    Season.objects.filter(pk=event.season_id).update(name="Renamed season")
+
+    stale = _check(client, event.pk, revision=old_revision).json()
+    assert not stale["preview"] and "event changed" in stale["problem"]
+    done = _close_out(client, event=event.pk, confirm="schools verified", preview=preview)[-1]
+    assert not done["success"] and "preview changed" in done["message"]
+    _assert_nothing_happened(event)
 
 
 def test_the_check_lists_unfinished_work_with_links_and_no_problem(client):

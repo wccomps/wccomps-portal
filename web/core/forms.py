@@ -109,6 +109,13 @@ class CloseOutTargetForm(forms.Form):
     )
 
 
+class CloseOutPreviewForm(CloseOutTargetForm):
+    revision = forms.RegexField(
+        r"\A[0-9a-f]{64}\Z",
+        error_messages={"required": "Reload the page before reviewing Close Out."},
+    )
+
+
 class CloseOutForm(TypedConfirmForm, CloseOutTargetForm):
     ROSTER_CONFIRMATION = "schools verified"
 

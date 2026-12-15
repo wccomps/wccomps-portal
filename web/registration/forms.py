@@ -219,7 +219,7 @@ class EventForm(forms.ModelForm[Event]):
 
 
 class OpenEventForm(forms.Form):
-    revision = forms.CharField(max_length=40)
+    revision = forms.RegexField(r"\A[0-9a-f]{64}\Z")
 
 
 class RejectRegistrationForm(forms.Form):

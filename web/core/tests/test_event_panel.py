@@ -388,12 +388,16 @@ def test_the_danger_page_is_gone(client):
 
 
 def test_a_failing_close_out_check_does_not_break_the_page(client):
-    _event(is_active=True)
+    event = _event(is_active=True)
     _teams(1, score=True)
 
     with patch("core.admin_views.competition.close_out_warnings", side_effect=RuntimeError("boom")):
-        assert "Invitational 1" in _page(client)
-        response = client.post(reverse("admin_competition_action"), {"action": "close_out_check"})
+        page = client.get(reverse("admin_competition"))
+        assert b"Invitational 1" in page.content
+        response = client.post(
+            reverse("admin_competition_action"),
+            {"action": "close_out_check", "event": event.pk, "revision": page.context["close_out_event_revision"]},
+        )
 
     assert response.status_code == 500
     assert response.json() == {"error": CLOSE_OUT_CHECK_FAILED}

@@ -351,7 +351,7 @@ class TestCSVValidation:
             },
         ]
 
-        result = validate_csv_data(rows)
+        result = validate_csv_data(rows, _open_event())
 
         assert len(result["errors"]) == 0
         assert sorted(row.team_number for row, _ in result["teams_to_create"]) == [1, 2]
@@ -363,7 +363,9 @@ class TestCSVValidation:
             team=Team.objects.get(team_number=1), school=School.for_name("Old"), contact_email="o@x.edu"
         )
 
-        result = validate_csv_data([_row("University One"), _row("University Two"), _row("University Three")])
+        result = validate_csv_data(
+            [_row("University One"), _row("University Two"), _row("University Three")], _open_event()
+        )
 
         assert result["errors"] == []
         assert sorted(row.team_number for row, _ in result["teams_to_create"]) == [1, 3, 5]
@@ -371,7 +373,7 @@ class TestCSVValidation:
         assert "Activates team(s) 3, 5." in result["warnings"]
 
     def test_validate_not_enough_teams(self, setup_teams: list[Team]) -> None:
-        result = validate_csv_data([_row(f"University {i}") for i in range(6)])
+        result = validate_csv_data([_row(f"University {i}") for i in range(6)], _open_event())
 
         assert result == {
             "teams_to_create": [],
@@ -390,7 +392,7 @@ class TestCSVValidation:
     def test_validate_names_every_repeated_school(
         self, setup_teams: list[Team], names: list[str], repeated: str
     ) -> None:
-        result = validate_csv_data([_row(name) for name in names])
+        result = validate_csv_data([_row(name) for name in names], _open_event())
 
         assert result["errors"] == [f"Each school can appear only once; repeated: {repeated}"]
 
@@ -501,7 +503,7 @@ class TestTeamNamesReset:
         Team.objects.create(team_name="BlueTeam02", team_number=2)
         Team.objects.create(team_name="Another Name", team_number=3)
 
-        result = validate_csv_data([_row("Example University")])
+        result = validate_csv_data([_row("Example University")], _open_event())
 
         assert "Resets 2 team name(s) from the last event (Old Shortname, Another Name)." in result["warnings"]
 
@@ -556,7 +558,7 @@ class TestImportOpensEvent:
         past = self._event(season, "Past")
         _assign(past, 1, "University One")
 
-        result = validate_csv_data([_row("university one"), _row("University Two")])
+        result = validate_csv_data([_row("university one"), _row("University Two")], self._event(season, "Upcoming"))
 
         marks = {row.school_name: past for row, past in result["teams_to_create"]}
         assert marks == {"university one": 1, "University Two": None}
@@ -579,11 +581,10 @@ class TestImportOpensEvent:
 
         assert result["teams_to_create"][0][1] == 1
 
-    def test_a_school_without_assignments_is_new(self, setup_teams):
-
+    def test_a_school_without_assignments_is_new(self, setup_teams, season):
         School.for_name("University One")
 
-        result = validate_csv_data([_row("University One")])
+        result = validate_csv_data([_row("University One")], self._event(season, "Upcoming"))
 
         assert result["teams_to_create"][0][1] is None
 

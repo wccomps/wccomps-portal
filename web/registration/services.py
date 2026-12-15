@@ -458,7 +458,9 @@ def activate_teams(teams: list[Team]) -> int:
     """Activate the teams given a school: only active teams show on School Info, get packets and count in standings.
 
     Returns how many were inactive."""
-    return Team.objects.filter(pk__in=[team.pk for team in teams], is_active=False).set_active(True)
+    with transaction.atomic():
+        locked = Team.objects.filter(pk__in=[team.pk for team in teams], is_active=False).lock()
+        return Team.objects.filter(pk__in=locked).update(is_active=True)
 
 
 @transaction.atomic
@@ -568,12 +570,16 @@ def _unused_event_problem(event: Event) -> str:
 
 def _event_records() -> Q:
     event = OuterRef("pk")
+    # The scorecard migration seeded every existing event, even those never played.
+    dispatches = ScorecardDispatch.objects.filter(event_id=event).exclude(
+        legacy=True, paused_at__isnull=True, revision=0, deliveries__isnull=True
+    )
     return Q(
         Exists(EventResult.objects.filter(event_id=event)),
         Exists(EventArchive.objects.filter(event_id=event)),
         Exists(EventScoringEvidence.objects.filter(event_id=event)),
         Exists(Packet.objects.sent().filter(event_id=event)),
-        Exists(ScorecardDispatch.objects.filter(event_id=event)),
+        Exists(dispatches),
         Exists(ServiceCorrectionBatch.objects.filter(event_id=event)),
         _connector=Q.OR,
     )
@@ -596,7 +602,8 @@ def open_for_roster_problem(event: Event, stage: EventStage) -> str:
 OPENING_CLEANUP_WARNING = (
     "Opening queues cleanup of earlier events’ Discord team channels and roles, if Discord is configured. "
     "If Nextcloud is configured when cleanup runs, it can delete team accounts and files. "
-    "Preserve any needed files before opening. Earlier queued announcements are discarded."
+    "Preserve any needed files before opening, then wait for cleanup to finish before provisioning or starting. "
+    "Earlier queued announcements are discarded."
 )
 
 
@@ -607,6 +614,11 @@ def _open_for_roster(event: Event, actor: str) -> None:
     QueuedAnnouncement.objects.all().delete()
 
 
+def event_revision(event: Event) -> str:
+    identity = json.dumps([event.pk, event.updated_at.isoformat(), str(event), event.date.isoformat()])
+    return salted_hmac("event-revision", identity, algorithm="sha256").hexdigest()
+
+
 def open_event_for_roster(event_id: int, shown_revision: str, actor: str) -> None:
     """Open an empty event for roster setup, without taking over any live competition."""
     with run_lock() as no_run:
@@ -615,8 +627,8 @@ def open_event_for_roster(event_id: int, shown_revision: str, actor: str) -> Non
         with transaction.atomic():
             school_list_lock()
             CompetitionConfig.locked()
-            event = Event.objects.select_related("season").select_for_update(of=("self",)).filter(pk=event_id).first()
-            if event is None or event.updated_at.isoformat() != shown_revision:
+            event = Event.objects.select_related("season").select_for_update().filter(pk=event_id).first()
+            if event is None or event_revision(event) != shown_revision:
                 raise ImportBlockedError("This event changed since the page loaded. Review it before opening.")
             try:
                 _lock_live_scores()
@@ -680,7 +692,7 @@ class SchoolListRow:
 
 def school_list_revision(event: Event) -> str:
     """Bind Replace to the slots, school list and event assignments it will overwrite, never to passwords."""
-    slots = Team.objects.order_by("pk").values_list("pk", "team_number", "is_active", "team_name")
+    slots = Team.objects.order_by("pk").values_list("pk", "team_number", "is_active", "team_name", "school_revision")
     schools = SchoolInfo.objects.order_by("pk").values_list(
         "pk", "team_id", "school_id", "school__name", "contact_email", "secondary_email", "notes"
     )
@@ -689,7 +701,7 @@ def school_list_revision(event: Event) -> str:
         .order_by("pk")
         .values_list("pk", "team_id", "school_id", "school__name", "registration_id")
     )
-    payload = json.dumps([event.pk, list(slots), list(schools), list(assignments)])
+    payload = json.dumps([event_revision(event), list(slots), list(schools), list(assignments)])
     return salted_hmac("replace-school-list-preview", payload, algorithm="sha256").hexdigest()
 
 
@@ -713,11 +725,13 @@ def _import_school_list(
         _lock_live_scores()
     except EventRosterLockedError as refused:
         raise ImportBlockedError(str(refused)) from refused
+    event = _lock_import_target(event.pk)
     if problem := import_problem(event):
         raise ImportBlockedError(problem)
-    event = _lock_import_target(event)
     if not constant_time_compare(reviewed_roster, school_list_revision(event)):
-        raise ImportBlockedError("The school list or team slots changed since the preview. Upload the file again.")
+        raise ImportBlockedError(
+            "The event, school list or team slots changed since the preview. Upload the file again."
+        )
     teams = _import_teams(rows)
     opening = not event.is_active
     if opening:
@@ -728,16 +742,19 @@ def _import_school_list(
         _clear_school_list(event, incoming=incoming, opening=opening)
     except TeamLinkedError as linked:
         raise ImportBlockedError(str(linked)) from linked
-    _reset_team_names(list(Team.objects.all()))
+    all_teams = list(Team.objects.all())
+    unused = [team.pk for team in all_teams if team.is_active and team.pk not in incoming]
+    _reset_team_names(all_teams)
     _write_school_rows(event, rows, teams, updated_by)
     activated = activate_teams(list(teams.values()))
-    deactivated = Team.objects.filter(is_active=True).exclude(pk__in=incoming).set_active(False)
-    return {"created": len(rows), "activated": activated, "deactivated": deactivated}
+    if unused:
+        Team.objects.filter(pk__in=unused).set_active(False)
+    return {"created": len(rows), "activated": activated, "deactivated": len(unused)}
 
 
-def _lock_import_target(shown: Event) -> Event:
-    target = Event.objects.select_for_update().filter(pk=shown.pk).first()
-    if target is None or target.updated_at != shown.updated_at:
+def _lock_import_target(event_id: int) -> Event:
+    target = Event.objects.select_related("season").select_for_update().filter(pk=event_id).first()
+    if target is None:
         raise ImportBlockedError("This event changed since the preview. Upload the file again.")
     return target
 
@@ -805,7 +822,9 @@ def held_schools(name_keys: Iterable[str], event: Event) -> set[str]:
 
 
 @transaction.atomic
-def add_to_school_list(event: Event, rows: list[SchoolListRow], updated_by: str) -> dict[str, int]:
+def add_to_school_list(
+    event: Event, rows: list[SchoolListRow], updated_by: str, *, reviewed_event: str | None = None
+) -> dict[str, int]:
     """Add the rows' schools to the open event's school list, each holding the row's team, which must be free.
 
     Moves nobody: existing schools keep their teams, assignments and team names, so it is allowed after packets
@@ -814,9 +833,12 @@ def add_to_school_list(event: Event, rows: list[SchoolListRow], updated_by: str)
     the roster is locked, scoring is being saved, or the teams or schools are no longer free.
     """
     school_list_lock()
+    shown_revision = event_revision(event) if reviewed_event is None else reviewed_event
+    event = _lock_import_target(event.pk)
     if problem := add_problem(event):
         raise ImportBlockedError(problem)
-    event = _lock_import_target(event)
+    if event_revision(event) != shown_revision:
+        raise ImportBlockedError("This event changed since the preview. Upload the file again.")
     teams = _import_teams(rows)
     new_teams = list(teams.values())
     try:
@@ -939,11 +961,6 @@ def recovery_events(stage: EventStage) -> list[Event]:
     )
 
 
-def recovery_event_revision(event: Event) -> str:
-    identity = json.dumps([event.pk, event.updated_at.isoformat(), str(event), event.date.isoformat()])
-    return salted_hmac("close-out-recovery-event", identity, algorithm="sha256").hexdigest()
-
-
 def close_out_target_problem(target: Event, stage: EventStage) -> str:
     if stage.event is not None:
         return _stale_target(target, stage)
@@ -1007,7 +1024,7 @@ def close_out_event(target: Event, actor: str, *, preview: str, roster_reviewed:
             scorecard_snapshot(),
             _locked_transition(close_out_problem) as (config, stage),
         ):
-            event = Event.objects.select_related("season").select_for_update(of=("self",)).filter(pk=target.pk).first()
+            event = Event.objects.select_related("season").select_for_update().filter(pk=target.pk).first()
             if event is None:
                 raise CloseOutError("That event no longer exists. Reload the page.")
             if problem := close_out_target_problem(event, stage):
@@ -1023,7 +1040,7 @@ def close_out_event(target: Event, actor: str, *, preview: str, roster_reviewed:
                 )
             if recovery:
                 _assign_school_list(event)
-                # Only packets sent before events existed can be unassociated.
+                # Associate legacy packets sent without an event.
                 Packet.objects.sent().filter(event=None).update(event=event)
                 assignment_ids = dict(event.team_assignments.values_list("team_id", "pk"))
                 for row in capture.roster:
@@ -1051,7 +1068,6 @@ def close_out_event(target: Event, actor: str, *, preview: str, roster_reviewed:
 
 
 def _assign_school_list(event: Event) -> None:
-    """Copy the live school list into the recovery event's assignments without changing the list."""
     EventTeamAssignment.objects.bulk_create(
         EventTeamAssignment(event=event, school_id=school_id, team_id=team_id)
         for school_id, team_id in SchoolInfo.objects.values_list("school_id", "team_id")
@@ -1177,8 +1193,8 @@ class CloseOutCapture:
         if warnings is None:
             warnings = close_out_warnings(event, self)
         payload = [
-            (event.pk, event.updated_at.isoformat()) if event else None,
-            recovery_event_revision(recovery_target) if recovery_target else None,
+            event_revision(event) if event else None,
+            event_revision(recovery_target) if recovery_target else None,
             self.saved,
             self.roster_unlocked,
             self.roster,

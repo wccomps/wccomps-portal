@@ -61,17 +61,6 @@ def test_existing_event_from_an_earlier_season_cannot_change_the_list(season, ap
     assert Event.objects.open() == (event if apply is add_to_school_list else None)
 
 
-def test_a_new_event_is_saved_only_when_the_import_goes_ahead(season):
-    _event(season, "First", active=True)
-    new = Event(season=season, name="New", event_type="qualifier", date=date(2026, 11, 7), registration_open=False)
-    rows = _rows()
-
-    with pytest.raises(ImportBlockedError):
-        import_school_list(new, rows, "gold", reviewed_roster=school_list_revision(new))
-
-    assert not Event.objects.filter(name="New").exists()
-
-
 def test_import_opens_the_existing_event_without_changing_registration(season):
     event = _event(season, "New")
 

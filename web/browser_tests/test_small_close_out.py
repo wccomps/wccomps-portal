@@ -21,7 +21,7 @@ from registration.models import (
     School,
     Season,
 )
-from registration.services import current_snapshots
+from registration.services import current_snapshots, event_revision
 from registration.tests.shown import legacy_bulk_receipt
 from scoring.models import (
     InjectScore,
@@ -308,6 +308,10 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
     assert viewer.get(archive_url).status_code == viewer.get(archive_url + "?version=retained").status_code == 403
 
 
+def _check(client, url, event):
+    return client.post(url, {"action": "close_out_check", "event": event.pk, "revision": event_revision(event)}).json()
+
+
 @pytest.mark.parametrize(
     "failure",
     [
@@ -332,7 +336,7 @@ def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailout
     client = Client()
     client.force_login(gold_team_user)
     action_url = reverse("admin_competition_action")
-    preview = client.post(action_url, {"action": "close_out_check"}).json()["preview"]
+    preview = _check(client, action_url, event)["preview"]
     assert preview
     archive = None
     if failure == "stale":
@@ -443,7 +447,7 @@ def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailout
         if failure != "missing-preview":
             data["preview"] = preview
         if failure in saved_failures:
-            check = client.post(action_url, {"action": "close_out_check"}).json()
+            check = _check(client, action_url, event)
             assert not check["preview"] and saved_failures[failure] in check["problem"]
         reply = client.post(action_url, data)
         done = json.loads(b"".join(reply.streaming_content).splitlines()[-1])
@@ -510,7 +514,7 @@ def test_valid_saved_subset_keeps_ranks_unranked_card_and_writer_rounding(stoppe
     client = Client()
     client.force_login(gold_team_user)
     url = reverse("admin_competition_action")
-    check = client.post(url, {"action": "close_out_check"}).json()
+    check = _check(client, url, event)
     assert (preview := check["preview"]), check["problem"]
     reply = client.post(url, {"action": "close_out_event", "event": event.pk, "confirm": "yolo", "preview": preview})
     assert json.loads(b"".join(reply.streaming_content).splitlines()[-1])["success"]

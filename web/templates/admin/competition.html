@@ -271,7 +271,7 @@ document.addEventListener('alpine:init', () => {
         csvContent: '',
         openEvent: '{{ panel.stage.event.pk|default_if_none:"" }}',
         closeOutTarget: '{{ panel.stage.event.pk|default_if_none:"" }}',
-        closeOutRevision: '',
+        closeOutRevision: '{{ close_out_event_revision }}',
         closeOutRecoveryEvent: '',
         closeOutOffered: {{ can_close_out|yesno:"true,false" }},
         closeOutChecking: false,

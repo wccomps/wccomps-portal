@@ -19,6 +19,7 @@ from registration.services import (
     SchoolListRow,
     add_problem,
     add_to_school_list,
+    event_revision,
     free_teams,
     held_schools,
     import_problem,
@@ -120,7 +121,7 @@ class CSVValidationResult(TypedDict):
     teams_to_create: list[PreviewRow]
     errors: list[str]
     warnings: list[str]
-    reviewed_roster: NotRequired[str]
+    revision: NotRequired[str]
 
 
 class CSVUploadForm(forms.Form):
@@ -152,8 +153,6 @@ class ImportEventChoiceField(forms.ModelChoiceField[Event]):
 
 
 class ImportEventForm(forms.Form):
-    """Select an existing event in the active season and the import mode (Replace unless specified)."""
-
     event = ImportEventChoiceField(
         queryset=Event.objects.none(),
         empty_label="Choose an event",
@@ -283,13 +282,13 @@ def _repeated_schools(rows: list[CSVRowData]) -> list[str]:
     return [f"Each school can appear only once; repeated: {', '.join(repeated)}"] if repeated else []
 
 
-def _assign(rows: list[CSVRowData], teams: list[Team], event_id: int | None) -> list[PreviewRow]:
+def _assign(rows: list[CSVRowData], teams: list[Team], event_id: int) -> list[PreviewRow]:
     """Give the rows the teams in random order and mark returning schools.
 
     Other events only: the event being imported (a re-import) doesn't make its schools returning."""
     random.shuffle(teams)
     past = School.objects.filter(name_key__in=[normalize_school_name(r["school_name"]) for r in rows]).annotate(
-        past=Count("assignments", filter=~Q(assignments__event_id=event_id) if event_id is not None else Q())
+        past=Count("assignments", filter=~Q(assignments__event_id=event_id))
     )
     known = {school.name_key: school.past for school in past if school.past}
     return [
@@ -308,9 +307,8 @@ def _team_warnings(teams: list[Team], renamed_teams: Iterable[Team]) -> list[str
     return warnings
 
 
-def validate_csv_data(rows: list[CSVRowData], event: Event | None = None) -> CSVValidationResult:
+def validate_csv_data(rows: list[CSVRowData], event: Event) -> CSVValidationResult:
     """Assign the lowest N existing team numbers in random order and preview what the import replaces."""
-    event_id = event.pk if event is not None else None
     errors = _repeated_schools(rows)
     warnings: list[str] = []
 
@@ -330,18 +328,16 @@ def validate_csv_data(rows: list[CSVRowData], event: Event | None = None) -> CSV
     if unused := [str(t.team_number) for t in all_teams[num_rows:] if t.is_active]:
         warnings.append(f"Deactivates team(s) {', '.join(unused)}.")
 
-    result: CSVValidationResult = {
-        "teams_to_create": _assign(rows, teams, event_id),
+    if replaced := event.team_assignments.count():
+        warnings.append(f"Replaces the {replaced} team assignment(s) for {event}.")
+    if not event.is_active:
+        warnings.append(OPENING_CLEANUP_WARNING)
+    return {
+        "teams_to_create": _assign(rows, teams, event.pk),
         "errors": errors,
         "warnings": warnings,
+        "revision": school_list_revision(event),
     }
-    if event is not None:
-        if replaced := event.team_assignments.count():
-            warnings.append(f"Replaces the {replaced} team assignment(s) for {event}.")
-        if not event.is_active:
-            warnings.append(OPENING_CLEANUP_WARNING)
-        result["reviewed_roster"] = school_list_revision(event)
-    return result
 
 
 def validate_csv_additions(rows: list[CSVRowData], event: Event) -> CSVValidationResult:
@@ -370,7 +366,12 @@ def validate_csv_additions(rows: list[CSVRowData], event: Event) -> CSVValidatio
         return {"teams_to_create": [], "errors": errors, "warnings": warnings}
 
     warnings.extend(_team_warnings(teams, teams))
-    return {"teams_to_create": _assign(new_rows, teams, event.pk), "errors": errors, "warnings": warnings}
+    return {
+        "teams_to_create": _assign(new_rows, teams, event.pk),
+        "errors": errors,
+        "warnings": warnings,
+        "revision": event_revision(event),
+    }
 
 
 @dataclass(frozen=True)
@@ -415,7 +416,7 @@ IMPORT_MODES = {
             f"Adds {count} school(s) to {event}; the {SchoolInfo.objects.count()} school(s) already on the list "
             "keep their team numbers."
         ),
-        apply=lambda event, rows, actor, _revision: add_to_school_list(event, rows, actor),
+        apply=lambda event, rows, actor, revision: add_to_school_list(event, rows, actor, reviewed_event=revision),
         result=lambda event, counts: [f"Added {counts['created']} school(s) to {event}."],
     ),
 }

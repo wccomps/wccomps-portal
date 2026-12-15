@@ -379,7 +379,8 @@ Quotient's `event.conf` as `QUOTIENT_USERNAME` and `QUOTIENT_PASSWORD`.
 Set up the season and event under **Seasons** first. On the event page choose **Open Event for Roster Setup** to
 assign approved registrations or add schools manually without a CSV. This opens the roster, not the competition;
 it does not turn public registration on or off. Opening queues Discord and Nextcloud cleanup where configured,
-which can delete earlier team channels, roles, accounts and files. Preserve needed files before opening.
+which can delete team channels, roles, accounts and files by team number. Preserve needed files before opening.
+Wait for queued cleanup to finish before setting up new Discord or Nextcloud resources or starting the competition.
 If the previous school list remains, use **Export CSV** on **School Information** to review the full list,
 including inactive slots, before using **Clear All**. Or choose **Import schools from CSV** and **Replace**
 for the next existing event.
@@ -521,8 +522,9 @@ Scorecards require SMTP; non-loopback relays require certificate-verified TLS. T
 A school CSV **Replace** activates the imported team numbers and deactivates the unused ones. Review the numbers
 listed in the preview before confirming. **Add schools** leaves other teams alone.
 
-Before Start, each active team number needs a school. Start locks the event's assignments; Stop does not unlock
-them. For the first roster-lock upgrade, drain the old web, worker and chat
+Before the first Start of an open event, assign a school to at least one active team slot. Assign schools to any
+remaining active slots or deactivate them. Start locks the event's assignments; Stop does not unlock them.
+For the first roster-lock upgrade, drain the old web, worker and chat
 processes before migrating. The migration locks any already-open event, even in setup. Finish roster edits first;
 reconcile scored slots with no assigned school on the previous release. Resume writes and scheduled Starts only
 with roster-aware processes.

@@ -276,12 +276,12 @@ def test_first_start_commits_before_network_and_stop_and_restart_keep_the_same_r
 
 @pytest.mark.parametrize("actor", ["web:admin", "timer"])
 def test_an_empty_open_event_cannot_start_until_a_school_has_an_active_slot(authentik, config, actor):
-    from registration.services import open_event_for_roster, set_team_school
+    from registration.services import event_revision, open_event_for_roster, set_team_school
 
     Team.objects.all().set_active(False)
     season = Season.objects.create(name="Test season", year=2026, is_active=True)
     event = Event.objects.create(season=season, name="Upcoming", event_type="invitational", date=timezone.localdate())
-    open_event_for_roster(event.pk, event.updated_at.isoformat(), "gold_admin")
+    open_event_for_roster(event.pk, event_revision(event), "gold_admin")
     planned = current_timer_plan(timezone.now()) if actor == "timer" else None
     if actor == "timer":
         assert isinstance(planned, Attempt)

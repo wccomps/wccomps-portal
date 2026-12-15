@@ -137,6 +137,20 @@ def test_replace_binds_contact_and_school_edits_but_not_the_packet_password(clie
         assert event.team_assignments.get(team=team).school == info.school
 
 
+def test_replace_refuses_after_a_team_returns_to_its_original_school(client):
+    team = Team.objects.create(team_number=1, team_name="BlueTeam01", is_active=True)
+    event = _season_and_event(active=True)
+    set_team_school(team, "Original University", contact_email="coach@example.edu")
+    assert _upload(client, event=event.pk).context["preview_data"]["token"]
+    set_team_school(team, "Interim University", contact_email="coach@example.edu")
+    set_team_school(team, "Original University", contact_email="coach@example.edu")
+
+    response = _confirm(client)
+
+    assert b"changed since the preview" in response.content
+    assert SchoolInfo.objects.get(team=team).school_name == "Original University"
+
+
 def test_confirm_after_the_upload_expired_says_so(client):
     response = _confirm(client)
     assert b"no longer available" in response.content
@@ -218,7 +232,7 @@ def test_confirm_refuses_an_event_finalized_since_the_preview(client):
 
     response = _confirm(client)
 
-    assert b"This event changed since the preview" in response.content
+    assert b"closed and cannot be reopened" in response.content
     event.refresh_from_db()
     assert not event.is_active
     assert not SchoolInfo.objects.exists()
@@ -408,16 +422,22 @@ def test_confirming_a_reimport_of_the_open_event_is_refused_once_scores_appear(c
     assert not SchoolInfo.objects.exists()
 
 
-def test_confirm_refuses_a_target_edited_since_the_preview(client):
+@pytest.mark.parametrize("mode", ["add", "replace"])
+@pytest.mark.parametrize("changed", ["event", "season"])
+def test_confirm_refuses_a_target_edited_since_the_preview(client, mode, changed):
     Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-    event = _season_and_event()
-    assert b"Confirm and Import" in _upload(client, event=event.pk).content
-    event.name = "Renamed"
-    event.save(update_fields=["name", "updated_at"])
+    event = _season_and_event(active=mode == "add")
+    assert _upload(client, event=event.pk, mode=mode).context["preview_data"]["token"]
+    if changed == "event":
+        event.name = "Renamed"
+        event.save(update_fields=["name", "updated_at"])
+    else:
+        event.season.name = "Renamed"
+        event.season.save(update_fields=["name"])
 
     response = _confirm(client)
 
-    assert b"This event changed since the preview" in response.content
+    assert b"changed since the preview" in response.content
     assert not SchoolInfo.objects.exists()
 
 

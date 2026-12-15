@@ -1,15 +1,27 @@
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import pytest
 from django.db import close_old_connections
 from django.urls import reverse
-from scoring.models import ServiceScore
+from django.utils import timezone
+from scoring.models import ScorecardDelivery, ScorecardDispatch, ServiceScore
 
 from core.models import CompetitionConfig, QueuedAnnouncement, QueuedTask
 from core.services.competition import run_lock
 from registration.models import Event, EventRosterLockedError, EventTeamAssignment, School, Season
-from registration.services import ImportBlockedError, open_event_for_roster, set_team_school
+from registration.services import (
+    ImportBlockedError,
+    SchoolListRow,
+    event_revision,
+    import_school_list,
+    open_event_for_roster,
+    recovery_events,
+    school_list_revision,
+    set_team_school,
+)
+from registration.stage import event_stage
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
@@ -30,6 +42,7 @@ def _team():
 
 def test_gold_post_opens_an_empty_event_and_fences_cleanup_to_it(client, gold_team_user, target):
     QueuedAnnouncement.objects.create(team=_team(), message="Earlier event", sender_name="gold")
+    placeholder = ScorecardDispatch.objects.create(event=target, legacy=True)
     client.force_login(gold_team_user)
     url = reverse("registration_event_open", args=[target.pk])
     assert client.get(url).status_code == 405
@@ -37,13 +50,16 @@ def test_gold_post_opens_an_empty_event_and_fences_cleanup_to_it(client, gold_te
     page = client.get(reverse("registration_event_detail", args=[target.pk])).content.decode()
     assert "cleanup of earlier events" in page
     assert "delete team accounts and files" in page
+    assert "wait for cleanup to finish before provisioning or starting" in page
+    revision = re.search(r'name="revision" value="([^"]+)"', page)[1]
 
-    response = client.post(url, {"revision": target.updated_at.isoformat()})
+    response = client.post(url, {"revision": revision})
 
     assert response.url == reverse("registration_event_detail", args=[target.pk])
     assert Event.objects.open() == target
     assert not SchoolInfo.objects.exists() and not target.team_assignments.exists()
     assert not QueuedAnnouncement.objects.exists()
+    assert ScorecardDispatch.objects.get(event=target) == placeholder
     tasks = QueuedTask.objects.filter(task_type__in=["reconcile_teams", "reconcile_nextcloud"])
     assert dict(tasks.values_list("task_type", "payload__open_event_id")) == {
         "reconcile_teams": target.pk,
@@ -62,11 +78,12 @@ def test_gold_post_opens_an_empty_event_and_fences_cleanup_to_it(client, gold_te
         ("school list", "A school list already exists"),
         ("scores", "scores that are not recorded"),
         ("edited", "event changed since the page loaded"),
+        ("season renamed", "event changed since the page loaded"),
         ("deleted", "event changed since the page loaded"),
     ],
 )
 def test_a_stale_or_occupied_target_does_not_open_or_queue_cleanup(target, blocker, error):
-    target_id, revision = target.pk, target.updated_at.isoformat()
+    target_id, revision = target.pk, event_revision(target)
     team = _team()
     if blocker == "running":
         CompetitionConfig.objects.update_or_create(pk=1, defaults={"applications_enabled": True})
@@ -85,6 +102,8 @@ def test_a_stale_or_occupied_target_does_not_open_or_queue_cleanup(target, block
     elif blocker == "edited":
         target.name = "Changed"
         target.save(update_fields=["name", "updated_at"])
+    elif blocker == "season renamed":
+        Season.objects.filter(pk=target.season_id).update(name="Renamed season")
     else:
         target.delete()
     announcements = QueuedAnnouncement.objects.create(team=team, message="Earlier event", sender_name="gold")
@@ -97,6 +116,50 @@ def test_a_stale_or_occupied_target_does_not_open_or_queue_cleanup(target, block
     assert QueuedAnnouncement.objects.filter(pk=announcements.pk).exists()
     if blocker == "school list":
         assert SchoolInfo.objects.get(team=team).school_name == "Example University"
+
+
+@pytest.mark.parametrize("history", ["placeholder", "delivery", "paused", "revised", "nonlegacy"])
+def test_roster_targets_distinguish_empty_legacy_seeds_from_dispatch_history(target, history):
+    team = _team()
+    dispatch = ScorecardDispatch.objects.create(
+        event=target,
+        legacy=history != "nonlegacy",
+        paused_at=timezone.now() if history == "paused" else None,
+        revision=int(history == "revised"),
+    )
+    if history == "delivery":
+        ScorecardDelivery.objects.create(
+            dispatch=dispatch,
+            team=team,
+            school=School.for_name("Earlier School"),
+            team_number=team.team_number,
+            school_name="Earlier School",
+        )
+
+    rows = [SchoolListRow(team.team_number, "Incoming School", "coach@example.edu")]
+    replace_revision = school_list_revision(target)
+    if history == "placeholder":
+        assert recovery_events(event_stage()) == [target]
+        import_school_list(target, rows, "gold", reviewed_roster=replace_revision)
+        assert Event.objects.open() == target
+    else:
+        assert recovery_events(event_stage()) == []
+        with pytest.raises(ImportBlockedError, match="already has a roster or event records"):
+            open_event_for_roster(target.pk, event_revision(target), "gold")
+        with pytest.raises(ImportBlockedError, match="already has event records"):
+            import_school_list(target, rows, "gold", reviewed_roster=replace_revision)
+        assert not Event.objects.open()
+        assert not QueuedTask.objects.exists()
+        assert not SchoolInfo.objects.exists()
+
+    saved = ScorecardDispatch.objects.get(pk=dispatch.pk)
+    assert (saved.event_id, saved.legacy, saved.paused_at, saved.revision) == (
+        target.pk,
+        dispatch.legacy,
+        dispatch.paused_at,
+        dispatch.revision,
+    )
+    assert saved.deliveries.count() == int(history == "delivery")
 
 
 def test_open_does_not_replace_another_event_even_in_setup(target):
@@ -113,7 +176,7 @@ def test_an_inflight_start_or_stop_refuses_to_open_the_event(target):
     def attempt_open():
         try:
             with pytest.raises(ImportBlockedError, match="start or stop is running"):
-                open_event_for_roster(target.pk, target.updated_at.isoformat(), "gold")
+                open_event_for_roster(target.pk, event_revision(target), "gold")
         finally:
             close_old_connections()
 

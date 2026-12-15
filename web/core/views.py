@@ -490,10 +490,9 @@ def _school_info_preview(
         rows = checked["teams_to_create"]
         plan: dict[str, object] = {
             "event": event.pk,
-            "revision": event.updated_at.isoformat(),
+            "revision": checked["revision"],
             "mode": mode_key,
             "teams_to_create": [asdict(row) for row, _ in rows],
-            "reviewed_roster": checked.get("reviewed_roster", ""),
         }
         preview.update(
             token=_store_preview(request, plan),
@@ -524,8 +523,8 @@ def _apply_school_info_import(plan: dict[str, object], actor: str) -> dict[str, 
     stored_rows = plan.get("teams_to_create")
     try:
         mode = IMPORT_MODES[cast(str, plan["mode"])]
-        reviewed_roster = plan["reviewed_roster"]
-        if not isinstance(reviewed_roster, str):
+        revision = plan["revision"]
+        if not isinstance(revision, str):
             raise ValueError
         if type(target) is not int or not isinstance(stored_rows, list) or not stored_rows:
             raise ValueError
@@ -534,9 +533,9 @@ def _apply_school_info_import(plan: dict[str, object], actor: str) -> dict[str, 
         raise ImportBlockedError("The uploaded file is no longer available. Upload the file again.") from None
 
     event = Event.objects.select_related("season").filter(pk=target).first()
-    if event is None or event.updated_at.isoformat() != plan.get("revision"):
+    if event is None:
         raise ImportBlockedError("This event changed since the preview. Upload the file again.")
-    counts = mode.apply(event, rows, actor, reviewed_roster)
+    counts = mode.apply(event, rows, actor, revision)
     return {"lines": mode.result(event, counts), **counts}
 
 
