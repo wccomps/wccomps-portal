@@ -112,12 +112,12 @@ def test_adding_is_allowed_after_a_packet_went_out_and_teams_linked_discord(even
 def test_adding_needs_the_open_event(season, event, teams):
     other = Event.objects.create(season=season, name="Next", event_type="invitational", date=date(2026, 11, 7))
 
-    with pytest.raises(ImportBlockedError, match="Add schools needs the open event"):
+    with pytest.raises(ImportBlockedError, match="Open the event from Seasons before adding schools"):
         add_to_school_list(other, [_row(2, "School Two")], "gold")
 
     event.is_active = False
     event.save()
-    with pytest.raises(ImportBlockedError, match="Add schools needs the open event"):
+    with pytest.raises(ImportBlockedError, match="Open the event from Seasons before adding schools"):
         add_to_school_list(event, [_row(2, "School Two")], "gold")
     assert not SchoolInfo.objects.exists()
 

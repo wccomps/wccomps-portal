@@ -6,6 +6,7 @@ import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client
 from django.urls import reverse
+from registration.models import Event
 
 from core.tests.form_html import field_error
 from team.models import SchoolInfo, Team
@@ -25,14 +26,6 @@ def _confirm(client):
     previews = client.session.get("school_list_previews", {})
     token = list(previews)[-1] if previews else ""
     return client.post(reverse("school_info_import"), {"confirm": "true", "preview": token})
-
-
-def _shown():
-    """The active season's id as the import page posts it, or '' when none is active."""
-    from registration.models import Season
-
-    active = Season.objects.active()
-    return str(active.pk) if active else ""
 
 
 def _season_and_event(name="Invitational", active=False):
@@ -112,24 +105,20 @@ def test_import_for_an_existing_event_opens_it(client):
     assert Event.objects.get(pk=event.pk).is_active
 
 
-def test_import_can_create_the_event(client):
-    from registration.models import Event
+def test_import_does_not_accept_an_event_draft(client):
+    from registration.models import Event, Season
 
-    Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-    _season_and_event(name="Earlier")
-    csv = SimpleUploadedFile("schools.csv", b"school_name,contact_email\nExample University,coach@example.edu\n")
-    fields = {
-        "event": "new",
-        "new_name": "Invitational 2",
-        "new_date": "2026-11-07",
-        "new_type": "invitational",
-        "current_season": _shown(),
-    }
+    Team.objects.create(team_number=1, team_name="Team 01")
+    existing = _season_and_event()
 
-    client.post(reverse("school_info_import"), {"upload": "true", "csv_file": csv, **fields})
-    _confirm(client)
+    page = _upload(client, event="new", new_name="Not saved", new_season_name="Not saved", new_season_year="2030")
 
-    assert Event.objects.get(is_active=True).name == "Invitational 2"
+    assert "Choose an existing event in the active season" in page.content.decode()
+    assert "Confirm and Import" not in page.content.decode()
+    assert "no longer available" in _confirm(client).content.decode()
+    assert list(Event.objects.all()) == [existing]
+    assert list(Season.objects.all()) == [existing.season]
+    assert not SchoolInfo.objects.exists()
 
 
 def test_import_for_another_event_is_refused_while_one_is_open(client):
@@ -154,7 +143,7 @@ def test_confirm_refuses_an_event_finalized_since_the_preview(client):
 
     response = _confirm(client)
 
-    assert b"closed out or removed" in response.content
+    assert b"This event changed since the preview" in response.content
     event.refresh_from_db()
     assert not event.is_active
     assert not SchoolInfo.objects.exists()
@@ -170,7 +159,7 @@ def test_confirm_refuses_an_event_removed_since_the_preview(client):
     response = _confirm(client)
 
     assert response.status_code == 200
-    assert b"closed out or removed" in response.content
+    assert b"This event changed since the preview" in response.content
 
 
 def test_confirm_with_session_data_from_before_events_asks_to_upload_again(client):
@@ -292,32 +281,6 @@ def test_a_draft_packet_does_not_block_reimporting_the_open_event(client):
     assert SchoolInfo.objects.exists()
 
 
-def test_a_new_event_from_the_import_is_closed_to_registration(client):
-    from registration.models import Event
-
-    Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-    _season_and_event()
-    csv = SimpleUploadedFile("schools.csv", b"school_name,contact_email\nExample University,coach@example.edu\n")
-    client.post(
-        reverse("school_info_import"),
-        {
-            "upload": "true",
-            "csv_file": csv,
-            "event": "new",
-            "new_name": "Qualifier",
-            "new_date": "2026-11-07",
-            "new_type": "qualifier",
-            "current_season": _shown(),
-        },
-    )
-
-    _confirm(client)
-
-    new = Event.objects.get(name="Qualifier")
-    assert new.is_active
-    assert not new.registration_open
-
-
 def test_reimporting_the_open_event_is_refused_while_its_scores_are_live(client):
     from scoring.models import ServiceScore
 
@@ -350,25 +313,16 @@ def test_confirming_a_reimport_of_the_open_event_is_refused_once_scores_appear(c
     assert not SchoolInfo.objects.exists()
 
 
-def test_confirm_refuses_a_new_event_name_taken_since_the_preview(client):
+def test_confirm_refuses_a_target_edited_since_the_preview(client):
     Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-    _season_and_event()
-    page = _upload(
-        client,
-        event="new",
-        new_name="  Invitational 2  ",
-        new_date="2026-11-07",
-        new_type="invitational",
-        current_season=_shown(),
-    )
-    assert b"Confirm and Import" in page.content
-    existing = _season_and_event(name="Invitational 2")
+    event = _season_and_event()
+    assert b"Confirm and Import" in _upload(client, event=event.pk).content
+    event.name = "Renamed"
+    event.save(update_fields=["name", "updated_at"])
 
     response = _confirm(client)
 
-    assert b"already has an event named Invitational 2" in response.content
-    existing.refresh_from_db()
-    assert not existing.is_active
+    assert b"This event changed since the preview" in response.content
     assert not SchoolInfo.objects.exists()
 
 
@@ -382,181 +336,35 @@ def test_page_error_shows_once_not_under_each_form_field(client):
     assert response.content.decode().count("is still open") == 1
 
 
-SEASON_FIELDS = {
-    "event": "new",
-    "new_name": "Invitational 1",
-    "new_date": "2026-10-03",
-    "new_type": "invitational",
-    "new_season_name": "2026-2027",
-    "new_season_year": "2027",
-}
-
-
 def _upload(client, **fields):
     csv = SimpleUploadedFile("schools.csv", b"school_name,contact_email\nExample University,coach@example.edu\n")
     return client.post(reverse("school_info_import"), {"upload": "true", "csv_file": csv, **fields})
 
 
-def test_with_no_active_season_the_page_offers_a_new_one(client):
-    page = client.get(reverse("school_info_import")).content.decode()
+def test_with_no_active_season_an_upload_points_at_seasons(client):
+    page = _upload(client, event="new").content.decode()
 
-    assert 'name="new_season_name"' in page
-    assert 'name="new_season_year"' in page
-
-
-def test_with_an_active_season_the_page_names_it_and_still_offers_a_new_one(client):
-    event = _season_and_event()
-
-    page = client.get(reverse("school_info_import")).content.decode()
-
-    assert "Unless you start a new season below, this event will be in season" in page
-    assert "<strong>2026</strong>" in page
-    assert 'name="new_season_name"' in page
-    assert f'name="current_season" value="{event.season.pk}"' in page
-
-
-def test_with_an_active_season_starting_a_new_one_puts_the_event_in_it(client):
-    from registration.models import Event, Season
-
-    old = _season_and_event().season
-    Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-
-    preview = _upload(client, **SEASON_FIELDS, current_season=str(old.pk))
-    assert b"new season 2026-2027" in preview.content
-    response = _confirm(client)
-
-    season = Season.objects.get(year=2027)
-    assert list(Season.objects.filter(is_active=True)) == [season]
-    assert Event.objects.open().season == season
-    assert b"Created the 2026-2027 season" in response.content
-
-
-def test_with_an_active_season_a_new_event_without_a_new_season_goes_in_it(client):
-    from registration.models import Event, Season
-
-    old = _season_and_event().season
-    Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-    fields = {k: v for k, v in SEASON_FIELDS.items() if not k.startswith("new_season")}
-
-    preview = _upload(client, **fields, current_season=str(old.pk))
-    assert "For event: <strong>New: Invitational 1</strong>" in preview.content.decode()
-    _confirm(client)
-
-    assert Event.objects.open().season == old
-    assert list(Season.objects.all()) == [old]
-
-
-def test_a_new_season_needs_a_new_event(client):
-    event = _season_and_event()
-    Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-
-    response = _upload(
-        client,
-        event=str(event.pk),
-        new_season_name="2026-2027",
-        new_season_year="2027",
-        current_season=str(event.season.pk),
+    assert field_error(page, "id_event") == (
+        "No season is active. Set up the season and event on the Seasons page before importing."
     )
-
-    assert b"A new season needs a new event" in response.content
+    assert reverse("registration_season_list") in page
     assert not SchoolInfo.objects.exists()
-
-
-def test_a_season_activated_since_the_page_loaded_refuses_the_new_season(client):
-    from registration.models import Season
-
-    old = _season_and_event().season
-    Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-    _upload(client, **SEASON_FIELDS, current_season=str(old.pk))
-    Season.objects.create(name="Other", year=2030).activate()
-
-    response = _confirm(client)
-
-    assert b"The active season changed since this page loaded" in response.content
-    assert not Season.objects.filter(year=2027).exists()
-
-
-def test_with_no_active_season_the_import_creates_it_with_the_event(client):
-    from registration.models import Event, Season
-
-    Season.objects.create(name="2025", year=2025, is_active=False)
-    Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-
-    preview = _upload(client, **SEASON_FIELDS)
-    assert b"new season 2026-2027" in preview.content
-    assert not Season.objects.filter(year=2027).exists()
-    response = _confirm(client)
-
-    season = Season.objects.get(year=2027)
-    assert (season.name, season.is_active) == ("2026-2027", True)
-    assert list(Season.objects.filter(is_active=True)) == [season]
-    assert Event.objects.open().season == season
-    assert SchoolInfo.objects.get().school.name == "Example University"
-    assert b"Created the 2026-2027 season" in response.content
-
-
-def test_with_no_active_season_the_season_fields_are_required(client):
-    Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-
-    response = _upload(client, **{**SEASON_FIELDS, "new_season_name": ""})
-
-    assert b"Give the new season a name and a year." in response.content
-    assert not SchoolInfo.objects.exists()
-
-
-def test_with_no_active_season_a_taken_year_is_refused(client):
-    from registration.models import Season
-
-    Season.objects.create(name="Old", year=2027, is_active=False)
-    Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-
-    response = _upload(client, **SEASON_FIELDS)
-
-    assert b"The Old season already has the year 2027" in response.content
-    assert Season.objects.count() == 1
 
 
 def test_a_season_activated_since_the_preview_refuses_the_import(client):
     from registration.models import Season
 
     Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-    _upload(client, **SEASON_FIELDS)
-    Season.objects.create(name="Other", year=2030, is_active=True)
+    event = _season_and_event()
+    _upload(client, event=event.pk)
+    Season.objects.create(name="Other", year=2030).activate()
 
     response = _confirm(client)
 
     assert b"The active season changed since this page loaded" in response.content
     assert b"Upload Again" in response.content
-    assert not Season.objects.filter(year=2027).exists()
+    assert Event.objects.open() is None
     assert not SchoolInfo.objects.exists()
-
-
-def test_a_refused_upload_shows_the_posted_values_and_the_error_beside_its_field(client):
-    import re
-
-    event = _season_and_event()
-    Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-
-    response = _upload(
-        client,
-        event="new",
-        mode="add",
-        new_name="Qualifier 9",
-        new_date="not a date",
-        new_type="qualifier",
-        new_season_name="2026-2027",
-        current_season=str(event.season.pk),
-    )
-    html = response.content.decode()
-
-    assert not SchoolInfo.objects.exists()
-    assert field_error(html, "id_new_date") == "Give the new event a valid date."
-    assert field_error(html, "id_new_name") is None
-    assert 'value="Qualifier 9"' in html
-    assert 'value="2026-2027"' in html
-    assert re.search(r'<option value="new" selected>New event</option>', html)
-    assert re.search(r'<option value="qualifier" selected>', html)
-    assert re.search(r'name="mode" value="add"[^>]* checked', html)
 
 
 def test_an_upload_without_an_event_says_so_beside_the_event(client):
@@ -573,16 +381,6 @@ def test_a_refused_upload_asks_for_the_file_again(client):
     csv = SimpleUploadedFile("schools.csv", b"school_name,contact_email\nExample University,coach@example.edu\n")
     response = client.post(reverse("school_info_import"), {"upload": "1", "csv_file": csv, "event": ""})
     assert "Pick the file again" in response.content.decode()
-
-
-def test_a_new_event_with_a_bad_season_says_why(client):
-    _season_and_event(name="Earlier")
-    csv = SimpleUploadedFile("schools.csv", b"school_name,contact_email\nExample University,coach@example.edu\n")
-    fields = {"event": "new", "new_name": "Inv", "new_date": "2026-11-07", "new_type": "invitational"}
-    response = client.post(
-        reverse("school_info_import"), {"upload": "true", "csv_file": csv, **fields, "current_season": "x"}
-    )
-    assert "Current season: Enter a whole number." in response.content.decode()
 
 
 def test_each_import_mode_says_what_it_does_under_its_choice(client):

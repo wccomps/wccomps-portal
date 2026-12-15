@@ -12,13 +12,9 @@ from django.core.files.uploadedfile import UploadedFile
 from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.utils.formats import date_format
-from registration.forms import NewEventFields
 from registration.models import Event, School, Season, normalize_school_name
 from registration.services import (
-    ADD_NEEDS_OPEN_EVENT,
     ORPHANED_SCORE_ADVICE,
-    NewEvent,
-    NewSeason,
     SchoolListRow,
     add_problem,
     add_to_school_list,
@@ -147,15 +143,14 @@ class CSVUploadForm(forms.Form):
         return csv_file
 
 
-class ImportEventForm(NewEventFields):
-    """The event a school list is for: an unfinalized event of the active season, or a new one, in a new season when
-    none is active or at a new school year; and the import mode's key (IMPORT_MODES), Replace when not given."""
+class ImportEventForm(forms.Form):
+    """Select an existing event in the active season and the import mode (Replace unless specified)."""
 
     event = forms.ChoiceField(
-        help_text="The event this school list is for. Importing opens it; packets sent from then on belong to it.",
+        help_text="Choose an existing event in the active season. Replacing opens it if it isn't already open.",
         error_messages={
             "required": "Pick the event this school list is for.",
-            "invalid_choice": "That event was closed out or removed: pick another.",
+            "invalid_choice": "Choose an existing event in the active season that has not been closed out.",
         },
     )
     mode = forms.ChoiceField(
@@ -164,17 +159,8 @@ class ImportEventForm(NewEventFields):
         help_text="Replace for an event's first school list; Add for schools that registered after it.",
         error_messages={"invalid_choice": "Pick Replace or Add."},
     )
-    new_season_name = forms.CharField(
-        max_length=100,
-        required=False,
-        help_text="Only for a new event in a new season. The import creates the season and makes it the active one.",
-    )
-    new_season_year = forms.IntegerField(
-        min_value=2000, max_value=2100, required=False, error_messages={"invalid": "Give the season a valid year."}
-    )
 
-    # After validation: the chosen event, or the new one the import creates; and the mode's key
-    event_to_import: Event | NewEvent
+    event_to_import: Event
     import_mode: str
 
     def __init__(self, *args: object, season: Season | None, **kwargs: object) -> None:
@@ -182,44 +168,20 @@ class ImportEventForm(NewEventFields):
         self.open_events = {str(ev.pk): ev for ev in season.events.filter(is_finalized=False)} if season else {}
         event = cast(forms.ChoiceField, self.fields["event"])
         if season is None:
-            no_season = "No season is active: import into a new event, with a new season."
+            no_season = "No season is active. Set up the season and event on the Seasons page before importing."
             event.error_messages["required"] = event.error_messages["invalid_choice"] = no_season
         event.choices = [
             ("", "Choose an event"),
             *((pk, f"{ev.name} ({date_format(ev.date)})") for pk, ev in self.open_events.items()),
-            ("new", "New event"),
         ]
         open_event = Event.objects.open() or "the open event"
         mode = cast(forms.ChoiceField, self.fields["mode"])
         mode.widget = DescribedRadioSelect(descriptions={key: m.description for key, m in IMPORT_MODES.items()})
         mode.choices = [(key, m.label.format(event=open_event)) for key, m in IMPORT_MODES.items()]
-        self.fields["event"].widget.attrs["x-on:change"] = "onEventChange"
-        self.fields["new_name"].label = "New event name"
-        self.fields["new_name"].help_text = "Only for a new event."
-        self.fields["new_date"].label = "New event date"
-        self.fields["new_date"].widget = forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d")
-        self.fields["new_type"].label = "New event type"
-
-    def wants_new_season(self) -> bool:
-        return bool(self.cleaned_data.get("new_season_name") or self.cleaned_data.get("new_season_year"))
-
-    def new_season(self) -> NewSeason | None:
-        if not self.wants_new_season():
-            return None
-        data = self.cleaned_data
-        if not (data.get("new_season_name") and data.get("new_season_year")):
-            raise ValidationError("Give the new season a name and a year.")
-        return NewSeason(name=data["new_season_name"], year=data["new_season_year"])
 
     def clean(self) -> dict[str, object]:
         data = super().clean() or {}
-        choice = data.get("event")
-        if choice == "new":
-            if not self.errors:
-                self.event_to_import = self.new_event()
-        elif self.wants_new_season():
-            raise ValidationError("A new season needs a new event: choose New event, or leave the new season empty.")
-        elif choice:
+        if choice := data.get("event"):
             self.event_to_import = self.open_events[choice]
         self.import_mode = data.get("mode") or "replace"
         return data
@@ -345,13 +307,9 @@ def _team_warnings(teams: list[Team], renamed_teams: Iterable[Team]) -> list[str
     return warnings
 
 
-def validate_csv_data(rows: list[CSVRowData], event: Event | NewEvent | None = None) -> CSVValidationResult:
-    """Assign the rows to teams 1..N in random order; the import replaces all existing school info.
-
-    The event is the one imported into; None, or a NewEvent, is a new one.
-    """
-    saved = event if isinstance(event, Event) else None
-    event_id = saved.pk if saved is not None else None
+def validate_csv_data(rows: list[CSVRowData], event: Event | None = None) -> CSVValidationResult:
+    """Assign teams 1..N in random order and preview the records replaced by the import."""
+    event_id = event.pk if event is not None else None
     errors = _repeated_schools(rows)
     warnings: list[str] = []
 
@@ -369,20 +327,16 @@ def validate_csv_data(rows: list[CSVRowData], event: Event | NewEvent | None = N
     # Every team name is reset, not only the rows' teams
     warnings.extend(_team_warnings(teams, Team.objects.all()))
 
-    if saved is not None:
-        replaced = saved.team_assignments.count()
-        if replaced:
-            warnings.append(f"Replaces the {replaced} team assignment(s) for {saved}.")
+    if event is not None and (replaced := event.team_assignments.count()):
+        warnings.append(f"Replaces the {replaced} team assignment(s) for {event}.")
 
     return {"teams_to_create": _assign(rows, teams, event_id), "errors": errors, "warnings": warnings}
 
 
-def validate_csv_additions(rows: list[CSVRowData], event: Event | NewEvent) -> CSVValidationResult:
+def validate_csv_additions(rows: list[CSVRowData], event: Event) -> CSVValidationResult:
     """Give the rows' schools free teams, the lowest numbers in random order, at the open event.
 
     Schools already on the list (or at the event) keep their teams and are skipped, so nobody moves."""
-    if isinstance(event, NewEvent):
-        return {"teams_to_create": [], "errors": [ADD_NEEDS_OPEN_EVENT], "warnings": []}
     errors = _repeated_schools(rows)
     warnings: list[str] = []
 
@@ -414,11 +368,11 @@ class ImportMode:
 
     label: str  # What the page calls it; {event} is the event imported into
     description: str
-    problem: Callable[[Event | NewEvent], str]  # Why the event can't take the import now, or ''
-    validate: Callable[[list[CSVRowData], Event | NewEvent], CSVValidationResult]
-    preview: Callable[[Event | NewEvent, int], str]  # A sentence on what the import keeps, or ''
-    apply: Callable[[Event | NewEvent, list[SchoolListRow], str], dict[str, int]]
-    result: Callable[[Event | NewEvent, dict[str, int]], list[str]]  # The lines saying what it did
+    problem: Callable[[Event], str]  # Why the event can't take the import now, or ''
+    validate: Callable[[list[CSVRowData], Event], CSVValidationResult]
+    preview: Callable[[Event, int], str]  # A sentence on what the import keeps, or ''
+    apply: Callable[[Event, list[SchoolListRow], str], dict[str, int]]
+    result: Callable[[Event, dict[str, int]], list[str]]  # The lines saying what it did
 
 
 IMPORT_MODES = {

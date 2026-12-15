@@ -249,8 +249,8 @@ def test_clearing_leftovers_deletes_them(admin_client):
 
     assert response.json() == {
         "success": True,
-        "message": "Leftover data cleared. Deleted: 1 ServiceScore. Next: Import the next school list to open an "
-        "event.",
+        "message": "Leftover data cleared. Deleted: 1 ServiceScore. Next: Open the next event from Seasons to set up "
+        "its roster.",
     }
     assert not ServiceScore.objects.exists()
 
@@ -270,8 +270,7 @@ def test_without_a_finalized_event_leftovers_are_hidden_and_refused(admin_client
     assert response.status_code == 400
     assert response.json()["error"] == (
         "These scores are not recorded at any event yet and no event was ever closed out. "
-        "Close out the event with Close Out Event on the Competition page; with no event open, "
-        "it asks for the event's name, date and type."
+        "Use Close Out Event on the Competition page. If none was open, choose the existing event that was played."
     )
     assert ServiceScore.objects.exists()
 
@@ -305,14 +304,19 @@ def test_clearing_leftovers_is_refused_while_running(admin_client):
 
 
 @pytest.mark.django_db(transaction=True)  # close_out_event must be the outermost transaction
-def test_scores_after_a_close_out_can_still_be_recorded_with_close_out(admin_client):
-    """An event that ran without an import after the first close-out is not leftovers to delete unrecorded."""
-    _leftovers()
+def test_later_eventless_results_can_be_recovered_into_an_unused_event(admin_client):
+    from registration.models import Event
+
+    earlier = _leftovers()
+    recovered = Event.objects.create(
+        season=earlier.season, name="Qualifier", event_type="qualifier", date=earlier.date + timedelta(weeks=2)
+    )
 
     page = admin_client.get(reverse("admin_competition")).content.decode()
 
     assert "not recorded at any event yet" in page
     assert '@click="closeOutEvent"' in page
+    assert f'<option value="{recovered.pk}">Qualifier' in page
 
 
 def test_live_data_without_scores_points_at_advanced(admin_client, admin_user):
@@ -388,7 +392,7 @@ def test_cancelling_the_open_event(admin_client):
 
     assert response.json() == {
         "success": True,
-        "message": "Inv cancelled. The school list stays. Next: Import the next school list to open an event.",
+        "message": "Inv cancelled. The school list stays. Next: Open the next event from Seasons to set up its roster.",
     }
     event.refresh_from_db()
     assert not event.is_active

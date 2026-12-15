@@ -1,5 +1,5 @@
 {% extends "admin/ops_base.html" %}
-{% load static cotton page_titles %}
+{% load cotton page_titles %}
 {% block title %}
     Import School Information - {{ SITE_NAME }}
 {% endblock title %}
@@ -110,7 +110,10 @@
             {% else %}
                 <h2>Upload a CSV</h2>
                 <div class="max-w-800">
-                    <p>Upload a CSV file with one row per school.</p>
+                    <p>
+                        Choose the existing event this list is for and upload a CSV with one row per school.
+                        <a href="{% url 'registration_season_list' %}">Set up seasons and events</a> before importing.
+                    </p>
                     <h3 class="mt-20">CSV Format Requirements</h3>
                     <p>Your CSV file must include the following columns:</p>
                     <ul class="ml-20">
@@ -132,7 +135,7 @@
 University of Example,coach@example.edu,assistant@example.edu,Main campus team
 Community College,contact@college.edu,,Remote team
 Tech Institute,admin@techinst.edu,,</pre>
-                    <c-form enctype="multipart/form-data" class="mt-20" x-data="schoolImportForm">
+                    <c-form enctype="multipart/form-data" class="mt-20">
                         {% csrf_token %}
                         <c-form_errors :form="form" />
                         <c-form_errors :form="event_form" />
@@ -141,27 +144,6 @@ Tech Institute,admin@techinst.edu,,</pre>
                             {{ form.csv_file.as_field_group }}
                             {{ event_form.event.as_field_group }}
                             {{ event_form.mode.as_field_group }}
-                            <div x-show="isNewEvent">
-                                {{ event_form.new_name.as_field_group }}
-                                {{ event_form.new_date.as_field_group }}
-                                {{ event_form.new_type.as_field_group }}
-                                {% if active_season %}
-                                    {# The season this page shows, not a posted one: the import refuses a season changed since #}
-                                    <input type="hidden" name="current_season" value="{{ active_season.pk }}">
-                                    <p>
-                                        Unless you start a new season below, this event will be in season
-                                        <strong>{{ active_season.name }}</strong>.
-                                    </p>
-                                    <p>
-                                        <strong>Start a new season</strong> instead at the start of a school year: choose New
-                                        event and give the new season a name and a year below.
-                                    </p>
-                                {% else %}
-                                    <p>No season is active, so the new event starts a new season: give it a name and a year.</p>
-                                {% endif %}
-                                {{ event_form.new_season_name.as_field_group }}
-                                {{ event_form.new_season_year.as_field_group }}
-                            </div>
                         </c-fieldset>
                         <c-button_row class="justify-end">
                             <c-link href="{% url 'school_info' %}" variant="cancel">Cancel</c-link>
@@ -170,22 +152,6 @@ Tech Institute,admin@techinst.edu,,</pre>
                             </c-button>
                         </c-button_row>
                     </c-form>
-                    <script>
-                        document.addEventListener('alpine:init', () => {
-                            Alpine.data('schoolImportForm', () => ({
-                                selectedEvent: '',
-                                init() {
-                                    this.selectedEvent = this.$el.querySelector('select[name=event]').value;
-                                },
-                                get isNewEvent() {
-                                    return this.selectedEvent === 'new';
-                                },
-                                onEventChange(e) {
-                                    this.selectedEvent = e.target.value;
-                                }
-                            }));
-                        });
-                    </script>
                 </div>
             {% endif %}
         </c-module>

@@ -67,7 +67,7 @@ def test_refused_with_no_open_event(client, teams):
     response = _add(client)
 
     assert response.status_code == 200
-    assert "Add schools needs the open event" in response.content.decode()
+    assert "Open the event from Seasons before adding schools" in response.content.decode()
     assert not SchoolInfo.objects.exists()
 
 

@@ -117,8 +117,7 @@ class EventAdmin(PortalModelAdmin[Event]):
     list_filter = ["season", "event_type", "registration_open", "is_active", "is_finalized"]
     ordering = ["season", "date"]
     inlines = [EventTeamAssignmentInline]
-    # Opening an event here would skip recording the school list at it; the school list import and Close Out open
-    # events. Only Close Out writes is_finalized, under the school list lock, after freezing the results.
+    # Roster setup and Close Out change lifecycle state under the school list lock.
     readonly_fields = ["is_active", "is_finalized", "roster_state"]
 
     def has_delete_permission(self, request: HttpRequest, obj: Event | None = None) -> bool:

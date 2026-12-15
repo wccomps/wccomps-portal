@@ -41,6 +41,28 @@
             </c-detail_grid>
         </c-module>
         <c-module title="Teams">
+            {% if can_open %}
+                {% if open_problem %}
+                    <p class="help-text">{{ open_problem }}</p>
+                {% else %}
+                    <p>Open this event to set its roster. This does not start the competition or change public registration.</p>
+                    <c-form action="{% url 'registration_event_open' event_id=event.id %}" class="mb-20">
+                        {% csrf_token %}
+                        <input type="hidden" name="revision" value="{{ event_revision }}">
+                        <c-button type="submit" variant="primary">Open Event for Roster Setup</c-button>
+                    </c-form>
+                {% endif %}
+            {% endif %}
+            {% if not event.is_finalized and not event.roster_is_locked and event.season.is_active %}
+                <p>
+                    {% if event.is_active %}
+                        <a href="{% url 'school_info_add' %}">Add a school manually</a> ·
+                    {% elif open_problem %}
+                        <a href="{% url 'school_info' %}">Review School Information</a> ·
+                    {% endif %}
+                    <a href="{% url 'school_info_import' %}?event={{ event.pk }}">Import schools from CSV</a>
+                </p>
+            {% endif %}
             <p>
                 <strong>{{ total_enrolled }}</strong> enrolled,
                 <strong>{{ total_assigned }}</strong> teams assigned,

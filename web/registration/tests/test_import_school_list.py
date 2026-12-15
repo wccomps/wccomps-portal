@@ -1,5 +1,4 @@
-"""The import re-checks the event before writing: a refused import writes nothing, and a new event is saved and
-opened only when the import goes ahead."""
+"""CSV Replace rechecks and opens an existing event without changing earlier events."""
 
 from datetime import date
 
@@ -7,7 +6,6 @@ import pytest
 
 from registration.models import Event, Season
 from registration.services import ImportBlockedError, SchoolListRow, add_to_school_list, import_school_list
-from registration.tests.shown import new_event
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
@@ -65,21 +63,21 @@ def test_a_new_event_is_saved_only_when_the_import_goes_ahead(season):
     assert not Event.objects.filter(name="New").exists()
 
 
-def test_a_new_event_is_created_and_opened(season):
-    new = new_event("New", date(2026, 11, 7), "qualifier")
+def test_import_opens_the_existing_event_without_changing_registration(season):
+    event = _event(season, "New")
 
-    counts = import_school_list(new, _rows(), "gold")
+    counts = import_school_list(event, _rows(), "gold")
 
     assert counts["created"] == 1
-    event = Event.objects.get(is_active=True)
-    assert (event.name, event.season, event.registration_open) == ("New", season, False)
+    assert Event.objects.open() == event
+    assert Event.objects.get(pk=event.pk).registration_open
 
 
 def test_opening_an_event_queues_the_teardown_of_what_earlier_events_left_in_discord(season):
     """Once, when the import opens the event: a second import into the open event opens nothing."""
     from core.models import QueuedTask
 
-    import_school_list(new_event("New", date(2026, 11, 7), "qualifier"), _rows(), "gold")
+    import_school_list(_event(season, "New"), _rows(), "gold")
     opened = Event.objects.get(name="New")
     import_school_list(opened, [SchoolListRow(1, "Example University", "c@example.edu")], "gold")
 
@@ -90,7 +88,7 @@ def test_opening_an_event_queues_the_teardown_of_what_earlier_events_left_in_dis
 def test_opening_an_event_queues_the_discord_and_nextcloud_reconciles_together(season):
     from core.models import QueuedTask
 
-    import_school_list(new_event("New", date(2026, 11, 7), "qualifier"), _rows(), "gold")
+    import_school_list(_event(season, "New"), _rows(), "gold")
     opened = Event.objects.get(name="New")
 
     queued = QueuedTask.objects.filter(task_type__startswith="reconcile_").order_by("pk")
@@ -102,7 +100,7 @@ def test_opening_an_event_without_discord_queues_only_the_worker_tasks(season, s
     from core.models import QueuedTask
 
     settings.DISCORD_BOT_TOKEN = ""
-    import_school_list(new_event("New", date(2026, 11, 7), "qualifier"), _rows(), "gold")
+    import_school_list(_event(season, "New"), _rows(), "gold")
     opened = Event.objects.get(name="New")
 
     queued = QueuedTask.objects.order_by("pk").values_list("task_type", "backend", "payload")

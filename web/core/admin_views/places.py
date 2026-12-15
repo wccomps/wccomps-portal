@@ -75,7 +75,7 @@ class ActionPlace:
 
 # In the order of an event (Action's order)
 PLACES: dict[Action, ActionPlace] = {
-    Action.IMPORT: ActionPlace("Import the school list", Kind.ELSEWHERE, "school_info_import"),
+    Action.IMPORT: ActionPlace("Open an event", Kind.ELSEWHERE, "registration_season_list"),
     Action.SEND_PACKETS: ActionPlace("Send packets", Kind.ELSEWHERE, "packets_list"),
     Action.START: ActionPlace(
         "Check readiness and start the competition", Kind.HERE, Anchor.CONTROLS, Section.READINESS

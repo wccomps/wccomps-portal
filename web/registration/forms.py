@@ -8,7 +8,6 @@ from django.db.models import QuerySet
 from django.utils.html import format_html
 
 from .models import Event, RegistrationContact, RegistrationEventEnrollment, Season, TeamRegistration
-from .services import NewEvent, NewSeason, new_event_problem
 
 CONTACT_EMAIL_MAX_LENGTH = RegistrationContact._meta.get_field("email").max_length
 RESTRICTED_EVENT_TYPES = ("qualifier", "regional")
@@ -219,6 +218,10 @@ class EventForm(forms.ModelForm[Event]):
             self.add_error("event_number", clash.messages)
 
 
+class OpenEventForm(forms.Form):
+    revision = forms.CharField(max_length=40)
+
+
 class RejectRegistrationForm(forms.Form):
     reason = forms.CharField()
 
@@ -231,42 +234,3 @@ class ShownSchoolForm(forms.Form):
     def expected_school_id(self) -> int:
         """The posted school, or 0 (no school) when missing, so the removal is refused as a change."""
         return self.cleaned_data["school"] if self.is_valid() else 0
-
-
-class NewEventFields(forms.Form):
-    """An event to create and the season the page showed as active; new_event() raises the problems no single field
-    holds."""
-
-    MISSING = "Give the new event a name, a date and a type."
-
-    new_name = forms.CharField(
-        max_length=255, required=False, error_messages={"max_length": "The event name must be at most 255 characters."}
-    )
-    new_date = forms.DateField(required=False, error_messages={"invalid": "Give the new event a valid date."})
-    new_type = forms.ChoiceField(
-        choices=Event.EVENT_TYPE_CHOICES,
-        required=False,
-        error_messages={"invalid_choice": "Choose a valid event type."},
-    )
-    # The id of the season the page showed as active, empty when none was
-    current_season = forms.IntegerField(required=False, widget=forms.HiddenInput)
-
-    def new_season(self) -> NewSeason | None:
-        """The new season for the event; only the import starts one."""
-        return None
-
-    def new_event(self) -> NewEvent:
-        """The event to create; call from clean() once the fields it reads have no errors of their own."""
-        data = self.cleaned_data
-        if not (data.get("new_name") and data.get("new_date") and data.get("new_type")):
-            raise forms.ValidationError(self.MISSING)
-        new_event = NewEvent(
-            name=data["new_name"],
-            date=data["new_date"],
-            event_type=data["new_type"],
-            seen_season=data.get("current_season"),
-            season=self.new_season(),
-        )
-        if problem := new_event_problem(new_event):
-            raise forms.ValidationError(problem)
-        return new_event

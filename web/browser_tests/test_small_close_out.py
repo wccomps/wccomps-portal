@@ -405,7 +405,7 @@ def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailout
             reply.status_code == 400 and (b"retained archive" if archive else b"cannot be cancelled") in reply.content
         )
     else:
-        data = {"action": "close_out_event", "open_event": event.pk, "confirm": "yolo"}
+        data = {"action": "close_out_event", "event": event.pk, "confirm": "yolo"}
         if failure != "missing-preview":
             data["preview"] = preview
         if failure in saved_failures:
@@ -414,7 +414,8 @@ def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailout
         reply = client.post(action_url, data)
         done = json.loads(b"".join(reply.streaming_content).splitlines()[-1])
         assert not done["success"]
-        assert saved_failures.get(failure, "preview changed") in done["message"]
+        expected = "Review the Close Out preview" if failure == "missing-preview" else "preview changed"
+        assert saved_failures.get(failure, expected) in done["message"]
     assert before == [
         list(model.objects.order_by("pk").values())
         for model in (
@@ -477,8 +478,6 @@ def test_valid_saved_subset_keeps_ranks_unranked_card_and_writer_rounding(stoppe
     url = reverse("admin_competition_action")
     check = client.post(url, {"action": "close_out_check"}).json()
     assert (preview := check["preview"]), check["problem"]
-    reply = client.post(
-        url, {"action": "close_out_event", "open_event": event.pk, "confirm": "yolo", "preview": preview}
-    )
+    reply = client.post(url, {"action": "close_out_event", "event": event.pk, "confirm": "yolo", "preview": preview})
     assert json.loads(b"".join(reply.streaming_content).splitlines()[-1])["success"]
     assert {card.pk: (card.rank, card.total_score, card.scorecard) for card in event.results.all()} == expected

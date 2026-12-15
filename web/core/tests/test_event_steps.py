@@ -89,7 +89,7 @@ def test_cancel_and_clear_are_the_actions_taken_under_advanced():
 @pytest.mark.parametrize(
     ("action", "url_name", "anchor"),
     [
-        (Action.IMPORT, "school_info_import", ""),
+        (Action.IMPORT, "registration_season_list", ""),
         (Action.SEND_PACKETS, "packets_list", ""),
         # Start and Stop are taken at the Start/Stop row, which is always there
         (Action.START, "admin_competition", "#controls"),

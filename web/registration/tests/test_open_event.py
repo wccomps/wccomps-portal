@@ -1,54 +1,112 @@
-"""At most one event is open, and the database holds that rule."""
-
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import pytest
-from django.db import IntegrityError
+from django.db import close_old_connections
+from django.urls import reverse
+from scoring.models import ServiceScore
 
-from registration.models import Event, Season
+from core.models import CompetitionConfig, QueuedAnnouncement, QueuedTask
+from core.services.competition import run_lock
+from registration.models import Event, EventTeamAssignment, School, Season
+from registration.services import ImportBlockedError, open_event_for_roster, set_team_school
+from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
 
 
+def _event(season, name="Invitational", **fields):
+    return Event.objects.create(season=season, name=name, date=date(2026, 10, 3), event_type="invitational", **fields)
+
+
 @pytest.fixture
-def season():
-    return Season.objects.create(name="2026", year=2026, is_active=True)
+def target():
+    return _event(Season.objects.create(name="2026", year=2026, is_active=True))
 
 
-def _event(season, name, active=False):
-    return Event.objects.create(
-        season=season, name=name, event_type="invitational", date=date(2026, 10, 3), is_active=active
-    )
+def _team():
+    return Team.objects.create(team_number=1, team_name="Team 01")
 
 
-def test_a_second_active_event_is_refused_by_the_database(season):
-    _event(season, "First", active=True)
+def test_gold_post_opens_an_empty_event_and_fences_cleanup_to_it(client, gold_team_user, target):
+    QueuedAnnouncement.objects.create(team=_team(), message="Earlier event", sender_name="gold")
+    client.force_login(gold_team_user)
+    url = reverse("registration_event_open", args=[target.pk])
+    assert client.get(url).status_code == 405
+    assert Event.objects.open() is None
 
-    with pytest.raises(IntegrityError):
-        _event(season, "Second", active=True)
+    response = client.post(url, {"revision": target.updated_at.isoformat()})
 
-
-def test_opening_an_event_closes_the_open_one(season):
-    first = _event(season, "First", active=True)
-    second = _event(season, "Second")
-
-    second.open()
-
-    assert list(Event.objects.filter(is_active=True)) == [second]
-    first.refresh_from_db()
-    assert not first.is_active
-
-
-def test_open_event_is_the_active_event(season):
-    event = _event(season, "First", active=True)
-
-    assert Event.objects.open() == event
+    assert response.url == reverse("registration_event_detail", args=[target.pk])
+    assert Event.objects.open() == target
+    assert not SchoolInfo.objects.exists() and not target.team_assignments.exists()
+    assert not QueuedAnnouncement.objects.exists()
+    tasks = QueuedTask.objects.filter(task_type__in=["reconcile_teams", "reconcile_nextcloud"])
+    assert dict(tasks.values_list("task_type", "payload__open_event_id")) == {
+        "reconcile_teams": target.pk,
+        "reconcile_nextcloud": target.pk,
+    }
 
 
-def test_the_active_event_stays_open_when_its_season_is_not_active(season):
-    event = _event(season, "First", active=True)
-    season.is_active = False
-    season.save()
+@pytest.mark.parametrize(
+    ("blocker", "error"),
+    [
+        ("running", "competition is running"),
+        ("another event", "Other .* is already open"),
+        ("old season", "active season changed"),
+        ("frozen", "cannot be reopened"),
+        ("occupied", "already has a roster or event records"),
+        ("school list", "A school list already exists"),
+        ("scores", "scores that are not recorded"),
+        ("edited", "event changed since the page loaded"),
+        ("deleted", "event changed since the page loaded"),
+    ],
+)
+def test_a_stale_or_occupied_target_does_not_open_or_queue_cleanup(target, blocker, error):
+    target_id, revision = target.pk, target.updated_at.isoformat()
+    team = _team()
+    if blocker == "running":
+        CompetitionConfig.objects.update_or_create(pk=1, defaults={"applications_enabled": True})
+    elif blocker == "another event":
+        _event(target.season, "Other", is_active=True)
+    elif blocker == "old season":
+        Season.objects.create(name="2027", year=2027).activate()
+    elif blocker == "frozen":
+        Event.objects.filter(pk=target_id).update(roster_state=Event.RosterState.FROZEN)
+    elif blocker == "occupied":
+        EventTeamAssignment.objects.create(event=target, team=team, school=School.for_name("Example University"))
+    elif blocker == "school list":
+        set_team_school(team, "Example University", contact_email="coach@example.edu")
+    elif blocker == "scores":
+        ServiceScore.objects.create(team=team, service_points=10)
+    elif blocker == "edited":
+        target.name = "Changed"
+        target.save(update_fields=["name", "updated_at"])
+    else:
+        target.delete()
+    announcements = QueuedAnnouncement.objects.create(team=team, message="Earlier event", sender_name="gold")
 
-    assert Event.objects.open() == event
-    assert Season.objects.active() is None
+    with pytest.raises(ImportBlockedError, match=error):
+        open_event_for_roster(target_id, revision, "gold")
+
+    assert not Event.objects.filter(pk=target_id, is_active=True).exists()
+    assert not QueuedTask.objects.filter(task_type__in=["reconcile_teams", "reconcile_nextcloud"]).exists()
+    assert QueuedAnnouncement.objects.filter(pk=announcements.pk).exists()
+    if blocker == "school list":
+        assert SchoolInfo.objects.get(team=team).school_name == "Example University"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_inflight_start_or_stop_refuses_to_open_the_event(target):
+    def attempt_open():
+        try:
+            with pytest.raises(ImportBlockedError, match="start or stop is running"):
+                open_event_for_roster(target.pk, target.updated_at.isoformat(), "gold")
+        finally:
+            close_old_connections()
+
+    with run_lock() as taken, ThreadPoolExecutor(max_workers=1) as pool:
+        assert taken
+        pool.submit(attempt_open).result(timeout=5)
+
+    assert Event.objects.open() is None

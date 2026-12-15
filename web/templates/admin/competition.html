@@ -269,11 +269,8 @@ document.addEventListener('alpine:init', () => {
     Alpine.data('competitionAdmin', () => compose(streamMixin(actionUrl), readinessMixin(actionUrl), {
         teamNumbers: '',
         csvContent: '',
-        closeOutName: '',
-        closeOutDate: '',
-        closeOutType: 'invitational',
-        closeOutSeenSeason: '{{ active_season.pk|default_if_none:"" }}',
         openEvent: '{{ panel.stage.event.pk|default_if_none:"" }}',
+        closeOutTarget: '{{ panel.stage.event.pk|default_if_none:"" }}',
         closeOutOffered: {{ can_close_out|yesno:"true,false" }},
         closeOutChecking: false,
         closeOutCheckFailed: false,
@@ -294,7 +291,8 @@ document.addEventListener('alpine:init', () => {
         get notCloseOutStreaming() { return !this.closeOutStreaming; },
         get hasCloseOutWarnings() { return this.closeOutWarnings.length > 0; },
         get closeOutBlocked() { return this.loading || !this.closeOutPreview; },
-        get closeOutCanRefresh() { return !this.loading && !this.closeOutChecking && !this.closeOutPreview; },
+        get closeOutTargetLocked() { return this.loading || this.closeOutChecking; },
+        get closeOutCanRefresh() { return this.closeOutTarget && !this.closeOutTargetLocked && !this.closeOutPreview; },
 
         get stopQuestion() {
             return 'Stop the competition?\n\n'
@@ -310,11 +308,20 @@ document.addEventListener('alpine:init', () => {
             if (typed) this.doStreamAction('start_competition', { confirm: typed });
         },
 
+        selectCloseOutEvent(e) {
+            this.closeOutTarget = e.target.value;
+            this.checkCloseOut();
+        },
+
         async checkCloseOut() {
-            this.closeOutChecking = true;
+            this.closeOutPreview = '';
+            this.closeOutProblem = '';
+            this.closeOutWarnings = [];
             this.closeOutCheckFailed = false;
+            if (!this.closeOutTarget) return;
+            this.closeOutChecking = true;
             try {
-                const result = await wcPost(actionUrl, { action: 'close_out_check' });
+                const result = await wcPost(actionUrl, { action: 'close_out_check', event: this.closeOutTarget });
                 if (result.success && result.event === this.openEvent) {
                     this.closeOutProblem = result.problem;
                     this.closeOutFixes = result.fixes;
@@ -357,11 +364,7 @@ document.addEventListener('alpine:init', () => {
                 const done = await this.doStreamAction('close_out_event', {
                     confirm: typed,
                     preview,
-                    open_event: this.openEvent,
-                    new_name: this.closeOutName,
-                    new_date: this.closeOutDate,
-                    new_type: this.closeOutType,
-                    current_season: this.closeOutSeenSeason,
+                    event: this.closeOutTarget,
                 });
                 this.closeOutRefusal = done && !done.success ? done.message : '';
             }

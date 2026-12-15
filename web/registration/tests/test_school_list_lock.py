@@ -29,7 +29,6 @@ from registration.services import (
     remove_team_school,
     set_team_school,
 )
-from registration.tests.shown import new_event
 from team.models import Team
 
 pytestmark = pytest.mark.django_db
@@ -245,17 +244,15 @@ def test_closing_out_takes_the_lock_before_reading_the_open_event(team):
 
 
 @pytest.mark.django_db(transaction=True)  # close_out_event must be the outermost transaction
-def test_opening_an_event_for_the_current_schools_takes_the_lock(team):
-    Season.objects.create(name="2026", year=2026, is_active=True)
+def test_recovering_current_schools_into_an_existing_event_takes_the_lock(team):
+    event = _event(open_=False)
     set_team_school(team, "Example University", contact_email="c@example.edu")
 
     ServiceScore.objects.create(team=team, service_points=1)
-    preview = close_out_capture(None).preview(None)
+    preview = close_out_capture(None).preview(None, recovery_target=event)
 
     with CaptureQueriesContext(connection) as queries:
-        close_out_event(
-            new_event("Invitational", date(2026, 10, 3), "invitational"), "gold", preview=preview, roster_reviewed=True
-        )
+        close_out_event(event, "gold", preview=preview, roster_reviewed=True)
 
     _assert_locks_before_reading_the_open_event(queries)
 

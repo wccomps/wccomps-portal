@@ -26,7 +26,6 @@ from registration.services import (
     set_team_school,
 )
 from registration.stage import Stage, event_stage
-from registration.tests.shown import new_event
 from team.models import DiscordLink, SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
@@ -78,7 +77,7 @@ def test_cancel_closes_the_event_and_drops_its_assignments_keeping_the_list_and_
 
 def test_after_cancelling_the_next_import_goes_through_clear_leftover_data_and_the_event_can_be_deleted(event):
     cancel_event(event, "gold")
-    new = new_event("Qual", date(2026, 11, 7), "qualifier")
+    new = Event.objects.create(season=event.season, name="Qual", date=date(2026, 11, 7), event_type="qualifier")
     assert "Clear leftover data" in import_problem(new)
 
     clear_leftover_data("gold")
@@ -121,7 +120,8 @@ def test_a_refused_cancel_changes_nothing(event, setup, message):
 
 def test_the_open_event_with_no_scores_names_cancel_as_its_way_out(event):
     assert "Cancel event" in close_out_problem(event_stage())
-    assert "Cancel event" in import_problem(new_event("Qual", date(2026, 11, 7), "qualifier"))
+    upcoming = Event.objects.create(season=event.season, name="Qual", date=date(2026, 11, 7), event_type="qualifier")
+    assert "Cancel event" in import_problem(upcoming)
 
 
 def test_an_event_with_sent_packets_is_kept_after_cancelling(event):

@@ -15,7 +15,7 @@ from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
 
-ADD_NEEDS_OPEN = "Add schools needs the open event. Use Replace for an event&#x27;s first school list."
+ADD_NEEDS_OPEN = "Open the event from Seasons before adding schools, or use Replace to import its whole list."
 
 
 @pytest.fixture
@@ -151,20 +151,6 @@ def test_add_needs_the_open_event(client, event, teams):
     event.is_active = False
     event.save()
     assert ADD_NEEDS_OPEN in _upload(client, event.pk, "School Two").content.decode()
-    new = client.post(
-        reverse("school_info_import"),
-        {
-            "upload": "true",
-            "csv_file": _csv("School Two"),
-            "event": "new",
-            "new_name": "Qualifier",
-            "new_date": "2026-11-07",
-            "new_type": "qualifier",
-            "current_season": str(event.season.pk),
-            "mode": "add",
-        },
-    )
-    assert ADD_NEEDS_OPEN in new.content.decode()
     assert not SchoolInfo.objects.exists()
 
 

@@ -24,7 +24,6 @@ from core.models import AuditLog, CompetitionConfig, QueuedAnnouncement, QueuedT
 from registration.models import Event, EventArchive, EventResult, EventScoringEvidence, School, Season
 from registration.services import (
     CloseOutError,
-    NewSeason,
     SchoolChange,
     SchoolListRow,
     clear_leftover_data,
@@ -35,7 +34,7 @@ from registration.services import (
     set_team_school,
 )
 from registration.stage import Stage, event_stage
-from registration.tests.shown import close_reviewed_event, new_event
+from registration.tests.shown import close_reviewed_event
 from team.models import DiscordLink, SchoolInfo, Team
 from ticketing.models import Ticket, TicketAttachment, TicketComment, TicketHistory
 
@@ -43,8 +42,10 @@ from ticketing.models import Ticket, TicketAttachment, TicketComment, TicketHist
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
-def _oct_3():
-    return new_event("Invitational 1", date(2026, 10, 3), "invitational")
+def _upcoming(season):
+    return Event.objects.create(
+        season=season, name="Invitational 1", date=date(2026, 10, 3), event_type="invitational", registration_open=False
+    )
 
 
 @pytest.fixture
@@ -311,17 +312,18 @@ def test_a_score_for_an_unassigned_team_does_not_silently_close_a_frozen_event(e
 def test_an_event_closed_since_the_page_loaded_is_refused(event):
     Event.objects.filter(pk=event.pk).update(is_active=False)
 
-    with pytest.raises(CloseOutError, match="is no longer open. Reload the page"):
+    with pytest.raises(CloseOutError, match="already has a roster or event records"):
         close_reviewed_event(event, "gold")
     assert not EventResult.objects.exists()
     assert _cleanups() == []
     assert ServiceScore.objects.count() == 2
 
 
-def test_a_new_event_is_refused_once_an_event_is_open(event):
-    with pytest.raises(CloseOutError, match="was opened since the page loaded. Reload the page"):
-        close_reviewed_event(new_event("Invitational 2", date(2026, 11, 3), "invitational"), "gold")
-    assert Event.objects.count() == 1
+def test_another_event_is_refused_when_one_is_open(event):
+    other = _upcoming(event.season)
+    with pytest.raises(CloseOutError, match="is no longer open"):
+        close_reviewed_event(other, "gold")
+    assert not other.team_assignments.exists()
     _assert_nothing_written(event)
 
 
@@ -372,9 +374,9 @@ def _sent_packet(**fields):
     )
 
 
-def test_with_no_event_open_it_creates_and_closes_the_event_for_the_current_school_list():
-    """The Oct 3 event ran without an import: no event was ever opened or finalized."""
+def test_with_no_event_open_close_out_records_results_at_the_chosen_existing_event():
     season = Season.objects.create(name="2026", year=2026, is_active=True)
+    target = _upcoming(season)
     first = Team.objects.create(team_number=5, team_name="Team 05", is_active=True)
     second = Team.objects.create(team_number=6, team_name="Team 06", is_active=True)
     set_team_school(first, "Example University", contact_email="c@example.edu")
@@ -387,9 +389,10 @@ def test_with_no_event_open_it_creates_and_closes_the_event_for_the_current_scho
     ServiceScore.objects.create(team=first, service_points=Decimal(100))
     assert event_stage().stage == Stage.UNRECORDED
 
-    outcome = close_reviewed_event(_oct_3(), "gold")
+    outcome = close_reviewed_event(target, "gold")
 
     event = outcome.event
+    assert event == target
     assert outcome.results == 2
     event.refresh_from_db()
     assert not event.is_active and event.is_finalized
@@ -414,7 +417,7 @@ def test_with_no_event_open_it_creates_and_closes_the_event_for_the_current_scho
 
 
 def test_with_no_event_open_a_failure_writes_nothing():
-    Season.objects.create(name="2026", year=2026, is_active=True)
+    target = _upcoming(Season.objects.create(name="2026", year=2026, is_active=True))
     team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
     set_team_school(team, "Example University", contact_email="c@example.edu")
     ServiceScore.objects.create(team=team, service_points=Decimal(100))
@@ -423,56 +426,48 @@ def test_with_no_event_open_a_failure_writes_nothing():
         patch("registration.services.wipe_competition_data", side_effect=RuntimeError("boom")),
         pytest.raises(RuntimeError),
     ):
-        close_reviewed_event(_oct_3(), "gold")
+        close_reviewed_event(target, "gold")
 
-    assert not Event.objects.exists()
+    assert not target.team_assignments.exists()
+    assert Event.objects.filter(pk=target.pk, is_finalized=False, is_active=False).exists()
     _assert_nothing_written(scores=1)
 
 
-def test_with_no_event_open_it_needs_an_active_season():
-    Season.objects.create(name="2025", year=2025, is_active=False)
+@pytest.mark.parametrize("history", ["inactive season", "frozen roster", "saved archive"])
+def test_recovery_refuses_to_take_over_an_unsuitable_event(history):
+    active = Season.objects.create(name="2026", year=2026, is_active=True)
+    season = Season.objects.create(name="2025", year=2025) if history == "inactive season" else active
+    target = _upcoming(season)
     team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
     set_team_school(team, "Example University", contact_email="c@example.edu")
     ServiceScore.objects.create(team=team, service_points=1)
+    preview = close_out_capture(None).preview(None, recovery_target=target)
+    if history == "frozen roster":
+        Event.objects.filter(pk=target.pk).update(roster_state=Event.RosterState.FROZEN)
+    elif history == "saved archive":
+        EventArchive.objects.create(event=target, data=b"historic")
+    message = {
+        "inactive season": "active season changed",
+        "frozen roster": "cannot be reopened",
+        "saved archive": "already has a roster or event records",
+    }[history]
 
-    with pytest.raises(CloseOutError, match="No season is active"):
-        close_reviewed_event(_oct_3(), "gold")
-    assert not Event.objects.exists()
-    _assert_nothing_written(scores=1)
+    with pytest.raises(CloseOutError, match=message):
+        close_out_event(target, "gold", preview=preview, roster_reviewed=True)
 
-
-def test_close_out_does_not_start_a_new_season():
-    old = Season.objects.create(name="2026", year=2026, is_active=True)
-    team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-    set_team_school(team, "Example University", contact_email="c@example.edu")
-    ServiceScore.objects.create(team=team, service_points=1)
-
-    with pytest.raises(CloseOutError) as refused:
-        close_reviewed_event(new_event("Inv", date(2027, 10, 2), "invitational", NewSeason("2027", 2027)), "gold")
-    assert str(refused.value) == "Close Out records the scores in the active season; it doesn't start a new season."
-    assert list(Season.objects.all()) == [old] and old.is_active
-    _assert_nothing_written(scores=1)
-
-
-def test_with_no_event_open_a_name_used_in_the_season_is_refused():
-    season = Season.objects.create(name="2026", year=2026, is_active=True)
-    Event.objects.create(season=season, name="Invitational 1", event_type="qualifier", date=date(2026, 9, 1))
-    team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-    set_team_school(team, "Example University", contact_email="c@example.edu")
-    ServiceScore.objects.create(team=team, service_points=1)
-
-    with pytest.raises(CloseOutError, match="already has an event named Invitational 1"):
-        close_reviewed_event(_oct_3(), "gold")
-    assert Event.objects.count() == 1
-    _assert_nothing_written(scores=1)
+    assert not EventResult.objects.exists()
+    assert not target.team_assignments.exists()
+    assert not QueuedTask.objects.filter(task_type="reconcile_teams").exists()
+    assert ServiceScore.objects.count() == 1
 
 
 def test_with_no_event_open_and_no_live_data_there_is_nothing_to_close_out(event):
     close_reviewed_event(event, "gold")
 
+    target = _upcoming(event.season)
     with pytest.raises(CloseOutError, match="Nothing to close out"):
-        close_reviewed_event(new_event("Invitational 2", date(2026, 11, 3), "invitational"), "gold")
-    assert list(Event.objects.all()) == [event]
+        close_reviewed_event(target, "gold")
+    assert not target.team_assignments.exists()
     assert len(_cleanups()) == 1
 
 
@@ -497,12 +492,12 @@ def _closed_out_with_a_late_score(event):
     ServiceScore.objects.create(team=Team.objects.get(team_number=1), service_points=Decimal(7))
 
 
-def test_scores_after_a_close_out_can_be_recorded_at_a_new_event(event):
-    """An event that ran without an import after the first close-out is not leftovers."""
+def test_scores_after_a_close_out_can_be_recorded_at_the_next_existing_event(event):
+    """A competition can have been played eventless even after an earlier Close Out."""
     _closed_out_with_a_late_score(event)
 
     assert event_stage().stage == Stage.UNRECORDED
-    outcome = close_reviewed_event(new_event("Invitational 2", date(2026, 11, 3), "invitational"), "gold")
+    outcome = close_reviewed_event(_upcoming(event.season), "gold")
 
     assert outcome.results == 2
     assert EventResult.objects.get(event=outcome.event, team_number=1).total_score > 0
@@ -516,7 +511,7 @@ def test_clearing_unrecorded_scores_after_a_close_out_keeps_the_schedule_and_let
     CompetitionConfig.objects.update_or_create(
         pk=1, defaults={"competition_start_time": now, "competition_end_time": now}
     )
-    new = new_event("Qual", date(2026, 11, 7), "qualifier")
+    new = Event.objects.create(season=event.season, name="Qual", date=date(2026, 11, 7), event_type="qualifier")
     assert "not recorded at any event yet" in import_problem(new)
 
     wiped = clear_leftover_data("gold")
@@ -542,9 +537,10 @@ def test_live_data_with_no_scores_is_leftovers_to_clear(event):
     _link_team(Team.objects.get(team_number=1))
 
     assert event_stage().stage == Stage.LEFTOVERS
-    assert "Clear leftover data" in import_problem(new_event("Qual", date(2026, 11, 7), "qualifier"))
+    target = _upcoming(event.season)
+    assert "Clear leftover data" in import_problem(target)
     with pytest.raises(CloseOutError, match="Nothing to close out"):
-        close_reviewed_event(new_event("Qual", date(2026, 11, 7), "qualifier"), "gold")
+        close_reviewed_event(target, "gold")
 
     assert clear_leftover_data("gold").deleted["BlueTeamDiscordLink"] == 1
     assert event_stage().stage == Stage.IDLE
@@ -590,7 +586,7 @@ def test_with_an_event_open_its_data_is_not_leftovers(event):
 
 
 def test_after_a_close_out_a_replace_import_opens_the_next_event(event):
-    new = new_event("Qual", date(2026, 11, 7), "qualifier")
+    new = Event.objects.create(season=event.season, name="Qual", date=date(2026, 11, 7), event_type="qualifier")
     assert "Close Out Event" in import_problem(new)
     close_reviewed_event(event, "gold")
     rows = [SchoolListRow(team_number=2, school_name="Example University", contact_email="c@example.edu")]
@@ -609,8 +605,8 @@ def test_scores_never_recorded_point_the_import_at_close_out_and_cannot_be_clear
     Event.objects.filter(pk=event.pk).update(is_active=False)
 
     assert event_stage().stage == Stage.UNRECORDED
-    assert "Close Out Event" in import_problem(new_event("Qual", date(2026, 11, 7), "qualifier"))
-    with pytest.raises(CloseOutError, match="Close out the event with Close Out Event"):
+    assert "Close Out Event" in import_problem(_upcoming(event.season))
+    with pytest.raises(CloseOutError, match="Use Close Out Event"):
         clear_leftover_data("gold")
     assert ServiceScore.objects.count() == 2
 
@@ -634,7 +630,7 @@ def test_two_close_outs_at_once_close_it_out_once(event):
         thread.join()
 
     assert len(errors) == 1 and isinstance(errors[0], CloseOutError)
-    assert "no longer open" in str(errors[0])
+    assert "Nothing to close out" in str(errors[0])
     assert EventResult.objects.filter(event=event).count() == 2
     assert len(_cleanups()) == 1
 

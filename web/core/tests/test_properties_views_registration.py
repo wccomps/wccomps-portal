@@ -2,7 +2,14 @@
 
 import pytest
 from hypothesis import strategies as st
-from registration.forms import EventForm, RegistrationForm, RejectRegistrationForm, SeasonForm, ShownSchoolForm
+from registration.forms import (
+    EventForm,
+    OpenEventForm,
+    RegistrationForm,
+    RejectRegistrationForm,
+    SeasonForm,
+    ShownSchoolForm,
+)
 from registration.models import Event, Season, TeamRegistration
 
 from core.tests.views_harness import (
@@ -67,6 +74,7 @@ CASES = [
     ),
     ViewCase("registration_event_create", GOLD, post=lambda w: form_fields(EventForm())),
     ViewCase("registration_event_detail", GOLD, methods=("GET",)),
+    ViewCase("registration_event_open", GOLD, post=lambda w: form_fields(OpenEventForm())),
     ViewCase("registration_event_archive", GOLD, methods=("GET",), params={"event_id": "archived_event_id"}),
     ViewCase("registration_final_reports", GOLD, methods=("GET",), params={"event_id": "archived_event_id"}),
     ViewCase(

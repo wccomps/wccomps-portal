@@ -1,12 +1,10 @@
 """Tests for CSV import functionality."""
 
-from datetime import date
-
 import pytest
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
-from registration.models import Event, EventTeamAssignment, School
-from registration.services import NewEvent, SchoolListRow, import_school_list
+from registration.models import EventTeamAssignment, School
+from registration.services import SchoolListRow, import_school_list
 
 from team.forms import parse_csv_file, validate_csv_data
 from team.models import SchoolInfo, Team
@@ -588,40 +586,18 @@ class TestImportOpensEvent:
 
         assert f"Replaces the 1 team assignment(s) for {event}." in result["warnings"]
 
-    def test_preview_has_no_assignment_warning_for_a_new_event(self, setup_teams):
-        result = validate_csv_data([_row("University Two")])
+    def test_preview_has_no_assignment_warning_for_an_empty_event(self, setup_teams, season):
+        result = validate_csv_data([_row("University Two")], self._event(season, "Upcoming"))
 
         assert not any("team assignment" in w for w in result["warnings"])
-
-
-def test_a_new_event_from_the_import_form_is_created_only_by_the_import():
-    from registration.models import Season
-
-    from team.forms import ImportEventForm
-
-    season = Season.objects.create(name="2026", year=2026, is_active=True)
-    form = ImportEventForm(
-        {
-            "event": "new",
-            "new_name": "Qualifier",
-            "new_date": "2026-11-07",
-            "new_type": "qualifier",
-            "current_season": str(season.pk),
-        },
-        season=season,
-    )
-
-    assert form.is_valid()
-    assert form.event_to_import == NewEvent("Qualifier", date(2026, 11, 7), "qualifier", season.pk)
-    assert not Event.objects.exists()
 
 
 @pytest.mark.parametrize(
     ("choice", "error"),
     [
-        ("²", "That event was closed out or removed: pick another."),
-        ("abc", "That event was closed out or removed: pick another."),
-        ("-1", "That event was closed out or removed: pick another."),
+        ("²", "Choose an existing event in the active season that has not been closed out."),
+        ("abc", "Choose an existing event in the active season that has not been closed out."),
+        ("-1", "Choose an existing event in the active season that has not been closed out."),
         ("", "Pick the event this school list is for."),
     ],
 )
@@ -638,39 +614,15 @@ def test_an_event_choice_that_is_not_an_event_is_an_error_on_the_event(choice, e
 
 
 @pytest.mark.parametrize("choice", ["", "7"])
-def test_with_no_season_active_any_event_choice_but_new_says_so(choice):
+def test_with_no_active_season_an_event_choice_points_at_seasons(choice):
     from team.forms import ImportEventForm
 
     form = ImportEventForm({"event": choice}, season=None)
 
     assert not form.is_valid()
-    assert form.errors["event"] == ["No season is active: import into a new event, with a new season."]
-
-
-@pytest.mark.parametrize("half", [{"new_season_name": "2027"}, {"new_season_year": "2027"}])
-def test_a_new_season_given_by_half_is_refused(half):
-    from registration.models import Season
-
-    from team.forms import ImportEventForm
-
-    season = Season.objects.create(name="2026", year=2026, is_active=True)
-    new = {"event": "new", "new_name": "Qualifier", "new_date": "2026-11-07", "new_type": "qualifier"}
-    form = ImportEventForm(new | {"current_season": season.pk} | half, season=season)
-
-    assert not form.is_valid()
-    assert form.errors == {"__all__": ["Give the new season a name and a year."]}
-
-
-def test_a_new_season_for_an_existing_event_is_refused():
-    from team.forms import ImportEventForm
-
-    event = _open_event()
-    form = ImportEventForm({"event": str(event.pk), "new_season_name": "2027"}, season=event.season)
-
-    assert not form.is_valid()
-    assert form.errors == {
-        "__all__": ["A new season needs a new event: choose New event, or leave the new season empty."]
-    }
+    assert form.errors["event"] == [
+        "No season is active. Set up the season and event on the Seasons page before importing."
+    ]
 
 
 def test_an_upload_that_is_not_named_csv_is_refused():
@@ -691,19 +643,3 @@ def test_an_upload_may_be_10_mib_and_no_more(size, errors):
     form = CSVUploadForm(files={"csv_file": SimpleUploadedFile("schools.csv", b"x" * size)})
 
     assert form.errors == errors
-
-
-def test_the_import_form_labels_its_event_choice_and_new_event_fields():
-    """With no event open the Add mode names "the open event"; the new event's date is a date picker."""
-    from team.forms import ImportEventForm
-
-    form = ImportEventForm(season=None)
-
-    assert form.fields["event"].choices[0] == ("", "Choose an event")
-    assert dict(form.fields["mode"].choices)["add"] == "Add schools to the open event"
-    assert [(form[name].label, form[name].help_text) for name in ("new_name", "new_date", "new_type")] == [
-        ("New event name", "Only for a new event."),
-        ("New event date", ""),
-        ("New event type", ""),
-    ]
-    assert form.fields["new_date"].widget.input_type == "date"
