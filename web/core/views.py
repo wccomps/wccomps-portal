@@ -276,12 +276,12 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
         form = SchoolInfoEditForm(request.POST)
         shown = OpenEventForm(request.POST)
         values = {name: form.data.get(name, "") for name in values}
-        if not form.is_valid():
-            error = " ".join(str(e) for errors in form.errors.values() for e in errors)
-        elif event is None:
+        if event is None:
             error = ADD_NEEDS_OPEN_EVENT
         elif not shown.is_valid() or shown.cleaned_data["revision"] != revision:
             error = "The event changed. Check the event before adding this school."
+        elif not form.is_valid():
+            error = " ".join(str(e) for errors in form.errors.values() for e in errors)
         elif problem := roster_edit_problem(event):
             error = problem
         elif (team := free_teams(event).order_by("team_number").first()) is None:

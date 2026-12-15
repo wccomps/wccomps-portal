@@ -141,7 +141,11 @@ def test_adding_schools_refuses_an_in_flight_score_write(team, random_assignment
         url, data = reverse("registration_assign_teams", args=[event.pk]), {}
     else:
         url = reverse("school_info_add")
-        data = {"school_name": "Example University", "contact_email": "coach@example.edu"}
+        data = {
+            "school_name": "Example University",
+            "contact_email": "coach@example.edu",
+            "revision": event_revision(event),
+        }
 
     check = OrangeCheck.objects.create(title="Example check")
 

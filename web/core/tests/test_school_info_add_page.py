@@ -44,7 +44,8 @@ def _add(client, name="Example University", **extra):
     return client.post(reverse("school_info_add"), {**data, **extra})
 
 
-def test_add_does_not_move_a_submission_to_a_different_event(client, event, teams):
+@pytest.mark.parametrize("email", ["coach@example.edu", "not-an-email"])
+def test_add_does_not_move_a_submission_to_a_different_event(client, event, teams, email):
     shown = client.get(reverse("school_info_add"))
     assert event.name in shown.content.decode()
     Event.objects.filter(pk=event.pk).update(is_active=False)
@@ -52,7 +53,7 @@ def test_add_does_not_move_a_submission_to_a_different_event(client, event, team
         season=event.season, name="Another", event_type="regional", date=date(2026, 11, 1), is_active=True
     )
 
-    response = _add(client, revision=shown.context["revision"])
+    response = _add(client, revision=shown.context["revision"], contact_email=email)
 
     assert b"The event changed" in response.content and other.name in response.content.decode()
     assert not SchoolInfo.objects.exists() and not EventTeamAssignment.objects.exists()
