@@ -556,10 +556,10 @@ operator can use a reviewed data migration. Reuse or create the event's `Scoreca
 `legacy=True`), the original school's `ScorecardDelivery` for that team and number, and the `ScorecardRecipient`
 for that exact SMTP destination (`scorecard_address_key`). Preserve existing contacts and recipient flags.
 Create a missing recipient only for a current roster default, with `enabled=True` and `bulk_eligible=True`.
-Keep evidence for other addresses separately: a disabled row suppresses even a returning roster default.
-If an address returns, reconcile its evidence before sending. Don't create attempts or queue mail.
-Record `legacy_scorecard_delivered` in the audit log with that
-recipient ID as the `scorecard_recipient` target and the numeric event ID in `details.event`. Keep the
+If no recipient matches, keep the evidence separately until the address returns and reconcile it before
+sending. Don't create a disabled row: it would suppress even a returning roster default.
+Don't create attempts or queue mail. Only for a matching recipient, record `legacy_scorecard_delivered`
+in the audit log with its ID as the `scorecard_recipient` target and the numeric event ID in `details.event`. Keep the
 source and message digests for audit. Verify the result in Scorecard Delivery. Leave uncertain addresses unknown.
 
 An explicit authentication refusal pauses new submissions for that event; work already submitted may still
