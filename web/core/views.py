@@ -11,6 +11,7 @@ from django.core.exceptions import BadRequest, PermissionDenied
 from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
 from django.db.models import Q
+from django.forms import HiddenInput
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from registration.forms import ShownSchoolForm
@@ -269,20 +270,17 @@ def school_info(request: HttpRequest) -> HttpResponse:
 @require_permission("gold_team")
 def school_info_add(request: HttpRequest) -> HttpResponse:
     """Add one school to the open event on the lowest free team, as the import's Add mode does for a file."""
-    values = {"school_name": "", "contact_email": "", "secondary_email": "", "notes": ""}
-    error = ""
-    if request.method == "POST":
-        form = SchoolInfoEditForm(request.POST)
-        values = {name: form.data.get(name, "") for name in values}
+    form = SchoolInfoEditForm(request.POST if request.method == "POST" else None)
+    # The rename choice has no row on Add; validation errors for it belong in the summary.
+    form.fields["change"].widget = HiddenInput()
+    if form.is_bound and form.is_valid():
         event = Event.objects.open()
-        if not form.is_valid():
-            error = " ".join(str(e) for errors in form.errors.values() for e in errors)
-        elif event is None:
-            error = ADD_NEEDS_OPEN_EVENT
+        if event is None:
+            form.add_error(None, ADD_NEEDS_OPEN_EVENT)
         elif problem := roster_edit_problem(event):
-            error = problem
+            form.add_error(None, problem)
         elif (team := free_teams(event).order_by("team_number").first()) is None:
-            error = f"No team is free to give this school. {ORPHANED_SCORE_ADVICE}"
+            form.add_error(None, f"No team is free to give this school. {ORPHANED_SCORE_ADVICE}")
         else:
             row = SchoolListRow(
                 team_number=team.team_number,
@@ -294,7 +292,7 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
             try:
                 add_to_school_list(event, [row], updated_by=cast(User, request.user).username)
             except ImportBlockedError as blocked:
-                error = str(blocked).removesuffix(" Upload the file again.")
+                form.add_error(None, str(blocked).removesuffix(" Upload the file again."))
             else:
                 logger.info(f"School added as Team {team.team_number} by {request.user.username}")
                 messages.success(
@@ -304,7 +302,7 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
                 )
                 return redirect("school_info")
 
-    return render(request, "school_info_add.html", {"values": values, "page_error": error})
+    return render(request, "school_info_add.html", {"form": form})
 
 
 @require_permission("gold_team")
@@ -378,6 +376,8 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
         roster_locked = event is not None and event.roster_is_locked
         if roster_locked:
             form.fields["school_name"].widget.attrs["readonly"] = True
+        if school_info is None or roster_locked:
+            form.fields["change"].widget = HiddenInput()
         return render(
             request,
             "school_info_edit.html",

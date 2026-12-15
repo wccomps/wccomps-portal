@@ -47,13 +47,11 @@
                         <c-no_matches items="IP pools" href="{% url 'scoring:ip_pool_list' %}" />
                     {% else %}
                         <c-empty_state title="No IP pools"
-                                       description="Create a pool to use rotating source IPs in your findings.">
-                            <c-link href="{% url 'scoring:ip_pool_create' %}" variant="add">Create Pool</c-link>
-                        </c-empty_state>
+                                       description="Use a pool when a finding has rotating source IPs." />
                     {% endif %}
                 </td>
             </tr>
         {% endfor %}
     </c-table>
-    <p class="paginator">{{ pools|length }} pool(s)</p>
+    <p class="paginator">{{ pools|length }} pool{{ pools|length|pluralize }}</p>
 </div>

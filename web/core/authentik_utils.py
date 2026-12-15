@@ -98,6 +98,7 @@ class Changed:
     store_error: str | None = None
     record_error: str | None = None
     followup: SignedOut | FollowupFailed = SignedOut(0)
+    password_stored: bool = False
 
     @property
     def unlinked(self) -> int:
@@ -238,9 +239,9 @@ def _end_portal_sessions(user: AuthentikUser) -> None:
         sign_out_everywhere(account)
 
 
-def _store_password(team_number: int, password: str) -> None:
+def _store_password(team_number: int, password: str) -> bool:
     # The copy packet emails send; a team with no school info has none
-    SchoolInfo.objects.filter(team__team_number=team_number).update(password=password)
+    return bool(SchoolInfo.objects.filter(team__team_number=team_number).update(password=password))
 
 
 def set_team_password(team_number: int, actor: str) -> tuple[str | None, str]:
@@ -350,14 +351,23 @@ def _reset_credentials(
         return reset
     if isinstance(reset, Changed) and user is not None and changed_at is not None:
         password, changed_user, changed = reset.password, user, changed_at
-        store_error = _in_own_transaction(
-            f"Storing the new password of team {team_number}", lambda: _store_password(team_number, password)
-        )
+        password_stored = False
+
+        def store_password() -> None:
+            nonlocal password_stored
+            password_stored = _store_password(team_number, password)
+
+        store_error = _in_own_transaction(f"Storing the new password of team {team_number}", store_password)
         # Apart from the sign-out and unlink, so their failure can't undo it
         record_error = _in_own_transaction(
             f"Recording the credentials reset of team {team_number}", lambda: _record_reset(changed_user, changed)
         )
-        reset = replace(reset, store_error=store_error, record_error=record_error)
+        reset = replace(
+            reset,
+            store_error=store_error,
+            record_error=record_error,
+            password_stored=store_error is None and password_stored,
+        )
     unlinked: list[int] = []
 
     def follow_up() -> None:

@@ -1,8 +1,5 @@
 {# Leftover data, shown while Clear leftover data is next #}
 {% load cotton %}
-<c-module class="mt-20" id="{{ panel.section }}">
-    <c-slot name="title">
-        Leftover data
-    </c-slot>
-    <p>Clear it with Clear leftover data, under Advanced below.</p>
+<c-module class="mt-20" id="{{ panel.section }}" title="Leftover data">
+    <p><a href="#{{ anchors.ADVANCED }}">Review what will be deleted</a> under Advanced below.</p>
 </c-module>

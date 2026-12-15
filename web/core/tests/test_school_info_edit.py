@@ -469,16 +469,28 @@ def test_a_rename_carries_the_open_events_registrations_under_the_old_name(clien
     assert duplicate.school_name == "Example State University"
 
 
-def test_an_edit_from_a_stale_page_is_refused(client, linked_team):
-    """Another edit gave the team another school meanwhile: renaming would rename that school's record instead."""
+def test_an_edit_from_a_stale_page_is_refused_after_fixing_an_invalid_field(client, linked_team):
     info = SchoolInfo.objects.get(team=linked_team)
-    shown = (info.school_id, info.school.name_key)
+    url = reverse("school_info_edit", args=[linked_team.team_number])
+    data = {
+        "shown_school": info.school_id,
+        "shown_key": info.school.name_key,
+        "school_name": "Example State University",
+        "contact_email": "not-an-email",
+        "change": "rename",
+    }
     SchoolInfo.objects.filter(team=linked_team).update(school=School.for_name("Other College"))
 
-    response = _edit(client, 4, "Example State University", change="rename", shown=shown)
+    invalid = client.post(url, data).content.decode()
+
+    assert "Enter a valid email address." in invalid
+    assert f'name="shown_school" value="{info.school_id}"' in invalid
+    assert f'name="shown_key" value="{info.school.name_key}"' in invalid
+
+    response = client.post(url, {**data, "contact_email": "coach@example.edu"})
 
     assert "school changed since you opened this page" in response.content.decode()
-    assert dict(School.objects.values_list("name_key", "name"))["other college"] == "Other College"
+    assert SchoolInfo.objects.get(team=linked_team).school_name == "Other College"
 
 
 def test_a_first_school_for_a_team_with_linked_members_unlinks_and_resets_them(client):

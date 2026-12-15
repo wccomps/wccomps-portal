@@ -11,29 +11,24 @@
                        parent_label="Tickets" />
         <c-form id="ticketForm" x-data="ticketForm">
             {% csrf_token %}
-            <c-module>
-                <c-form_errors :form="form" />
-                {% if not form.box_names %}
-                    <c-alert variant="warning">
-                        Scoring engine is unavailable, so hostnames and services can't be listed. Type them in instead.
-                    </c-alert>
-                {% endif %}
-                <c-fieldset heading="Ticket Details">
-                    {% if not form.team_id.field.disabled %}{{ form.team_id.as_field_group }}{% endif %}
-                    {{ form.category.as_field_group }}
-                    {{ form.title.as_field_group }}
-                    <div x-show="showHostname" x-cloak id="field-hostname" :class="marks.hostname">{{ form.hostname.as_field_group }}</div>
-                    <div x-show="showIpAddress" x-cloak id="field-ip_address" :class="marks.ip_address">{{ form.ip_address.as_field_group }}</div>
-                    <div x-show="showServiceName" x-cloak id="field-service_name" :class="marks.service_name">{{ form.service_name.as_field_group }}</div>
-                    <div x-show="showDescription" x-cloak id="field-description" :class="marks.description">{{ form.description.as_field_group }}</div>
-                </c-fieldset>
-                <c-button_row class="justify-end">
-                    <c-link href="{% url 'ticket_list' %}" variant="cancel">Cancel</c-link>
-                    <c-button type="submit" variant="primary">
-                        Create Ticket
-                    </c-button>
-                </c-button_row>
-            </c-module>
+            <c-form_errors :form="form" />
+            {% if not form.box_names %}
+                <c-alert variant="warning">
+                    Scoring engine is unavailable, so hostnames and services can't be listed. Type them in instead.
+                </c-alert>
+            {% endif %}
+            {% if not form.team_id.field.disabled %}{{ form.team_id.as_field_group }}{% endif %}
+            {{ form.category.as_field_group }}
+            {{ form.title.as_field_group }}
+            <div x-show="showHostname" x-cloak id="field-hostname" :class="marks.hostname">{{ form.hostname.as_field_group }}</div>
+            <div x-show="showIpAddress" x-cloak id="field-ip_address" :class="marks.ip_address">{{ form.ip_address.as_field_group }}</div>
+            <div x-show="showServiceName" x-cloak id="field-service_name" :class="marks.service_name">{{ form.service_name.as_field_group }}</div>
+            <div x-show="showDescription" x-cloak id="field-description" :class="marks.description">{{ form.description.as_field_group }}</div>
+            <c-button_row class="justify-end">
+                <c-button type="submit" variant="primary">
+                    Create Ticket
+                </c-button>
+            </c-button_row>
         </c-form>
     </div>
     {{ form.categories_json|json_script:"categories-data" }}

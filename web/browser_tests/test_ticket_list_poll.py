@@ -48,7 +48,7 @@ def test_the_refresh_brings_the_page_links_along(live_server, pw_browser):
     try:
         page.clock.install()
         page.goto(f"{live_server.url}/tickets/?page_size=25", wait_until="networkidle")
-        page.get_by_text("Showing 1-25 of 25 results").wait_for()
+        page.get_by_text("25 results", exact=True).wait_for()
         assert page.get_by_role("link", name="Next").count() == 0
 
         Ticket.objects.create(ticket_number="TEAM01-026", title="t26", team=team, status="open")

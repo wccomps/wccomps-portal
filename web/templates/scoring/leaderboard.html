@@ -102,10 +102,7 @@
                             </td>
                             {% if is_admin %}
                                 <td data-school>
-                                    {% if row.school %}
-                                        <a href="{% url 'leaderboard_scorecard' score.team.team_number %}"
-                                           title="View scorecard">{{ row.school }}</a>
-                                    {% endif %}
+                                    {{ row.school|default_if_none:"" }}
                                 </td>
                             {% endif %}
                             <td class="text-right" data-palette="services" data-heat="{{ heat.service_points }}" data-divider>
@@ -139,47 +136,40 @@
             {% else %}
                 <c-empty_state title="No scores yet">
                     {% if is_gold_team or is_admin %}
-                        <ol class="mt-5 mb-10 d-inline-block text-left">
-                            <li>
-                                Sync the scoring engine's box list with Sync Now on the <a href="{{ scoring_engine_url }}">Competition setup</a> page
-                            </li>
-                            <li>
-                                Click <strong>Sync Service Scores</strong> below to pull latest data
-                            </li>
-                        </ol>
+                        <p>In <a href="{{ scoring_engine_url }}">Competition setup</a>, use <strong>Sync Now</strong> to sync the box list. Then sync service scores here.</p>
                     {% else %}
                         <p>Scores will appear here once the competition is underway.</p>
                     {% endif %}
                 </c-empty_state>
             {% endif %}
-            <c-button_row class="mt-10 justify-end">
-                {% if is_gold_team or is_admin %}
-                    <c-link href="{% url 'scoring:export_scorecards' %}" variant="primary">Download All PDFs</c-link>
-                {% endif %}
-                {% if is_gold_team or is_white_team or is_ticketing_admin or is_admin %}
-                    <c-link href="{% url 'scoring:api_scores' %}" variant="secondary">JSON</c-link>
-                {% endif %}
-                {% if is_gold_team or is_admin %}
-                    <c-link href="{% url 'scoring:email_scorecards' %}" variant="primary">{% page_title 'scoring:email_scorecards' %}</c-link>
-                    <c-form action="{% url 'scoring:sync_scores' %}" class="m-0">
-                        {% csrf_token %}
-                        <c-button type="submit" variant="default">
-                            Sync Service Scores
+            {% if is_gold_team or is_white_team or is_ticketing_admin or is_admin %}
+                <c-button_row class="mt-10 flex-wrap justify-end">
+                    <a href="{% url 'scoring:api_scores' %}">JSON</a>
+                    {% if is_gold_team or is_admin %}
+                        <a href="{% url 'scoring:export_scorecards' %}">Download All PDFs</a>
+                        <c-form action="{% url 'scoring:sync_scores' %}" class="m-0">
+                            {% csrf_token %}
+                            <c-button type="submit" variant="primary">
+                                Sync Service Scores
+                            </c-button>
+                        </c-form>
+                        <c-link href="{% url 'scoring:email_scorecards' %}" variant="secondary">
+                            {% page_title 'scoring:email_scorecards' %}
+                        </c-link>
+                    {% endif %}
+                    {% if is_admin %}
+                        <c-button id="toggle-names-btn"
+                                  type="button"
+                                  variant="secondary"
+                                  class="no-print"
+                                  aria-label="Toggle school names"
+                                  @click="toggle">
+                            <span data-show-schools-label>Show School Names</span>
+                            <span data-hide-schools-label>Hide School Names</span>
                         </c-button>
-                    </c-form>
-                {% endif %}
-                {% if is_admin %}
-                    <c-button type="button"
-                              variant="default"
-                              id="toggle-names-btn"
-                              class="no-print"
-                              aria-label="Toggle school names"
-                              @click="toggle">
-                        <span data-show-schools-label>Show School Names</span>
-                        <span data-hide-schools-label>Hide School Names</span>
-                    </c-button>
-                {% endif %}
-            </c-button_row>
+                    {% endif %}
+                </c-button_row>
+            {% endif %}
         </c-module>
     </div>
 {% endblock content %}

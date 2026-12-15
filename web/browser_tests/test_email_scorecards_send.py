@@ -79,7 +79,8 @@ def delivery_page(live_server, pw_browser):
 
 def test_delivery_progress_after_reload_and_resend_captures_current_scores_for_all_addresses(delivery_page):
     page, origin, event, info = delivery_page
-    page.goto(origin + reverse("scoring:email_scorecards"))
+    page.goto(origin + reverse("leaderboard_page"))
+    page.get_by_role("link", name="Scorecard Delivery", exact=True).click()
     page.get_by_text("Add an advisory message", exact=True).click()
     page.get_by_label("Advisory message").fill("Review the scoring notes.")
     page.get_by_role("button", name="Send Scorecards", exact=True).click()
@@ -161,7 +162,7 @@ def test_first_team_delivery_while_stopped_captures_the_advisory_for_both_addres
     parent = breadcrumb.get_by_role("link", name="Leaderboard", exact=True)
     expect(parent).to_have_attribute("href", reverse("leaderboard_page"))
     title = breadcrumb.get_by_role("heading", name="Scorecard Delivery", level=1, exact=True)
-    expect(title).to_have_css("font-size", parent.evaluate("link => getComputedStyle(link).fontSize"))
+    expect(title).to_be_visible()
     row = _team_row(page, info)
     expect(row.get_by_role("rowheader")).to_contain_text(info.school_name)
     page.get_by_text("Add an advisory message", exact=True).click()

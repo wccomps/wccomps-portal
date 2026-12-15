@@ -1,17 +1,14 @@
-{% load cotton %}
 <th scope="row" class="text-left">
     <a id="{{ row_id }}-heading" href="#{{ row_id }}">Team {{ row.team_number|stringformat:"02d" }}</a>
     <div>{{ row.school_name }}</div>
     <div id="{{ row_id }}-feedback" data-scorecard-feedback></div>
     {% if overview.live %}
-        <div class="d-flex flex-wrap items-center gap-10">
-            {% if row.current_saved %}
-                <span class="text-muted">Current card: saved result</span>
-            {% elif not row.new_delivery_blocker %}
-                <a id="{{ row_id }}-preview"
-                   href="{% url 'leaderboard_scorecard' row.team_number %}"
-                   aria-label="View scorecard for Team {{ row.team_number|stringformat:'02d' }}">View scorecard</a>
-            {% endif %}
-        </div>
+        {% if row.current_saved %}
+            <span class="text-muted">Current card: saved result</span>
+        {% elif not row.new_delivery_blocker %}
+            <a id="{{ row_id }}-preview"
+               href="{% url 'leaderboard_scorecard' row.team_number %}"
+               aria-label="View scorecard for Team {{ row.team_number|stringformat:'02d' }}">View scorecard</a>
+        {% endif %}
     {% endif %}
 </th>

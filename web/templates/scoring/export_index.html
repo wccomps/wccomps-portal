@@ -5,108 +5,76 @@
 {% endblock title %}
 {% block admin_content %}
     <c-page_header title="Export Data" />
-    <c-module>
-        <c-slot name="toolbar">
-            <c-link href="{% url 'scoring:export_all' %}" variant="primary">Download All Data (ZIP)</c-link>
+    <c-button_row class="mb-10">
+        <c-link href="{% url 'scoring:export_all' %}" variant="primary">Download All Data (ZIP)</c-link>
+    </c-button_row>
+    <c-table aria_label="Available exports">
+        <c-slot name="headers">
+            <tr>
+                <c-table_header sortable="false" class="text-left">Data Type</c-table_header>
+                <c-table_header sortable="false" class="text-left">Includes</c-table_header>
+                <c-table_header sortable="false" class="text-left">Formats</c-table_header>
+            </tr>
         </c-slot>
-        <c-table aria_label="Available exports">
-            <c-slot name="headers">
-                <tr>
-                    <c-table_header sortable="false" class="text-left">
-                        Data Type
-                    </c-table_header>
-                    <c-table_header sortable="false" class="text-left">
-                        Description
-                    </c-table_header>
-                    <c-table_header sortable="false" class="text-left">
-                        Export
-                    </c-table_header>
-                </tr>
-            </c-slot>
-            <tr>
-                <td>
-                    <strong>Red Team Findings</strong>
-                </td>
-                <td>All red team vulnerability findings with affected teams and points</td>
-                <td>
-                    <div class="d-flex flex-wrap gap-10">
-                        <c-link href="{% url 'scoring:export_red_scores' %}?format=csv"
-                                variant="secondary" role="link" aria-label="CSV: Red Team Findings">CSV</c-link>
-                        <c-link href="{% url 'scoring:export_red_scores' %}?format=json"
-                                variant="secondary" role="link" aria-label="JSON: Red Team Findings">JSON</c-link>
-                    </div>
-                </td>
-            </tr>
-            <tr>
-                <td>
-                    <strong>Incident Reports</strong>
-                </td>
-                <td>Blue team incident submissions with review status and points returned</td>
-                <td>
-                    <div class="d-flex flex-wrap gap-10">
-                        <c-link href="{% url 'scoring:export_incidents' %}?format=csv"
-                                variant="secondary" role="link" aria-label="CSV: Incident Reports">CSV</c-link>
-                        <c-link href="{% url 'scoring:export_incidents' %}?format=json"
-                                variant="secondary" role="link" aria-label="JSON: Incident Reports">JSON</c-link>
-                    </div>
-                </td>
-            </tr>
-            <tr>
-                <td>
-                    <strong>Orange Team Checks</strong>
-                </td>
-                <td>Orange team check scores</td>
-                <td>
-                    <div class="d-flex flex-wrap gap-10">
-                        <c-link href="{% url 'scoring:export_orange_adjustments' %}?format=csv"
-                                variant="secondary" role="link" aria-label="CSV: Orange Team Checks">CSV</c-link>
-                        <c-link href="{% url 'scoring:export_orange_adjustments' %}?format=json"
-                                variant="secondary" role="link" aria-label="JSON: Orange Team Checks">JSON</c-link>
-                    </div>
-                </td>
-            </tr>
-            <tr>
-                <td>
-                    <strong>Inject Grades</strong>
-                </td>
-                <td>All inject submissions with grades and approval status</td>
-                <td>
-                    <div class="d-flex flex-wrap gap-10">
-                        <c-link href="{% url 'scoring:export_inject_grades' %}?format=csv"
-                                variant="secondary" role="link" aria-label="CSV: Inject Grades">CSV</c-link>
-                        <c-link href="{% url 'scoring:export_inject_grades' %}?format=json"
-                                variant="secondary" role="link" aria-label="JSON: Inject Grades">JSON</c-link>
-                    </div>
-                </td>
-            </tr>
-            <tr>
-                <td>
-                    <strong>Tickets</strong>
-                </td>
-                <td>All team tickets with status, assignments, and resolution details</td>
-                <td>
-                    <div class="d-flex flex-wrap gap-10">
-                        <c-link href="{% url 'scoring:export_tickets' %}?format=csv"
-                                variant="secondary" role="link" aria-label="CSV: Tickets">CSV</c-link>
-                        <c-link href="{% url 'scoring:export_tickets' %}?format=json"
-                                variant="secondary" role="link" aria-label="JSON: Tickets">JSON</c-link>
-                    </div>
-                </td>
-            </tr>
-            <tr>
-                <td>
-                    <strong>Final Scores</strong>
-                </td>
-                <td>Calculated final scores with all component breakdowns</td>
-                <td>
-                    <div class="d-flex flex-wrap gap-10">
-                        <c-link href="{% url 'scoring:export_final_scores' %}?format=csv"
-                                variant="secondary" role="link" aria-label="CSV: Final Scores">CSV</c-link>
-                        <c-link href="{% url 'scoring:export_final_scores' %}?format=json"
-                                variant="secondary" role="link" aria-label="JSON: Final Scores">JSON</c-link>
-                    </div>
-                </td>
-            </tr>
-        </c-table>
-    </c-module>
+        <tr>
+            <th scope="row">Red Team Findings</th>
+            <td>Vulnerabilities, affected teams and points</td>
+            <td>
+                <div class="d-flex flex-wrap gap-10">
+                    <a href="{% url 'scoring:export_red_scores' %}?format=csv" aria-label="CSV: Red Team Findings">CSV</a>
+                    <a href="{% url 'scoring:export_red_scores' %}?format=json" aria-label="JSON: Red Team Findings">JSON</a>
+                </div>
+            </td>
+        </tr>
+        <tr>
+            <th scope="row">Incident Reports</th>
+            <td>Submissions, review status and points returned</td>
+            <td>
+                <div class="d-flex flex-wrap gap-10">
+                    <a href="{% url 'scoring:export_incidents' %}?format=csv" aria-label="CSV: Incident Reports">CSV</a>
+                    <a href="{% url 'scoring:export_incidents' %}?format=json" aria-label="JSON: Incident Reports">JSON</a>
+                </div>
+            </td>
+        </tr>
+        <tr>
+            <th scope="row">Orange Team Checks</th>
+            <td>Check scores</td>
+            <td>
+                <div class="d-flex flex-wrap gap-10">
+                    <a href="{% url 'scoring:export_orange_adjustments' %}?format=csv" aria-label="CSV: Orange Team Checks">CSV</a>
+                    <a href="{% url 'scoring:export_orange_adjustments' %}?format=json" aria-label="JSON: Orange Team Checks">JSON</a>
+                </div>
+            </td>
+        </tr>
+        <tr>
+            <th scope="row">Inject Grades</th>
+            <td>Submissions, grades and approval status</td>
+            <td>
+                <div class="d-flex flex-wrap gap-10">
+                    <a href="{% url 'scoring:export_inject_grades' %}?format=csv" aria-label="CSV: Inject Grades">CSV</a>
+                    <a href="{% url 'scoring:export_inject_grades' %}?format=json" aria-label="JSON: Inject Grades">JSON</a>
+                </div>
+            </td>
+        </tr>
+        <tr>
+            <th scope="row">Tickets</th>
+            <td>Status, assignments and resolutions</td>
+            <td>
+                <div class="d-flex flex-wrap gap-10">
+                    <a href="{% url 'scoring:export_tickets' %}?format=csv" aria-label="CSV: Tickets">CSV</a>
+                    <a href="{% url 'scoring:export_tickets' %}?format=json" aria-label="JSON: Tickets">JSON</a>
+                </div>
+            </td>
+        </tr>
+        <tr>
+            <th scope="row">Final Scores</th>
+            <td>Totals and category breakdowns</td>
+            <td>
+                <div class="d-flex flex-wrap gap-10">
+                    <a href="{% url 'scoring:export_final_scores' %}?format=csv" aria-label="CSV: Final Scores">CSV</a>
+                    <a href="{% url 'scoring:export_final_scores' %}?format=json" aria-label="JSON: Final Scores">JSON</a>
+                </div>
+            </td>
+        </tr>
+    </c-table>
 {% endblock admin_content %}

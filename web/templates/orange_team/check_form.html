@@ -15,7 +15,6 @@
         Edit Check
     {% endif %}
     "
-                   subtitle="Define a check with a max, a window, and optional criteria"
                    parent_url="{% url 'orange_team:check_list' %}"
                    parent_label="Manage Checks" />
     <c-module>
@@ -85,11 +84,9 @@
                         </div>
                     </div>
                 </template>
-                <div class="p-10">
-                    <c-button type="button" variant="default" x-on:click="addCriterion">
-                        Add Criterion
-                    </c-button>
-                </div>
+                <c-button_row>
+                    <c-button variant="secondary" x-on:click="addCriterion">Add Criterion</c-button>
+                </c-button_row>
             </c-fieldset>
             <c-button_row class="justify-end">
                 <c-link href="

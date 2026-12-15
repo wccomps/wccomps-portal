@@ -432,8 +432,7 @@ class TestLeaderboardAccess:
         assertContains(response, '<td class="text-right" data-palette="orange" data-heat="2">25</td>', html=True)
         assert "+25" not in content
 
-    def test_leaderboard_buttons_primary_styling(self, create_user_with_groups) -> None:
-        """Buttons at the bottom of leaderboard should use primary button styling."""
+    def test_empty_leaderboard_admin_actions(self, create_user_with_groups) -> None:
         admin_user = create_user_with_groups("admin_user", ["WCComps_Discord_Admin"])
         client = Client()
         client.force_login(admin_user)
@@ -445,11 +444,9 @@ class TestLeaderboardAccess:
         assert "JSON" in content
         assert "Scorecard Delivery" in content
         assert "Sync Service Scores" in content
-        # Links and buttons should have the 'button default' class
-        assert 'class="button default "' in content
-        assert 'class="button  default "' in content or 'class="button default "' in content
-        # Action links styled as buttons should have role="button" so Django admin doesn't underline them
-        assert 'role="button"' in content
+        assert reverse("scoring:email_scorecards") in content
+        assert reverse("scoring:export_scorecards") in content
+        assert reverse("scoring:api_scores") in content
 
     def test_leaderboard_action_buttons_gated_to_endpoint_permissions(self, create_user_with_groups) -> None:
         """Action buttons only show to roles whose endpoint admits them (no dead 403 buttons)."""

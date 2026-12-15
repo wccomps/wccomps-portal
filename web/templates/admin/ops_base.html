@@ -19,8 +19,6 @@
             <c-nav_item name="sync" href="{% url 'admin_sync_roles' %}">Sync Roles</c-nav_item>
         {% endif %}
     </c-nav>
-    <c-module>
-        {% block admin_content %}
-        {% endblock admin_content %}
-    </c-module>
+    {% block admin_content %}
+    {% endblock admin_content %}
 {% endblock content %}

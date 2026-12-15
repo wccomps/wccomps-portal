@@ -10,20 +10,15 @@
     <c-form enctype="multipart/form-data">
         {% csrf_token %}
         <c-form_errors :form="form" />
-        <c-fieldset heading="Packet Information">
-            {{ form.title.as_field_group }}
-            {{ form.packet_file.as_field_group }}
-            {{ form.notes.as_field_group }}
-        </c-fieldset>
-        <c-fieldset heading="Per-Team Email Data (optional)">
-            {{ form.team_extras.as_field_group }}
-        </c-fieldset>
-        <c-fieldset heading="Distribution Settings">
+        {{ form.title.as_field_group }}
+        {{ form.packet_file.as_field_group }}
+        {{ form.notes.as_field_group }}
+        <c-fieldset heading="Delivery">
             {{ form.send_via_email.as_field_group }}
             {{ form.web_access_enabled.as_field_group }}
+            {{ form.team_extras.as_field_group }}
         </c-fieldset>
         <c-button_row class="justify-end">
-            <c-link href="{% url 'packets_list' %}" variant="cancel">Cancel</c-link>
             <c-button type="submit" variant="primary">
                 Upload Packet
             </c-button>

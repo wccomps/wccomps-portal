@@ -1,39 +1,34 @@
 {% extends "registration/admin_base.html" %}
 {% load cotton %}
 {% block title %}
-    {{ title }} - WCComps Portal
+    {{ title }} - {{ SITE_NAME }}
 {% endblock title %}
 {% block registration_content %}
     <div id="content-main">
         <c-page_header title="{{ title }}"
-                       subtitle="{{ season.name }}"
                        parent_url="{% url 'registration_event_list' season_id=season.id %}"
                        parent_label="{{ season.name }} Events" />
-        <c-module>
-            <c-form>
-                {% csrf_token %}
-                <c-form_errors :form="form" />
-                <c-fieldset heading="Event Details" aligned="true">
-                    {{ form.name.as_field_group }}
-                    {{ form.event_type.as_field_group }}
-                    {{ form.event_number.as_field_group }}
-                    {{ form.date.as_field_group }}
-                    {{ form.start_time.as_field_group }}
-                    {{ form.end_time.as_field_group }}
-                    {{ form.max_teams.as_field_group }}
-                </c-fieldset>
-                <c-fieldset heading="Registration Settings" aligned="true">
-                    {{ form.registration_open.as_field_group }}
-                    {{ form.registration_deadline.as_field_group }}
-                </c-fieldset>
-                <c-button_row class="mt-20 justify-end">
-                    <c-link href="{% url 'registration_event_list' season_id=season.id %}"
-                            variant="cancel">Cancel</c-link>
-                    <c-button type="submit" variant="primary">
-                        Save
-                    </c-button>
-                </c-button_row>
-            </c-form>
-        </c-module>
+        <c-form>
+            {% csrf_token %}
+            <c-form_errors :form="form" />
+            <c-fieldset aligned="true">
+                {{ form.name.as_field_group }}
+                {{ form.event_type.as_field_group }}
+                {{ form.event_number.as_field_group }}
+                {{ form.date.as_field_group }}
+                {{ form.start_time.as_field_group }}
+                {{ form.end_time.as_field_group }}
+                {{ form.max_teams.as_field_group }}
+            </c-fieldset>
+            <c-fieldset heading="Registration Settings" aligned="true">
+                {{ form.registration_open.as_field_group }}
+                {{ form.registration_deadline.as_field_group }}
+            </c-fieldset>
+            <c-button_row class="mt-20 justify-end">
+                <c-link href="{% url 'registration_event_list' season_id=season.id %}"
+                        variant="cancel">Cancel</c-link>
+                <c-button type="submit" variant="primary">Save</c-button>
+            </c-button_row>
+        </c-form>
     </div>
 {% endblock registration_content %}

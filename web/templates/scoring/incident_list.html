@@ -8,7 +8,7 @@
         <c-page_header title="Incident Reports" />
         <c-module filtered="true">
             <c-slot name="toolbar">
-                <c-link href="{% url 'scoring:submit_incident_report' %}" variant="add">Submit New Incident</c-link>
+                <c-link href="{% url 'scoring:submit_incident_report' %}" variant="primary">Submit Incident Report</c-link>
             </c-slot>
             <c-filter_toolbar form_id="incident-list-filter"
                               hx_get="{% url 'scoring:incident_list' %}"

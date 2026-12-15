@@ -12,7 +12,6 @@ from .export import (
     queue_scorecard_delivery,
     resume_scorecard_delivery,
     scorecard_delivery_action,
-    scorecard_delivery_status,
 )
 from .incidents import (
     bulk_approve_incidents,
@@ -95,6 +94,5 @@ __all__ = [
     "queue_scorecard_delivery",
     "resume_scorecard_delivery",
     "scorecard_delivery_action",
-    "scorecard_delivery_status",
     "api_scores",
 ]

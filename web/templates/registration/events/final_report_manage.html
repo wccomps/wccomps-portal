@@ -9,10 +9,14 @@
                    parent_url="{% url 'registration_final_reports' event_id=result.event_id %}"
                    parent_label="Final School Reports" />
     <c-module title="Preview and approve">
-        <p>Download and review the PDF the school will receive. Confirm that the school played before you approve it.</p>
+        <p>Review the PDF and verify the school played using a source other than its score or rank before approving.</p>
         <c-form>
             {% csrf_token %}
-            <c-button type="submit" name="action" value="prepare">Prepare PDF Preview</c-button>
+            {% if draft or link %}
+                <c-button type="submit" name="action" value="prepare">Prepare PDF Preview</c-button>
+            {% else %}
+                <c-button type="submit" name="action" value="prepare" variant="primary">Prepare PDF Preview</c-button>
+            {% endif %}
         </c-form>
         {% if draft %}
             <p>
@@ -33,14 +37,17 @@
     </c-module>
     <c-module title="Private download link">
         <p>
-            Send the complete link only to the verified school representative through an approved private channel other than email.
-            Anyone with the link can download the PDF, so keep it out of public posts and audit notes.
+            Anyone with the link can download the PDF. Send the complete link only to the verified school representative in an approved private channel, never by email or in public posts or audit notes.
         </p>
         {% if link %}
             <p>Expires {{ issued.expires_at|date:"Y-m-d H:i:s T" }} (14 days from issue, unless revoked sooner).</p>
             <label for="private-report-link">Private report URL</label>
             <input id="private-report-link" type="text" readonly value="{{ link }}" autocomplete="off" spellcheck="false">
-            <c-button id="copy-report-link" type="button" disabled>Copy Private Link</c-button>
+            {% if draft %}
+                <c-button id="copy-report-link" type="button" disabled>Copy Private Link</c-button>
+            {% else %}
+                <c-button id="copy-report-link" type="button" variant="primary" disabled>Copy Private Link</c-button>
+            {% endif %}
             <span id="copy-report-status" role="status"></span>
             <script src="{% static 'js/private_report.js' %}" defer></script>
         {% else %}
@@ -55,7 +62,8 @@
         {% endif %}
     </c-module>
     {% if history %}
-        <c-module title="Release history">
+        <details class="mt-20">
+            <summary>Release history</summary>
             <ul>
                 {% for release in history %}
                     <li>
@@ -65,6 +73,6 @@
                     </li>
                 {% endfor %}
             </ul>
-        </c-module>
+        </details>
     {% endif %}
 {% endblock registration_content %}

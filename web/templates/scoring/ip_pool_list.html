@@ -4,10 +4,10 @@
 {% endblock title %}
 {% block scoring_content %}
     {% load cotton %}
-    <c-page_header title="IP Pools" subtitle="Manage your rotating source IP pools" />
+    <c-page_header title="IP Pools" />
     <c-module filtered="true">
         <c-slot name="toolbar">
-            <c-link href="{% url 'scoring:ip_pool_create' %}" variant="add">Create Pool</c-link>
+            <c-link href="{% url 'scoring:ip_pool_create' %}" variant="primary">Create Pool</c-link>
         </c-slot>
         <c-filter_toolbar form_id="ip-pool-filter"
                           hx_get="{% url 'scoring:ip_pool_list' %}"

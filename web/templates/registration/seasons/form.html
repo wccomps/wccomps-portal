@@ -1,29 +1,25 @@
 {% extends "registration/admin_base.html" %}
 {% load cotton %}
 {% block title %}
-    {{ title }} - WCComps Portal
+    {{ title }} - {{ SITE_NAME }}
 {% endblock title %}
 {% block registration_content %}
     <div id="content-main">
         <c-page_header title="{{ title }}"
                        parent_url="{% url 'registration_season_list' %}"
                        parent_label="Seasons" />
-        <c-module>
-            <c-form>
-                {% csrf_token %}
-                <c-form_errors :form="form" />
-                <c-fieldset heading="Season Details" aligned="true">
-                    {{ form.name.as_field_group }}
-                    {{ form.year.as_field_group }}
-                    {{ form.is_active.as_field_group }}
-                </c-fieldset>
-                <c-button_row class="mt-20 justify-end">
-                    <c-link href="{% url 'registration_season_list' %}" variant="cancel">Cancel</c-link>
-                    <c-button type="submit" variant="primary">
-                        Save
-                    </c-button>
-                </c-button_row>
-            </c-form>
-        </c-module>
+        <c-form>
+            {% csrf_token %}
+            <c-form_errors :form="form" />
+            <c-fieldset aligned="true">
+                {{ form.name.as_field_group }}
+                {{ form.year.as_field_group }}
+                {{ form.is_active.as_field_group }}
+            </c-fieldset>
+            <c-button_row class="mt-20 justify-end">
+                <c-link href="{% url 'registration_season_list' %}" variant="cancel">Cancel</c-link>
+                <c-button type="submit" variant="primary">Save</c-button>
+            </c-button_row>
+        </c-form>
     </div>
 {% endblock registration_content %}
