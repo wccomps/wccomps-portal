@@ -187,18 +187,8 @@ class PacketDistribution(models.Model):
         self.email_status = "sent"
         self.email_sent_to = email
         self.email_sent_at = timezone.now()
-        self.legacy_email_accepted = False
         self.email_error_message = ""
-        self.save(
-            update_fields=[
-                "email_status",
-                "email_sent_to",
-                "email_sent_at",
-                "legacy_email_accepted",
-                "email_error_message",
-                "updated_at",
-            ]
-        )
+        self.save(update_fields=["email_status", "email_sent_to", "email_sent_at", "email_error_message", "updated_at"])
 
     def mark_as_failed(self, error_message: str) -> None:
         self.email_status = "failed"

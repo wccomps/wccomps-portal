@@ -142,10 +142,10 @@
                                     {% endif %}
                                 </td>
                                 <td>
-                                    {% if dist.legacy_email_accepted %}
-                                        Time not recorded
-                                    {% else %}
+                                    {% if dist.email_sent_at %}
                                         {{ dist.email_sent_at|date:"Y-m-d H:i" }}
+                                    {% elif dist.legacy_email_accepted %}
+                                        Time not recorded
                                     {% endif %}
                                 </td>
                                 <td>

@@ -1,5 +1,6 @@
 import pytest
 from django.db import connection
+from django.db.migrations.exceptions import IrreversibleError
 from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
 
@@ -94,5 +95,9 @@ def test_release_migration_preserves_history_and_holds_legacy_uncertainty(curren
         assert PacketDistribution.objects.get(pk=refused.pk).email_status == "failed"
         assert PacketDistribution.objects.get(pk=pending.pk).email_status == "pending"
         assert PacketDistribution.objects.visible_to(team).filter(packet_id=migrated.pk).exists()
+
+        with pytest.raises(IrreversibleError, match="erase prior email acceptances"):
+            MigrationExecutor(connection).migrate(before)
+        assert Packet.objects.with_distribution_stats().get(pk=already_sent.pk).ever_accepted_count == 2
     finally:
         MigrationExecutor(connection).migrate(latest)

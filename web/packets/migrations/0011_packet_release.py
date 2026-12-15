@@ -1,4 +1,5 @@
 from django.db import migrations, models
+from django.db.migrations.exceptions import IrreversibleError
 
 
 def normalize_released_packets(apps, schema_editor):
@@ -25,6 +26,13 @@ def normalize_released_packets(apps, schema_editor):
     distributions.filter(legacy_uncertain).update(email_status="unconfirmed")
 
 
+def preserve_untimed_acceptances(apps, schema_editor):
+    distributions = apps.get_model("packets", "PacketDistribution").objects.using(schema_editor.connection.alias)
+    untimed = distributions.filter(legacy_email_accepted=True, email_sent_at__isnull=True)
+    if untimed.exclude(email_status="sent").exists():
+        raise IrreversibleError("Reversing packet migration 0011 would erase prior email acceptances.")
+
+
 class Migration(migrations.Migration):
     dependencies = [("packets", "0010_packet_stored_file")]
 
@@ -34,7 +42,7 @@ class Migration(migrations.Migration):
             name="legacy_email_accepted",
             field=models.BooleanField(db_default=False, default=False, editable=False),
         ),
-        migrations.RunPython(normalize_released_packets, migrations.RunPython.noop),
+        migrations.RunPython(normalize_released_packets, preserve_untimed_acceptances),
         migrations.AlterField(
             model_name="packet",
             name="status",

@@ -323,7 +323,8 @@ queue Zulip fills with the messages in the streams the bot is subscribed to, so 
    the image runs as uid 1001, not root (`Dockerfile`). Each web container migrates under a Postgres advisory lock, so
    replicas take turns (`web/core/management/commands/prepare_database.py` `Command.handle`).
    Before upgrading or rolling back the packet sender, block packet actions and roster changes and drain in-flight
-   sends, including detached sends. Keep packet actions blocked while running a sender that predates migration
+   sends, including detached sends. Roll back the application only: retain the schema and untimed acceptance
+   evidence from migration `0011`. Keep packet actions blocked while running a sender that predates migration
    `0011`; it does not honor the durable unconfirmed hold. See [Email](docs/self-hosting.md#email).
    Keep scorecard mail submissions blocked across sender upgrades and rollbacks until old sends are accounted
    for and only the intended web and worker versions are serving. A route hold does not stop queued or in-flight

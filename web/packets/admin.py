@@ -10,7 +10,7 @@ from django_stubs_ext import WithAnnotations
 
 from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 
-from .models import DistributionStats, Packet, PacketDistribution, PacketQuerySet
+from .models import DistributionStats, Packet, PacketDistribution, PacketQuerySet, email_accepted
 
 
 class PacketDistributionInline(InspectionOnly[Packet], PortalTabularInline[PacketDistribution, Packet]):
@@ -160,22 +160,36 @@ class PacketAdmin(PortalModelAdmin[Packet]):
                 "Downloaded",
                 "Download Count",
                 "Last Downloaded",
+                "Email Accepted (ever)",
             ]
         )
 
         for packet in queryset:
-            for dist in packet.distributions.select_related("team").order_by("team__team_number"):
+            distributions = packet.distributions.annotate(accepted=email_accepted()).order_by("team__team_number")
+            rows = distributions.values_list(
+                "team__team_number",
+                "team__team_name",
+                "email_status",
+                "email_sent_to",
+                "email_sent_at",
+                "downloaded_at",
+                "download_count",
+                "last_downloaded_at",
+                "accepted",
+            )
+            for number, name, status, address, sent, downloaded, count, last, accepted in rows:
                 writer.writerow(
                     [
                         packet.title,
-                        dist.team.team_number,
-                        dist.team.team_name,
-                        dist.email_status,
-                        dist.email_sent_to,
-                        dist.email_sent_at.isoformat() if dist.email_sent_at else "",
-                        "Yes" if dist.downloaded_at else "No",
-                        dist.download_count,
-                        dist.last_downloaded_at.isoformat() if dist.last_downloaded_at else "",
+                        number,
+                        name,
+                        status,
+                        address,
+                        sent.isoformat() if sent else "",
+                        "Yes" if downloaded else "No",
+                        count,
+                        last.isoformat() if last else "",
+                        "Yes" if accepted else "No",
                     ]
                 )
 

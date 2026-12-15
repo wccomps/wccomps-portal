@@ -489,7 +489,9 @@ them. Stop the old web replicas before migrating and starting their replacements
 that disagree on packet status at the same time.
 
 Packet migration `0011` records ambiguous legacy submissions as **Check delivery** without replaying them.
-Reopen packet actions only when every web replica understands this state. If rolling back to a sender that
+Roll back the application only. Leave `0011` applied so a refused resend cannot erase an older acceptance
+with no recorded time. Reopen packet actions only when every web replica understands this state.
+If rolling back to a sender that
 predates `0011`, keep packet actions blocked for the entire rollback; do not reset an unconfirmed row to pending
 or failed to make it usable by the older sender. Check unresolved sends against the relay.
 

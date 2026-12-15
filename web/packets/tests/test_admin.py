@@ -158,7 +158,9 @@ def test_the_released_filter_excludes_drafts(staff_client, admin_model):
 def test_the_admin_can_export_the_recorded_results(staff_client):
     packet = _packet(status="completed")
     team = Team.objects.create(team_number=1, team_name="Team 1")
-    PacketDistribution.objects.create(packet=packet, team=team, email_status="sent", email_sent_to="team@example.edu")
+    PacketDistribution.objects.create(packet=packet, team=team).mark_as_sent("team@example.edu")
+    other = Team.objects.create(team_number=2, team_name="Team 2")
+    PacketDistribution.objects.create(packet=packet, team=other, email_status="failed", legacy_email_accepted=True)
 
     response = staff_client.post(
         reverse("admin:packets_packet_changelist"),
@@ -166,7 +168,11 @@ def test_the_admin_can_export_the_recorded_results(staff_client):
     )
 
     assert response.headers["Content-Type"] == "text/csv"
-    [row] = list(csv.DictReader(io.StringIO(response.content.decode())))
+    row, refused = csv.DictReader(io.StringIO(response.content.decode()))
+    assert row["Email Accepted (ever)"] == "Yes"
+    assert refused["Email Status"] == "failed"
+    assert refused["Email Sent At"] == ""
+    assert refused["Email Accepted (ever)"] == "Yes"
     assert (row["Packet Title"], row["Team Number"], row["Email Status"], row["Email Sent To"]) == (
         packet.title,
         "1",
