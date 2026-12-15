@@ -21,7 +21,7 @@ from registration.models import (
     School,
     Season,
 )
-from registration.services import current_snapshots, event_revision
+from registration.services import current_snapshots
 from registration.tests.shown import legacy_bulk_receipt
 from scoring.models import (
     InjectScore,
@@ -309,6 +309,8 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
 
 
 def _check(client, url, event):
+    from registration.services import event_revision
+
     return client.post(url, {"action": "close_out_check", "event": event.pk, "revision": event_revision(event)}).json()
 
 
