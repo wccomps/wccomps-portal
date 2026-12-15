@@ -21,7 +21,7 @@ from registration.models import (
     School,
     Season,
 )
-from registration.services import current_snapshots, set_team_school
+from registration.services import current_snapshots
 from registration.tests.shown import legacy_bulk_receipt
 from scoring.models import (
     InjectScore,
@@ -127,6 +127,8 @@ def _legacy_zip(event):
 def test_recovery_shows_the_reviewed_event_and_requires_reload_after_its_date_changes(
     gold_team_user, live_server, pw_browser
 ):
+    from registration.services import set_team_school
+
     season = Season.objects.create(name="Synthetic season", year=2030, is_active=True)
     event = Event.objects.create(season=season, name="Synthetic event", date=date(2030, 1, 1))
     team = Team.objects.create(team_name="Example blue team", team_number=1, is_active=True)
