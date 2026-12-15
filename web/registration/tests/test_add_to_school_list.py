@@ -11,6 +11,7 @@ from registration.services import (
     add_to_school_list,
     free_teams,
     held_schools,
+    school_list_revision,
     set_team_school,
 )
 from team.models import SchoolInfo, Team, default_team_name
@@ -212,7 +213,7 @@ def test_started_orange_grading_cannot_pass_to_another_school(event, teams, djan
             case "clear":
                 clear_school_list()
             case "replace-list":
-                import_school_list(event, [_row(1, "Next School")], "gold")
+                import_school_list(event, [_row(1, "Next School")], "gold", reviewed_roster=school_list_revision(event))
 
     assert event.team_assignments.get().school.name == "Original School"
     assert _holders() == {1: "Original School"}
@@ -514,7 +515,7 @@ def test_vacating_a_slot_does_not_let_a_successor_inherit_its_tickets(event, tea
     with pytest.raises(ImportBlockedError, match="Team 1 is no longer free"):
         add_to_school_list(event, [_row(1, "Next School")], "gold")
     with pytest.raises(ImportBlockedError, match="Teams have already started using their team numbers"):
-        import_school_list(event, [_row(1, "Next School")], "gold")
+        import_school_list(event, [_row(1, "Next School")], "gold", reviewed_roster=school_list_revision(event))
 
     assert not _holders()
     assert not event.team_assignments.exists()

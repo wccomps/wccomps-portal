@@ -23,6 +23,7 @@ from registration.services import (
     event_delete_problem,
     import_problem,
     import_school_list,
+    school_list_revision,
     set_team_school,
 )
 from registration.stage import Stage, event_stage
@@ -81,7 +82,9 @@ def test_after_cancelling_the_next_import_goes_through_clear_leftover_data_and_t
     assert "Clear leftover data" in import_problem(new)
 
     clear_leftover_data("gold")
-    import_school_list(new, [SchoolListRow(1, "School Two", "c2@example.edu")], "gold")
+    import_school_list(
+        new, [SchoolListRow(1, "School Two", "c2@example.edu")], "gold", reviewed_roster=school_list_revision(new)
+    )
 
     assert Event.objects.open().name == "Qual"
     event.refresh_from_db()

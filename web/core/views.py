@@ -13,6 +13,7 @@ from django.db.models import Q
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from registration.forms import ShownSchoolForm
+from registration.locks import school_list_lock
 from registration.models import Event, EventRosterLockedError, Season
 from registration.services import (
     ADD_NEEDS_OPEN_EVENT,
@@ -29,7 +30,6 @@ from registration.services import (
     add_to_school_list,
     clear_school_list,
     free_teams,
-    import_school_list,
     remove_team_school,
     roster_edit_problem,
     set_team_school,
@@ -481,7 +481,10 @@ def _school_info_preview(
         return {"errors": parsed["errors"], "warnings": parsed["warnings"]}
 
     mode = IMPORT_MODES[mode_key]
-    checked = mode.validate(parsed["rows"], event)
+    with transaction.atomic():
+        school_list_lock()
+        checked = mode.validate(parsed["rows"], event)
+        summary = mode.preview(event, len(checked["teams_to_create"])) if not checked["errors"] else ""
     preview: dict[str, object] = {"errors": checked["errors"], "warnings": parsed["warnings"] + checked["warnings"]}
     if not checked["errors"]:
         rows = checked["teams_to_create"]
@@ -490,14 +493,13 @@ def _school_info_preview(
             "revision": event.updated_at.isoformat(),
             "mode": mode_key,
             "teams_to_create": [asdict(row) for row, _ in rows],
+            "reviewed_roster": checked.get("reviewed_roster", ""),
         }
-        if "reviewed_active" in checked:
-            plan["reviewed_active"] = checked["reviewed_active"]
         preview.update(
             token=_store_preview(request, plan),
             event_label=str(event),
             mode_label=mode.label.format(event=event),
-            summary=mode.preview(event, len(rows)),
+            summary=summary,
             teams_to_create=rows,
         )
     return preview
@@ -521,10 +523,9 @@ def _apply_school_info_import(plan: dict[str, object], actor: str) -> dict[str, 
     target = plan.get("event")
     stored_rows = plan.get("teams_to_create")
     try:
-        mode_key = cast(str, plan["mode"])
-        mode = IMPORT_MODES[mode_key]
-        reviewed_active = plan.get("reviewed_active")
-        if mode_key == "replace" and not isinstance(reviewed_active, list):
+        mode = IMPORT_MODES[cast(str, plan["mode"])]
+        reviewed_roster = plan["reviewed_roster"]
+        if not isinstance(reviewed_roster, str):
             raise ValueError
         if type(target) is not int or not isinstance(stored_rows, list) or not stored_rows:
             raise ValueError
@@ -535,10 +536,7 @@ def _apply_school_info_import(plan: dict[str, object], actor: str) -> dict[str, 
     event = Event.objects.select_related("season").filter(pk=target).first()
     if event is None or event.updated_at.isoformat() != plan.get("revision"):
         raise ImportBlockedError("This event changed since the preview. Upload the file again.")
-    if mode_key == "replace":
-        counts = import_school_list(event, rows, actor, reviewed_active=cast("list[int]", reviewed_active))
-    else:
-        counts = add_to_school_list(event, rows, actor)
+    counts = mode.apply(event, rows, actor, reviewed_roster)
     return {"lines": mode.result(event, counts), **counts}
 
 
@@ -560,13 +558,14 @@ def school_info_import(request: HttpRequest) -> HttpResponse:
             event_form = ImportEventForm(request.POST, season=season)
             event_valid = event_form.is_valid()
             if form.is_valid() and event_valid:
-                event = event_form.event_to_import
-                mode = IMPORT_MODES[event_form.import_mode]
+                event = cast(Event, event_form.cleaned_data["event"])
+                mode_key = cast(str, event_form.cleaned_data["mode"])
+                mode = IMPORT_MODES[mode_key]
                 if problem := mode.problem(event):
                     event_form.add_error(None, problem)
                 else:
                     csv_file = cast(UploadedFile[bytes], request.FILES["csv_file"])
-                    preview_data = _school_info_preview(request, csv_file, event, event_form.import_mode)
+                    preview_data = _school_info_preview(request, csv_file, event, mode_key)
             if preview_data is None:
                 ask_for_the_file_again(form, "csv_file")
 

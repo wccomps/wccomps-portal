@@ -20,6 +20,7 @@ from registration.services import (
     clear_school_list,
     import_school_list,
     remove_team_school,
+    school_list_revision,
     set_team_school,
 )
 from team.models import SchoolInfo, Team
@@ -33,7 +34,12 @@ def roster():
     event = Event.objects.create(season=season, name="Qualifier", event_type="qualifier", date=date(2026, 1, 1))
     first = Team.objects.create(team_number=1, team_name="Team 01")
     second = Team.objects.create(team_number=2, team_name="Team 02")
-    import_school_list(event, [SchoolListRow(1, "School One", "coach@example.edu")], "gold")
+    import_school_list(
+        event,
+        [SchoolListRow(1, "School One", "coach@example.edu")],
+        "gold",
+        reviewed_roster=school_list_revision(event),
+    )
     return event, first, second
 
 
@@ -59,7 +65,7 @@ def test_locked_roster_allows_only_contact_changes(roster, state):
     with pytest.raises(ImportBlockedError, match="roster .* is locked"):
         add_to_school_list(event, [new_row], "gold")
     with pytest.raises(ImportBlockedError, match="roster .* is locked"):
-        import_school_list(event, [new_row], "gold")
+        import_school_list(event, [new_row], "gold", reviewed_roster=school_list_revision(event))
 
     set_team_school(first, "  SCHOOL   ONE ", contact_email="new-coach@example.edu")
     info = SchoolInfo.objects.get()
@@ -80,8 +86,13 @@ def test_the_open_locked_event_cannot_be_replaced_or_reopened_but_the_next_event
     with pytest.raises(EventRosterLockedError, match="cannot be reopened"):
         event.open()
     with pytest.raises(ImportBlockedError, match="cannot be reopened"):
-        import_school_list(event, [], "gold")
-    import_school_list(next_event, [SchoolListRow(1, "School Two", "next@example.edu")], "gold")
+        import_school_list(event, [], "gold", reviewed_roster=school_list_revision(event))
+    import_school_list(
+        next_event,
+        [SchoolListRow(1, "School Two", "next@example.edu")],
+        "gold",
+        reviewed_roster=school_list_revision(next_event),
+    )
 
     assert event.team_assignments.get(team=first).school.name == "School One"
     assert next_event.team_assignments.get(team=first).school.name == "School Two"
@@ -97,7 +108,7 @@ def test_a_finalized_event_cannot_be_reopened_even_if_its_roster_was_never_locke
     with pytest.raises(EventRosterLockedError, match="cannot be reopened"):
         event.open()
     with pytest.raises(ImportBlockedError, match="cannot be reopened"):
-        import_school_list(event, [], "gold")
+        import_school_list(event, [], "gold", reviewed_roster=school_list_revision(event))
 
 
 def test_assign_teams_refuses_a_locked_event_with_an_eligible_registration(roster, client, gold_team_user):

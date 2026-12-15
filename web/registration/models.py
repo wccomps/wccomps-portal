@@ -290,19 +290,17 @@ class Event(models.Model):
 
     @transaction.atomic
     def open(self) -> None:
-        """Make this the only active event, under the school list lock. With close, the only writer of is_active."""
+        """Open this event without replacing another open event, under the school list lock."""
         school_list_lock()
         current = Event.objects.open()
         if current == self:
             self.is_active = True
             return
+        if current is not None:
+            raise EventRosterLockedError(f"{current} is still open. Close or cancel it before opening another.")
         target = Event.objects.get(pk=self.pk)
         if problem := target.reopen_problem():
             raise EventRosterLockedError(problem)
-        if current is not None:
-            if current.roster_is_locked:
-                raise EventRosterLockedError(f"{current} is still open. Close or cancel it before opening another.")
-            current.close()
         self.is_active = True
         self.save(update_fields=["is_active", "updated_at"])
 

@@ -148,7 +148,7 @@ def test_start_without_an_event_does_not_capture_the_next_imported_roster(authen
     from concurrent.futures import ThreadPoolExecutor
 
     from django.db import connection
-    from registration.services import ImportBlockedError, SchoolListRow, import_school_list
+    from registration.services import ImportBlockedError, SchoolListRow, import_school_list, school_list_revision
 
     season = Season.objects.create(name="Test season", year=2026, is_active=True)
     upcoming = Event.objects.create(
@@ -156,10 +156,12 @@ def test_start_without_an_event_does_not_capture_the_next_imported_roster(authen
     )
     rows = [SchoolListRow(n, f"School {n}", f"captain{n}@example.test") for n in ACTIVE_TEAMS]
 
+    reviewed = school_list_revision(upcoming)
+
     def import_during_start() -> None:
         try:
             with pytest.raises(ImportBlockedError, match="start or stop is running"):
-                import_school_list(upcoming, rows, "gold_admin")
+                import_school_list(upcoming, rows, "gold_admin", reviewed_roster=reviewed)
         finally:
             connection.close()
 
@@ -176,7 +178,7 @@ def test_start_without_an_event_does_not_capture_the_next_imported_roster(authen
 
     authentik.set_application_enabled.side_effect = None
     assert run_competition_to_completion(False, "web:admin").outcome is RunOutcome.COMPLETE
-    import_school_list(upcoming, rows, "gold_admin")
+    import_school_list(upcoming, rows, "gold_admin", reviewed_roster=reviewed)
     assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
     upcoming.refresh_from_db()
     assert upcoming.roster_state == Event.RosterState.FROZEN
@@ -214,6 +216,7 @@ def test_scheduled_start_uses_the_setup_committed_before_the_roster_lock(authent
             school_list_lock()
             started = pool.submit(start)
             assert taking_lock.wait(3)
+            open_event.close()
             successor.open()
             Team.objects.all().update(is_active=False)
             Team.objects.filter(team_number=4).update(is_active=True)
@@ -269,6 +272,34 @@ def test_first_start_commits_before_network_and_stop_and_restart_keep_the_same_r
     assert run_competition_to_completion(True, "discord:admin").outcome is RunOutcome.COMPLETE
     open_event.refresh_from_db()
     assert open_event.roster_state == Event.RosterState.FROZEN
+
+
+@pytest.mark.parametrize("actor", ["web:admin", "timer"])
+def test_an_empty_open_event_cannot_start_until_a_school_has_an_active_slot(authentik, config, actor):
+    from registration.services import open_event_for_roster, set_team_school
+
+    Team.objects.all().set_active(False)
+    season = Season.objects.create(name="Test season", year=2026, is_active=True)
+    event = Event.objects.create(season=season, name="Upcoming", event_type="invitational", date=timezone.localdate())
+    open_event_for_roster(event.pk, event.updated_at.isoformat(), "gold_admin")
+    planned = current_timer_plan(timezone.now()) if actor == "timer" else None
+    if actor == "timer":
+        assert isinstance(planned, Attempt)
+
+    result = drain(run_competition(True, actor, planned))
+
+    assert result.error.startswith("No active team slots")
+    authentik.set_application_enabled.assert_not_called()
+    event.refresh_from_db()
+    assert event.roster_state == Event.RosterState.SETUP
+    assert not CompetitionConfig.get_config().applications_enabled
+    team = Team.objects.get(team_number=1)
+    set_team_school(team, "Example School", contact_email="coach@example.test")
+    Team.objects.filter(pk=team.pk).set_active(True)
+
+    assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
+    event.refresh_from_db()
+    assert event.roster_state == Event.RosterState.FROZEN
 
 
 def test_start_freezes_an_already_running_setup_event_with_scores(authentik, config, open_event):

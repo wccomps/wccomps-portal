@@ -8,7 +8,7 @@ from scoring.models import ServiceScore
 
 from core.models import CompetitionConfig, QueuedAnnouncement, QueuedTask
 from core.services.competition import run_lock
-from registration.models import Event, EventTeamAssignment, School, Season
+from registration.models import Event, EventRosterLockedError, EventTeamAssignment, School, Season
 from registration.services import ImportBlockedError, open_event_for_roster, set_team_school
 from team.models import SchoolInfo, Team
 
@@ -34,6 +34,9 @@ def test_gold_post_opens_an_empty_event_and_fences_cleanup_to_it(client, gold_te
     url = reverse("registration_event_open", args=[target.pk])
     assert client.get(url).status_code == 405
     assert Event.objects.open() is None
+    page = client.get(reverse("registration_event_detail", args=[target.pk])).content.decode()
+    assert "cleanup of earlier events" in page
+    assert "delete team accounts and files" in page
 
     response = client.post(url, {"revision": target.updated_at.isoformat()})
 
@@ -94,6 +97,15 @@ def test_a_stale_or_occupied_target_does_not_open_or_queue_cleanup(target, block
     assert QueuedAnnouncement.objects.filter(pk=announcements.pk).exists()
     if blocker == "school list":
         assert SchoolInfo.objects.get(team=team).school_name == "Example University"
+
+
+def test_open_does_not_replace_another_event_even_in_setup(target):
+    current = _event(target.season, "Current", is_active=True)
+
+    with pytest.raises(EventRosterLockedError, match="Close or cancel it"):
+        target.open()
+
+    assert Event.objects.open() == current
 
 
 @pytest.mark.django_db(transaction=True)

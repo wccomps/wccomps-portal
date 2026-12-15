@@ -1,6 +1,7 @@
 """The competition page's Close Out Event: typed confirmation, streamed progress, and the module it shows."""
 
 import json
+import re
 from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
@@ -234,8 +235,10 @@ def test_eventless_recovery_requires_review_of_the_roster_at_the_chosen_event(cl
     _team_with_school()
 
     assert not _check(client).json()["preview"]
-    page = _check(client, target.pk).json()
+    assert not _check(client, target.pk).json()["preview"]
+    page = _check(client, target.pk, revision=_shown_revision(client, target)).json()
     assert page["preview"] and page["roster_confirmation"] == "schools verified"
+    assert page["recovery_event"] == "Invitational 1 (2026) — Oct. 3, 2026"
     [card] = page["selected"]
     assert card.startswith("School 1 (Team 1): Rank 1,")
     for event, confirm, reason in (
@@ -257,20 +260,40 @@ def test_eventless_recovery_requires_review_of_the_roster_at_the_chosen_event(cl
     assert not ServiceScore.objects.exists()
 
 
-def test_a_recovery_preview_cannot_close_an_event_opened_since_the_preview(client):
+@pytest.mark.parametrize("opened_target", [True, False])
+def test_a_recovery_preview_cannot_close_an_event_opened_since_the_preview(client, opened_target):
     target = _recovery_event(_season())
     _team_with_school()
-    preview = _check(client, target.pk).json()["preview"]
-    event = _recovery_event(target.season, "Unexpected", is_active=True)
+    revision = _shown_revision(client, target)
+    preview = _check(client, target.pk, revision=revision).json()["preview"]
+    assert preview
+    event = target if opened_target else _recovery_event(target.season, "Unexpected")
+    event.open()
 
+    assert not _check(client, target.pk, revision=revision).json()["preview"]
     lines = _close_out(client, event=target.pk, confirm="schools verified", preview=preview)
 
-    assert lines[-1] == {
-        "done": True,
-        "success": False,
-        "message": "Invitational 1 (2026) is no longer open. Reload the page.",
-    }
+    assert not lines[-1]["success"]
     _assert_nothing_happened(event)
+
+
+@pytest.mark.parametrize(("field", "value"), [("name", "Renamed invitational"), ("date", date(2026, 11, 9))])
+def test_recovery_refuses_an_event_edited_before_preview_or_confirm(client, field, value):
+    target = _recovery_event(_season())
+    _team_with_school()
+    revision = _shown_revision(client, target)
+    preview = _check(client, target.pk, revision=revision).json()["preview"]
+    assert preview
+
+    setattr(target, field, value)
+    target.save(update_fields=[field, "updated_at"])
+
+    stale = _check(client, target.pk, revision=revision).json()
+    assert not stale["preview"] and "event changed" in stale["problem"]
+    done = _close_out(client, event=target.pk, confirm="schools verified", preview=preview)[-1]
+    assert not done["success"] and "preview changed" in done["message"]
+    _assert_nothing_happened()
+    assert not target.team_assignments.exists()
 
 
 def _page(client):
@@ -310,7 +333,7 @@ def test_recovery_offers_only_unused_events_in_the_active_season(client):
 
     assert BUTTON in page
     assert 'id="close_out_event"' in page
-    assert f'<option value="{suitable.pk}">Invitational 1 (2026)' in page
+    assert re.search(rf'<option value="{suitable.pk}" data-revision="[0-9a-f]+">Invitational 1 \(2026\)', page)
     assert "Frozen historic event" not in page and "Earlier season event" not in page
 
 
@@ -335,10 +358,16 @@ def test_the_pages_no_longer_offer_finalize_clear_or_cleanup(client):
         assert gone not in page
 
 
-def _check(client, event=None):
+def _shown_revision(client, event):
+    return re.search(rf'<option value="{event.pk}" data-revision="([^"]+)"', _page(client))[1]
+
+
+def _check(client, event=None, *, revision=None):
     data = {"action": "close_out_check"}
     if event is not None:
         data["event"] = event
+    if revision is not None:
+        data["revision"] = revision
     return client.post(reverse("admin_competition_action"), data)
 
 

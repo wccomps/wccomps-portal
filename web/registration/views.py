@@ -37,6 +37,7 @@ from .models import (
     normalize_school_name,
 )
 from .services import (
+    OPENING_CLEANUP_WARNING,
     ORPHANED_SCORE_ADVICE,
     EventKeptError,
     ImportBlockedError,
@@ -471,6 +472,7 @@ def event_detail(request: HttpRequest, event_id: int) -> HttpResponse:
         "can_open": can_open,
         "open_problem": open_for_roster_problem(event, event_stage()) if can_open else "",
         "event_revision": event.updated_at.isoformat(),
+        "opening_cleanup_warning": OPENING_CLEANUP_WARNING,
         "has_archive": EventArchive.objects.filter(event=event, close_out_data__isnull=False).exists(),
         "has_retained_archive": EventArchive.objects.filter(event=event, data__isnull=False).exists(),
     }

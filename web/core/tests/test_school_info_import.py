@@ -7,6 +7,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client
 from django.urls import reverse
 from registration.models import Event
+from registration.services import SchoolChange, set_team_school
 
 from core.tests.form_html import field_error
 from team.models import SchoolInfo, Team
@@ -78,11 +79,62 @@ def test_replace_refuses_to_change_activation_after_the_preview_is_stale(client,
 
     response = _confirm(client)
 
-    assert b"The active team slots changed since the preview. Upload the file again." in response.content
+    assert b"changed since the preview" in response.content
     assert dict(Team.objects.values_list("team_number", "is_active")) == before
     assert not SchoolInfo.objects.exists()
     event.refresh_from_db()
     assert not event.is_active
+
+
+def test_a_second_replace_preview_cannot_undo_the_first_at_the_same_open_event(client):
+    team = Team.objects.create(team_number=1, team_name="BlueTeam01", is_active=True)
+    event = _season_and_event(active=True)
+    set_team_school(team, "Example University", contact_email="coach@example.edu")
+    url = reverse("school_info_import")
+    tokens = []
+    for email in ("first@example.edu", "second@example.edu"):
+        csv = SimpleUploadedFile("schools.csv", f"school_name,contact_email\nExample University,{email}\n".encode())
+        preview = client.post(url, {"upload": "true", "csv_file": csv, "event": event.pk})
+        tokens.append(preview.context["preview_data"]["token"])
+
+    first, second = tokens
+    client.post(url, {"confirm": "true", "preview": first})
+    assert SchoolInfo.objects.get(team=team).contact_email == "first@example.edu"
+
+    stale = client.post(url, {"confirm": "true", "preview": second})
+    assert b"changed since the preview" in stale.content
+    assert SchoolInfo.objects.get(team=team).contact_email == "first@example.edu"
+
+
+@pytest.mark.parametrize("updated_field", ["contact_email", "secondary_email", "school_name", "password"])
+def test_replace_binds_contact_and_school_edits_but_not_the_packet_password(client, updated_field):
+    team = Team.objects.create(team_number=1, team_name="BlueTeam01", is_active=True)
+    event = _season_and_event(active=True)
+    set_team_school(team, "Original University", contact_email="coach@example.edu")
+    csv = SimpleUploadedFile("schools.csv", b"school_name,contact_email\nReplacement University,new@example.edu\n")
+    client.post(reverse("school_info_import"), {"upload": "true", "csv_file": csv, "event": event.pk})
+
+    new_name = "Renamed University" if updated_field == "school_name" else "Original University"
+    if updated_field == "password":
+        SchoolInfo.objects.filter(team=team).update(password="changed-fixture-password")
+    else:
+        set_team_school(
+            team,
+            new_name,
+            contact_email="edited@example.edu" if updated_field == "contact_email" else "coach@example.edu",
+            secondary_email="other@example.edu" if updated_field == "secondary_email" else "",
+            change=SchoolChange.RENAME if updated_field == "school_name" else SchoolChange.UNSPECIFIED,
+        )
+
+    result = _confirm(client)
+
+    info = SchoolInfo.objects.get(team=team)
+    if updated_field == "password":
+        assert info.school_name == "Replacement University" and not info.password
+    else:
+        assert b"changed since the preview" in result.content
+        assert info.school_name == new_name
+        assert event.team_assignments.get(team=team).school == info.school
 
 
 def test_confirm_after_the_upload_expired_says_so(client):

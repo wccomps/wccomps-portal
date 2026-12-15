@@ -271,6 +271,8 @@ document.addEventListener('alpine:init', () => {
         csvContent: '',
         openEvent: '{{ panel.stage.event.pk|default_if_none:"" }}',
         closeOutTarget: '{{ panel.stage.event.pk|default_if_none:"" }}',
+        closeOutRevision: '',
+        closeOutRecoveryEvent: '',
         closeOutOffered: {{ can_close_out|yesno:"true,false" }},
         closeOutChecking: false,
         closeOutCheckFailed: false,
@@ -310,6 +312,7 @@ document.addEventListener('alpine:init', () => {
 
         selectCloseOutEvent(e) {
             this.closeOutTarget = e.target.value;
+            this.closeOutRevision = e.target.selectedOptions[0]?.dataset.revision || '';
             this.checkCloseOut();
         },
 
@@ -321,12 +324,15 @@ document.addEventListener('alpine:init', () => {
             if (!this.closeOutTarget) return;
             this.closeOutChecking = true;
             try {
-                const result = await wcPost(actionUrl, { action: 'close_out_check', event: this.closeOutTarget });
+                const result = await wcPost(actionUrl, {
+                    action: 'close_out_check', event: this.closeOutTarget, revision: this.closeOutRevision,
+                });
                 if (result.success && result.event === this.openEvent) {
                     this.closeOutProblem = result.problem;
                     this.closeOutFixes = result.fixes;
                     this.closeOutWarnings = result.warnings;
                     this.closeOutPreview = result.preview;
+                    this.closeOutRecoveryEvent = result.recovery_event;
                     this.closeOutSelected = result.selected;
                     this.closeOutRosterConfirmation = result.roster_confirmation;
                     this.closeOutHeading = result.heading;

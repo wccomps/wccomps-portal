@@ -10,6 +10,7 @@ from django.db import transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, JsonResponse, StreamingHttpResponse
 from django.shortcuts import render
 from django.urls import reverse
+from django.utils.formats import date_format
 from django.views.decorators.http import require_POST
 from registration.close_out_checks import close_out_warnings
 from registration.models import Event
@@ -24,6 +25,7 @@ from registration.services import (
     close_out_event,
     close_out_problem,
     close_out_target_problem,
+    recovery_event_revision,
     recovery_events,
 )
 from registration.stage import EventStage, event_stage
@@ -285,9 +287,18 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
             target_form = CloseOutTargetForm(request.POST)
             if target_form.is_valid():
                 recovery_target = cast(Event, target_form.cleaned_data["event"])
-                problem = close_out_target_problem(recovery_target, stage)
+                if request.POST.get("revision") != recovery_event_revision(recovery_target):
+                    problem = "This event changed since the page loaded. Reload the page to review it."
+                else:
+                    problem = close_out_target_problem(recovery_target, stage)
             else:
                 problem = str(target_form.errors["event"][0])
+        elif (
+            not problem
+            and stage.event
+            and (request.POST.get("revision") or request.POST.get("event") not in (None, str(stage.event.pk)))
+        ):
+            problem = "The open event changed. Reload the page before reviewing Close Out."
         if not problem:
             try:
                 capture = close_out_capture(stage.event)
@@ -321,6 +332,9 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
             "warnings": warnings,
             "event": str(stage.event.pk) if stage.event else "",
             "preview": preview,
+            "recovery_event": (
+                f"{recovery_target} — {date_format(recovery_target.date)}" if preview and recovery_target else ""
+            ),
             "selected": selected,
             "roster_confirmation": (
                 CloseOutForm.ROSTER_CONFIRMATION
@@ -421,7 +435,7 @@ def _close_out_context(stage: EventStage) -> dict[str, object]:
         refusal = "No unused event in the active season. Set up the event this competition was played for on Seasons."
     return {
         "close_out_check_failed": CLOSE_OUT_CHECK_FAILED,
-        "recovery_events": targets,
+        "recovery_events": [(event, recovery_event_revision(event)) for event in targets],
         "can_close_out": not refusal,
         "close_out_refusal": refusal,
     }

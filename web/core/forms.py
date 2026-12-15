@@ -101,7 +101,7 @@ class CancelEventForm(TypedConfirmForm):
 
 class CloseOutTargetForm(forms.Form):
     event = forms.ModelChoiceField(
-        queryset=Event.objects.all(),
+        queryset=Event.objects.select_related("season"),
         error_messages={
             "required": "Choose the event these results belong to.",
             "invalid_choice": "That event no longer exists. Reload the page.",
@@ -110,8 +110,6 @@ class CloseOutTargetForm(forms.Form):
 
 
 class CloseOutForm(TypedConfirmForm, CloseOutTargetForm):
-    """The existing event that will receive the reviewed results."""
-
     ROSTER_CONFIRMATION = "schools verified"
 
     preview = forms.RegexField(

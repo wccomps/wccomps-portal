@@ -378,9 +378,11 @@ Quotient's `event.conf` as `QUOTIENT_USERNAME` and `QUOTIENT_PASSWORD`.
 
 Set up the season and event under **Seasons** first. On the event page choose **Open Event for Roster Setup** to
 assign approved registrations or add schools manually without a CSV. This opens the roster, not the competition;
-it does not turn public registration on or off. If the previous school list remains, review and clear it explicitly
-with **Clear All** on **School Information**, or choose **Import schools from CSV** and **Replace** for the next
-existing event.
+it does not turn public registration on or off. Opening queues Discord and Nextcloud cleanup where configured,
+which can delete earlier team channels, roles, accounts and files. Preserve needed files before opening.
+If the previous school list remains, use **Export CSV** on **School Information** to review the full list,
+including inactive slots, before using **Clear All**. Or choose **Import schools from CSV** and **Replace**
+for the next existing event.
 Use **Add** to give late schools free slots in the open event without moving schools already assigned.
 
 For a stopped event, open **Competition → Before you close out**. Review the listed saved cards (or the current

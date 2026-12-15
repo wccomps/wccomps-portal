@@ -4,7 +4,7 @@ import pytest
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from registration.models import EventTeamAssignment, School
-from registration.services import SchoolListRow, import_school_list
+from registration.services import SchoolListRow, import_school_list, school_list_revision
 
 from team.forms import parse_csv_file, validate_csv_data
 from team.models import SchoolInfo, Team
@@ -356,9 +356,8 @@ class TestCSVValidation:
         assert len(result["errors"]) == 0
         assert sorted(row.team_number for row, _ in result["teams_to_create"]) == [1, 2]
 
-    def test_validate_uses_teams_one_to_n_and_reports_what_it_replaces(self) -> None:
-        """The CSV is the whole school list: teams 1..N regardless of state, existing info replaced."""
-        for i in range(1, 5):
+    def test_validate_uses_the_lowest_existing_team_numbers_and_reports_what_it_replaces(self) -> None:
+        for i in (1, 3, 5, 7):
             Team.objects.create(team_name=f"Team {i}", team_number=i, is_active=i == 1)
         SchoolInfo.objects.create(
             team=Team.objects.get(team_number=1), school=School.for_name("Old"), contact_email="o@x.edu"
@@ -367,9 +366,9 @@ class TestCSVValidation:
         result = validate_csv_data([_row("University One"), _row("University Two"), _row("University Three")])
 
         assert result["errors"] == []
-        assert sorted(row.team_number for row, _ in result["teams_to_create"]) == [1, 2, 3]
+        assert sorted(row.team_number for row, _ in result["teams_to_create"]) == [1, 3, 5]
         assert "Replaces the 1 existing school record(s)." in result["warnings"]
-        assert "Activates team(s) 2, 3." in result["warnings"]
+        assert "Activates team(s) 3, 5." in result["warnings"]
 
     def test_validate_not_enough_teams(self, setup_teams: list[Team]) -> None:
         result = validate_csv_data([_row(f"University {i}") for i in range(6)])
@@ -439,7 +438,7 @@ class TestCSVImport:
         ]
 
         event = _open_event()
-        result = import_school_list(event, teams_to_create, "testuser")
+        result = import_school_list(event, teams_to_create, "testuser", reviewed_roster=school_list_revision(event))
 
         assert result["created"] == 2
 
@@ -470,6 +469,7 @@ class TestCSVImport:
             event,
             [_list_row("University One", teams[0]), _list_row("University Two", teams[1])],
             "gold",
+            reviewed_roster=school_list_revision(event),
         )
 
         assert result == {"created": 2, "activated": 1, "deactivated": 1}
@@ -487,7 +487,10 @@ class TestTeamNamesReset:
         renamed = Team.objects.create(team_name="Old Shortname", team_number=1)
         untouched_slot = Team.objects.create(team_name="Old Shortname", team_number=2)
 
-        import_school_list(_open_event(), [_list_row("Example University", renamed)], "gold")
+        event = _open_event()
+        import_school_list(
+            event, [_list_row("Example University", renamed)], "gold", reviewed_roster=school_list_revision(event)
+        )
 
         renamed.refresh_from_db()
         untouched_slot.refresh_from_db()
@@ -526,7 +529,9 @@ class TestImportOpensEvent:
         new = self._event(season, "New")
         teams = list(Team.objects.order_by("team_number"))
 
-        import_school_list(new, [_list_row("University One", teams[0])], "gold")
+        import_school_list(
+            new, [_list_row("University One", teams[0])], "gold", reviewed_roster=school_list_revision(new)
+        )
 
         assert list(Event.objects.filter(is_active=True)) == [new]
         assert EventTeamAssignment.objects.get(event=new).school.name == "University One"
@@ -536,9 +541,13 @@ class TestImportOpensEvent:
 
         event = self._event(season, "Invitational", active=True)
         teams = list(Team.objects.order_by("team_number"))
-        import_school_list(event, [_list_row("University One", teams[0])], "gold")
+        import_school_list(
+            event, [_list_row("University One", teams[0])], "gold", reviewed_roster=school_list_revision(event)
+        )
 
-        import_school_list(event, [_list_row("University One", teams[1])], "gold")
+        import_school_list(
+            event, [_list_row("University One", teams[1])], "gold", reviewed_roster=school_list_revision(event)
+        )
 
         assignment = EventTeamAssignment.objects.get(event=event)
         assert assignment.team == teams[1]

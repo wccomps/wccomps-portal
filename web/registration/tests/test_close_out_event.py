@@ -31,6 +31,7 @@ from registration.services import (
     close_out_event,
     import_problem,
     import_school_list,
+    school_list_revision,
     set_team_school,
 )
 from registration.stage import Stage, event_stage
@@ -527,7 +528,7 @@ def test_clearing_unrecorded_scores_after_a_close_out_keeps_the_schedule_and_let
     assert details["ticket_counters_reset"] == 1
     assert EventResult.objects.filter(event=event).count() == 2
     rows = [SchoolListRow(team_number=2, school_name="Example University", contact_email="c@example.edu")]
-    import_school_list(new, rows, "gold")
+    import_school_list(new, rows, "gold", reviewed_roster=school_list_revision(new))
     assert Event.objects.open().name == "Qual"
 
 
@@ -592,7 +593,7 @@ def test_after_a_close_out_a_replace_import_opens_the_next_event(event):
     rows = [SchoolListRow(team_number=2, school_name="Example University", contact_email="c@example.edu")]
 
     assert import_problem(new) == ""
-    import_school_list(new, rows, "gold")
+    import_school_list(new, rows, "gold", reviewed_roster=school_list_revision(new))
 
     opened = Event.objects.open()
     assert opened.name == "Qual"

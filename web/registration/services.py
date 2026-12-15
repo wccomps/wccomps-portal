@@ -50,7 +50,6 @@ from team.models import (
     DiscordLink,
     SchoolInfo,
     Team,
-    active_team_numbers,
     default_team_name,
     single_account,
     team_username,
@@ -594,6 +593,13 @@ def open_for_roster_problem(event: Event, stage: EventStage) -> str:
     return ""
 
 
+OPENING_CLEANUP_WARNING = (
+    "Opening queues cleanup of earlier events’ Discord team channels and roles, if Discord is configured. "
+    "If Nextcloud is configured when cleanup runs, it can delete team accounts and files. "
+    "Preserve any needed files before opening. Earlier queued announcements are discarded."
+)
+
+
 def _open_for_roster(event: Event, actor: str) -> None:
     event.open()
     queue_team_reconcile(actor, event.pk)
@@ -672,19 +678,34 @@ class SchoolListRow:
     notes: str = ""
 
 
+def school_list_revision(event: Event) -> str:
+    """Bind Replace to the slots, school list and event assignments it will overwrite, never to passwords."""
+    slots = Team.objects.order_by("pk").values_list("pk", "team_number", "is_active", "team_name")
+    schools = SchoolInfo.objects.order_by("pk").values_list(
+        "pk", "team_id", "school_id", "school__name", "contact_email", "secondary_email", "notes"
+    )
+    assignments = (
+        EventTeamAssignment.objects.filter(event_id=event.pk)
+        .order_by("pk")
+        .values_list("pk", "team_id", "school_id", "school__name", "registration_id")
+    )
+    payload = json.dumps([event.pk, list(slots), list(schools), list(assignments)])
+    return salted_hmac("replace-school-list-preview", payload, algorithm="sha256").hexdigest()
+
+
 def import_school_list(
-    event: Event, rows: list[SchoolListRow], updated_by: str, *, reviewed_active: list[int] | None = None
+    event: Event, rows: list[SchoolListRow], updated_by: str, *, reviewed_roster: str
 ) -> dict[str, int]:
     """Replace the school list and open the event, unless a start or stop is in flight."""
     with run_lock() as no_run:
         if not no_run:
             raise ImportBlockedError("A competition start or stop is running. Import when it finishes.")
-        return _import_school_list(event, rows, updated_by, reviewed_active)
+        return _import_school_list(event, rows, updated_by, reviewed_roster)
 
 
 @transaction.atomic
 def _import_school_list(
-    event: Event, rows: list[SchoolListRow], updated_by: str, reviewed_active: list[int] | None
+    event: Event, rows: list[SchoolListRow], updated_by: str, reviewed_roster: str
 ) -> dict[str, int]:
     """Replace the roster under the school list lock; opening also queues cleanup of earlier team channels."""
     school_list_lock()
@@ -695,8 +716,8 @@ def _import_school_list(
     if problem := import_problem(event):
         raise ImportBlockedError(problem)
     event = _lock_import_target(event)
-    if reviewed_active is not None and active_team_numbers() != reviewed_active:
-        raise ImportBlockedError("The active team slots changed since the preview. Upload the file again.")
+    if not constant_time_compare(reviewed_roster, school_list_revision(event)):
+        raise ImportBlockedError("The school list or team slots changed since the preview. Upload the file again.")
     teams = _import_teams(rows)
     opening = not event.is_active
     if opening:
@@ -918,6 +939,11 @@ def recovery_events(stage: EventStage) -> list[Event]:
     )
 
 
+def recovery_event_revision(event: Event) -> str:
+    identity = json.dumps([event.pk, event.updated_at.isoformat(), str(event), event.date.isoformat()])
+    return salted_hmac("close-out-recovery-event", identity, algorithm="sha256").hexdigest()
+
+
 def close_out_target_problem(target: Event, stage: EventStage) -> str:
     if stage.event is not None:
         return _stale_target(target, stage)
@@ -1025,7 +1051,7 @@ def close_out_event(target: Event, actor: str, *, preview: str, roster_reviewed:
 
 
 def _assign_school_list(event: Event) -> None:
-    """Record each school on the list as holding its team at the new event; the list itself stays as it is."""
+    """Copy the live school list into the recovery event's assignments without changing the list."""
     EventTeamAssignment.objects.bulk_create(
         EventTeamAssignment(event=event, school_id=school_id, team_id=team_id)
         for school_id, team_id in SchoolInfo.objects.values_list("school_id", "team_id")
@@ -1152,7 +1178,7 @@ class CloseOutCapture:
             warnings = close_out_warnings(event, self)
         payload = [
             (event.pk, event.updated_at.isoformat()) if event else None,
-            (recovery_target.pk, recovery_target.updated_at.isoformat()) if recovery_target else None,
+            recovery_event_revision(recovery_target) if recovery_target else None,
             self.saved,
             self.roster_unlocked,
             self.roster,

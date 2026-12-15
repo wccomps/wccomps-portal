@@ -21,7 +21,7 @@ from registration.models import (
     School,
     Season,
 )
-from registration.services import current_snapshots
+from registration.services import current_snapshots, set_team_school
 from registration.tests.shown import legacy_bulk_receipt
 from scoring.models import (
     InjectScore,
@@ -121,6 +121,38 @@ def _legacy_zip(event):
     with ZipFile(buffer, "w") as archive:
         archive.writestr("original.txt", "Synthetic retained capture")
     return EventArchive.objects.create(event=event, data=buffer.getvalue())
+
+
+@pytest.mark.browser
+def test_recovery_shows_the_reviewed_event_and_requires_reload_after_its_date_changes(
+    gold_team_user, live_server, pw_browser
+):
+    season = Season.objects.create(name="Synthetic season", year=2030, is_active=True)
+    event = Event.objects.create(season=season, name="Synthetic event", date=date(2030, 1, 1))
+    team = Team.objects.create(team_name="Example blue team", team_number=1, is_active=True)
+    set_team_school(team, "Example University", contact_email="coach@example.test")
+    ServiceScore.objects.create(team=team, service_points=100)
+
+    with create_session_context(pw_browser, live_server, gold_team_user) as context:
+        context.route(
+            "**/*",
+            lambda route: route.continue_() if route.request.url.startswith(live_server.url + "/") else route.abort(),
+        )
+        page = context.new_page()
+        page.goto(live_server.url + reverse("admin_competition"))
+        event.date = date(2030, 1, 2)
+        event.save(update_fields=["date", "updated_at"])
+
+        page.get_by_label("Event played").select_option(str(event.pk))
+        expect(page.get_by_text("This event changed since the page loaded.", exact=False)).to_be_visible()
+        close = page.get_by_role("button", name="Close Out Event", exact=True)
+        expect(close).to_be_disabled()
+        page.reload()
+        page.get_by_label("Event played").select_option(str(event.pk))
+        reviewed = page.get_by_role("strong").filter(has_text="Synthetic event (Synthetic season) — Jan. 2, 2030")
+        expect(reviewed).to_be_visible()
+        expect(page.get_by_text("Example University (Team 1): Rank 1,", exact=False)).to_be_visible()
+        expect(close).to_be_enabled()
 
 
 @pytest.mark.browser

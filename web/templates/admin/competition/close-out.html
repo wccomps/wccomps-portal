@@ -17,8 +17,8 @@
                         @change="selectCloseOutEvent"
                         :disabled="closeOutTargetLocked">
                     <option value="">Choose the event played</option>
-                    {% for event in recovery_events %}
-                        <option value="{{ event.pk }}">{{ event }} — {{ event.date }}</option>
+                    {% for event, revision in recovery_events %}
+                        <option value="{{ event.pk }}" data-revision="{{ revision }}">{{ event }} — {{ event.date }}</option>
                     {% endfor %}
                 </select>
             </c-form_field>
@@ -58,6 +58,9 @@
         <template x-if="closeOutPreview">
             <div>
                 <h3 x-text="closeOutHeading"></h3>
+                <template x-if="closeOutRecoveryEvent">
+                    <p>Event played: <strong x-text="closeOutRecoveryEvent"></strong></p>
+                </template>
                 <template x-if="closeOutRosterConfirmation">
                     <p>
                         The roster was not locked. Before closing out, verify that the live scores belong to the school

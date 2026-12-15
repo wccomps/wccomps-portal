@@ -46,6 +46,7 @@
                     <p class="help-text">{{ open_problem }}</p>
                 {% else %}
                     <p>Open this event to set its roster. This does not start the competition or change public registration.</p>
+                    <c-alert variant="warning">{{ opening_cleanup_warning }}</c-alert>
                     <c-form action="{% url 'registration_event_open' event_id=event.id %}" class="mb-20">
                         {% csrf_token %}
                         <input type="hidden" name="revision" value="{{ event_revision }}">
