@@ -21,6 +21,7 @@ def _stage(stage, *, running=False, packets_sent=False, scorecard_coverage_compl
         closed_out_before=False,
         packets_sent=packets_sent,
     )
+    reading.__dict__["scorecard_coverage_complete"] = scorecard_coverage_complete
     return reading
 
 
