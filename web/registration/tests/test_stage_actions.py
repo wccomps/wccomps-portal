@@ -11,7 +11,7 @@ from registration.stage import ACTIONS, Action, EventStage, Stage, event_stage
 from team.models import Team
 
 
-def _stage(stage, *, running=False, packets_sent=False, scorecard_mail_recorded=False):
+def _stage(stage, *, running=False, packets_sent=False, scorecard_coverage_complete=False):
     event = Event(name="Inv", season=Season(name="2026", year=2026)) if stage in (Stage.READY, Stage.PLAYED) else None
     reading = EventStage(
         stage=stage,
@@ -21,7 +21,6 @@ def _stage(stage, *, running=False, packets_sent=False, scorecard_mail_recorded=
         closed_out_before=False,
         packets_sent=packets_sent,
     )
-    reading.__dict__["scorecard_mail_recorded"] = scorecard_mail_recorded
     return reading
 
 
@@ -34,9 +33,9 @@ def _stage(stage, *, running=False, packets_sent=False, scorecard_mail_recorded=
         (Stage.READY, {"packets_sent": True, "running": True}, Action.STOP),
         (Stage.PLAYED, {"running": True}, Action.STOP),
         (Stage.PLAYED, {}, Action.FINISH),
-        (Stage.PLAYED, {"scorecard_mail_recorded": True}, Action.CLOSE_OUT),
+        (Stage.PLAYED, {"scorecard_coverage_complete": True}, Action.CLOSE_OUT),
         (Stage.UNRECORDED, {}, Action.CLOSE_OUT),
-        (Stage.UNRECORDED, {"scorecard_mail_recorded": True}, Action.CLOSE_OUT),
+        (Stage.UNRECORDED, {"scorecard_coverage_complete": True}, Action.CLOSE_OUT),
         (Stage.LEFTOVERS, {}, Action.CLEAR),
         (Stage.IDLE, {"running": True}, Action.STOP),
     ],
@@ -93,5 +92,5 @@ def test_an_eventless_bulk_record_does_not_identify_the_competition():
     )
 
     stage = event_stage()
-    assert not stage.scorecard_mail_recorded
+    assert not stage.scorecard_coverage_complete
     assert stage.next_action == Action.CLOSE_OUT

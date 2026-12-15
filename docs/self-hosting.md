@@ -550,9 +550,15 @@ Finish and Close Out count earlier delivery receipts for the same event, school,
 An unsuccessful or canceled resend doesn't erase earlier delivery. A receipt doesn't identify the version
 sent or resolve an uncertain or unfinished submission.
 Earlier bulk totals remain in the audit log but no longer count toward Finish or the Close Out preview.
-Before upgrading, reconcile any open event with only bulk totals against per-address relay records.
-An explicit authentication refusal pauses new submissions for
-that event; work already submitted may still finish. Fix the worker or relay configuration before resuming.
+If an open event has only bulk totals, pause bulk sends and reconcile against the relay before upgrading.
+Gold can settle existing attempts, not import earlier mail. For a verified delivery, a trusted deployment
+operator can use a reviewed data migration to record `legacy_scorecard_delivered` in the audit log. Match
+the event, school, original team number and exact SMTP address to a `ScorecardRecipient`. Use that row's
+ID as the `scorecard_recipient` target and the numeric event ID in `details.event`. Keep the source and
+message digests for audit. Verify the result in Scorecard Delivery. Leave uncertain addresses unknown.
+
+An explicit authentication refusal pauses new submissions for that event; work already submitted may still
+finish. Fix the worker or relay configuration before resuming.
 If a paused destination is no longer correct, cancel that paused attempt before resuming eligible deliveries.
 
 ### Error alerts

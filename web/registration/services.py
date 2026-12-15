@@ -59,8 +59,6 @@ from .models import (
     normalize_school_name,
 )
 from .stage import (
-    EVENT_CLOSED_OUT,
-    LEFTOVER_DATA_CLEARED,
     Action,
     EventStage,
     ScoringEvidenceBusyError,
@@ -991,7 +989,7 @@ def close_out_event(target: Event | NewEvent, actor: str, *, preview: str, roste
             # Committed with the close-out, so the bot never tears Discord down for a close-out that rolled back
             queue_team_reconcile(actor, None)
             AuditLog.objects.create(
-                action=EVENT_CLOSED_OUT,
+                action="event_closed_out",
                 admin_user=actor,
                 target_entity="event",
                 target_id=event.pk,
@@ -1257,7 +1255,7 @@ def _clear_leftover_data(actor: str) -> WipedData:
     with _locked_transition(clear_leftovers_problem) as (config, _):
         wiped = wipe_competition_data()
         AuditLog.objects.create(
-            action=LEFTOVER_DATA_CLEARED,
+            action="leftover_data_cleared",
             admin_user=actor,
             target_entity="competition_config",
             target_id=config.pk,

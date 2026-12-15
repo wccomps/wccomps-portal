@@ -17,10 +17,6 @@ from ticketing.models import Ticket
 
 from .models import Event, EventArchive
 
-# The audit actions Close Out Event and Clear leftover data record: no live data from before either is left
-EVENT_CLOSED_OUT = "event_closed_out"
-LEFTOVER_DATA_CLEARED = "leftover_data_cleared"
-
 
 class Stage(StrEnum):
     IDLE = "idle"
@@ -189,7 +185,7 @@ class EventStage:
     archive_problem: str = ""
 
     @cached_property
-    def scorecard_mail_recorded(self) -> bool:
+    def scorecard_coverage_complete(self) -> bool:
         if not self.played or self.event is None:
             return False
         from scoring.dispatch_coverage import dispatch_coverage
@@ -220,7 +216,7 @@ class EventStage:
             case Action.STOP:
                 return not self.running and self.played
             case Action.FINISH:
-                return self.scorecard_mail_recorded
+                return self.scorecard_coverage_complete
             case Action.CLOSE_OUT | Action.CANCEL | Action.CLEAR:
                 return False
 
