@@ -549,7 +549,9 @@ Do not resend an entire event to recover one uncertain address.
 Finish and Close Out count earlier delivery receipts for the same event, school, slot and current address.
 An unsuccessful or canceled resend doesn't erase earlier delivery. A receipt doesn't identify the version
 sent or resolve an uncertain or unfinished submission.
-Earlier bulk totals are not per-address records. An explicit authentication refusal pauses new submissions for
+Earlier bulk totals remain in the audit log but no longer count toward Finish or the Close Out preview.
+Before upgrading, reconcile any open event with only bulk totals against per-address relay records.
+An explicit authentication refusal pauses new submissions for
 that event; work already submitted may still finish. Fix the worker or relay configuration before resuming.
 If a paused destination is no longer correct, cancel that paused attempt before resuming eligible deliveries.
 

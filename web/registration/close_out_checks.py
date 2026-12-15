@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from orange_team.models import OrangeAssignment
-from scoring.calculator import Standing
 from scoring.models import IncidentReport, InjectScore, OrangeTeamScore, RedTeamScore
 
 from ticketing.models import Ticket
 
 from .models import Event
-from .stage import ScorecardsEmailed
 
 if TYPE_CHECKING:
     from .services import CloseOutCapture
@@ -104,23 +100,6 @@ def close_out_warnings(event: Event | None, capture: CloseOutCapture | None = No
     return warnings
 
 
-def scorecards_fingerprint(event: Event | None, standings: list[Standing] | None = None) -> str:
-    """A hash of every school's scorecard from standings (by default, computed now)."""
-    from .services import current_snapshots
-
-    scorecards = {
-        school_id: (snapshot.standing.team.team_number, snapshot.scorecard)
-        for school_id, snapshot in current_snapshots(event, standings).items()
-    }
-    return _fingerprint(scorecards)
-
-
-def _fingerprint(scorecards: dict[int, tuple[int, dict[str, object]]]) -> str:
-    # Round-trip so int keys become strings: sort_keys raises on a dict mixing int and str keys
-    normalized = json.dumps(json.loads(json.dumps(scorecards)), sort_keys=True)
-    return hashlib.sha256(normalized.encode()).hexdigest()
-
-
 def _scorecard_warnings(event: Event | None, capture: CloseOutCapture | None) -> list[CloseOutWarning]:
     link = "scoring:email_scorecards"
     if event is None:
@@ -137,37 +116,19 @@ def _scorecard_warnings(event: Event | None, capture: CloseOutCapture | None) ->
         if capture is None
         else {(school, score.team_number) for school, (score, _) in capture.cards.items() if score.rank is not None}
     )
-    if (coverage := dispatch_coverage(event, ranked=cohort)) is not None:
-        counts = (
-            (coverage.outstanding, "address still needs delivery review", "addresses still need delivery review"),
-            (coverage.without_address, "team has no scorecard address", "teams have no scorecard address"),
-            (coverage.untracked, "ranked school has no delivery record", "ranked schools have no delivery record"),
-        )
-        warnings = [CloseOutWarning(_sentence(n, one, many), link) for n, one, many in counts if n]
-        if capture is not None and any(
-            versions != {card_fingerprint(score.team_number, card)}
-            for school, (score, card) in capture.cards.items()
-            if score.rank is not None and (versions := coverage.accepted.get(school))
-        ):
-            warnings.append(CloseOutWarning("An accepted scorecard differs from the card being closed out.", link))
-        return warnings
-    saved = capture.saved if capture is not None else event.results.exists()
-    emailed = ScorecardsEmailed.latest(event)
-    if emailed is None:
-        if saved:
-            return []
-        return [CloseOutWarning("No bulk scorecard send is recorded for this event.", link)]
-    warnings = []
-    if failed := emailed.failed:
-        one = "scorecard email failed in the last recorded bulk send"
-        many = "scorecard emails failed in the last recorded bulk send"
-        warnings.append(CloseOutWarning(_sentence(failed, one, many), None if saved else link))
-    if not saved:
-        fingerprint = (
-            scorecards_fingerprint(event)
-            if capture is None
-            else _fingerprint({school: (score.team_number, card) for school, (score, card) in capture.cards.items()})
-        )
-        if emailed.scorecards_hash != fingerprint:
-            warnings.append(CloseOutWarning("The current scorecards differ from the last recorded bulk send.", link))
+    coverage = dispatch_coverage(event, ranked=cohort)
+    if coverage is None:
+        return [CloseOutWarning("No per-address scorecard history is available for this event.", link)]
+    counts = (
+        (coverage.outstanding, "address still needs delivery review", "addresses still need delivery review"),
+        (coverage.without_address, "team has no scorecard address", "teams have no scorecard address"),
+        (coverage.untracked, "ranked school has no delivery record", "ranked schools have no delivery record"),
+    )
+    warnings = [CloseOutWarning(_sentence(n, one, many), link) for n, one, many in counts if n]
+    if capture is not None and any(
+        versions != {card_fingerprint(score.team_number, card)}
+        for school, (score, card) in capture.cards.items()
+        if score.rank is not None and (versions := coverage.accepted.get(school))
+    ):
+        warnings.append(CloseOutWarning("An accepted scorecard differs from the card being closed out.", link))
     return warnings

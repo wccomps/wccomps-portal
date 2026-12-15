@@ -12,7 +12,7 @@ from django.db import IntegrityError, OperationalError, transaction
 from django.db.models import Exists, F, OuterRef, Q, QuerySet
 from django.utils.crypto import constant_time_compare, salted_hmac
 from packets.models import Packet, packets_sent
-from scoring.calculator import Standing, compute_standings
+from scoring.calculator import compute_standings
 from scoring.dispatch import legacy_delivered_recipients
 from scoring.export import CloseOutExport, export_all_zip_bytes
 from scoring.models import IncidentReport, QuotientMetadataCache, ScorecardAttempt, ServiceDetail, ServiceScore
@@ -1015,34 +1015,6 @@ def _assign_school_list(event: Event) -> None:
 
 
 @dataclass(frozen=True)
-class SchoolSnapshot:
-    """A school's current standing and scorecard."""
-
-    standing: Standing
-    scorecard: dict[str, object]
-
-
-def current_snapshots(event: Event | None, standings: list[Standing] | None = None) -> dict[int, SchoolSnapshot]:
-    """Each school assigned at the event (with none, on the school list) whose team is active, by id, with its
-    standing and scorecard from standings (by default, computed now)."""
-    holders = event.team_assignments if event is not None else SchoolInfo.objects
-    return _snapshots(dict(holders.values_list("team_id", "school_id")), standings)
-
-
-def _snapshots(school_by_team: dict[int, int], standings: list[Standing] | None = None) -> dict[int, SchoolSnapshot]:
-    if standings is None:
-        standings = compute_standings()
-    peer_context = build_peer_context(standings)
-    return {
-        school_by_team[standing.team.pk]: SchoolSnapshot(
-            standing, serialize_scorecard(build_scorecard_context(standing, standings, peer_context=peer_context))
-        )
-        for standing in standings
-        if standing.team.pk in school_by_team
-    }
-
-
-@dataclass(frozen=True)
 class TeamFix:
     """A team whose scores Close Out can't keep yet, and what the pages offer to fix it."""
 
@@ -1192,9 +1164,15 @@ def close_out_capture(event: Event | None) -> CloseOutCapture:
         except ValueError as exc:
             raise CloseOutError(str(exc)) from None
     else:
+        standings = compute_standings()
+        peers = build_peer_context(standings)
         cards = {
-            school: (FinalScore.from_standing(card.standing), card.scorecard)
-            for school, card in _snapshots(school_by_team).items()
+            school_by_team[standing.team.pk]: (
+                FinalScore.from_standing(standing),
+                serialize_scorecard(build_scorecard_context(standing, standings, peer_context=peers)),
+            )
+            for standing in standings
+            if standing.team.pk in school_by_team
         }
     roster: list[CloseOutRosterRow] = [
         {

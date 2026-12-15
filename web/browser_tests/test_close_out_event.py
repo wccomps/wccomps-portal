@@ -60,7 +60,7 @@ def test_close_out_requires_typed_roster_review_then_streams_to_done(live_server
             page.get_by_role("link", name="1 inject grade is not approved.").wait_for()
             assert page.get_by_role(
                 "link",
-                name="No bulk scorecard send is recorded for this event.",
+                name="No per-address scorecard history is available for this event.",
             ).is_visible()
 
             page.get_by_text("verify that the live scores belong to the school", exact=False).wait_for()
