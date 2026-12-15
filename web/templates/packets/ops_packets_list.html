@@ -10,36 +10,18 @@
             <c-link href="{% url 'upload_packet' %}" variant="add">Upload New Packet</c-link>
         </c-slot>
     </c-module>
-    <c-fieldset heading="Active Packet">
-        {% if active_packet %}
+    <c-fieldset heading="Draft Packet">
+        {% if draft_packet %}
             <div class="status-bar d-flex items-center gap-10 flex-wrap">
-                <c-badge variant="{{ active_packet.status|badge_variant:'packet' }}">
-                    {{ active_packet.get_status_display }}
+                <c-badge variant="{{ draft_packet.status|badge_variant:'packet' }}">
+                    {{ draft_packet.release_label }}
                 </c-badge>
-                <c-link href="{% url 'packet_detail' active_packet.id %}">{{ active_packet.title }}</c-link>
-                <span class="text-muted">{{ active_packet.filename }} ({{ active_packet.file_size|filesizeformat }})</span>
-                <span class="text-muted">|</span>
-                <span>{{ active_packet.total_distributions }} teams</span>
-                {% if active_packet.sent_count %}
-                    <span class="text-muted">|</span>
-                    <span>{{ active_packet.sent_count }} sent</span>
-                {% endif %}
-                {% if active_packet.pending_count and active_packet.status == "distributing" %}
-                    <span class="text-muted">|</span>
-                    <span class="text-warning">{{ active_packet.pending_count }} pending</span>
-                {% endif %}
-                {% if active_packet.failed_count > 0 %}
-                    <span class="text-muted">|</span>
-                    <span class="text-danger">{{ active_packet.failed_count }} failed</span>
-                {% endif %}
-                {% if active_packet.downloaded_count %}
-                    <span class="text-muted">|</span>
-                    <span>{{ active_packet.downloaded_count }} downloaded</span>
-                {% endif %}
+                <c-link href="{% url 'packet_detail' draft_packet.id %}">{{ draft_packet.title }}</c-link>
+                <span class="text-muted">{{ draft_packet.filename }} ({{ draft_packet.file_size|filesizeformat }})</span>
             </div>
-            {% if active_packet.notes %}<p class="text-muted text-sm mt-10">{{ active_packet.notes }}</p>{% endif %}
+            {% if draft_packet.notes %}<p class="text-muted text-sm mt-10">{{ draft_packet.notes }}</p>{% endif %}
         {% else %}
-            <c-empty_state title="No active packet"
+            <c-empty_state title="No draft packet"
                            description="Upload a packet to distribute to teams" />
         {% endif %}
     </c-fieldset>

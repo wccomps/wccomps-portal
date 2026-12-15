@@ -26,12 +26,13 @@
                 </td>
                 <td>
                     <c-badge variant="{{ packet.status|badge_variant:'packet' }}">
-                        {{ packet.get_status_display }}
+                        {{ packet.release_label }}
                     </c-badge>
                 </td>
                 <td>
-                    <small>{{ packet.sent_count }} sent, {{ packet.downloaded_count }} downloaded
-                        {% if packet.failed_count %}, <span class="text-danger">{{ packet.failed_count }} failed</span>{% endif %}
+                    <small>{{ packet.total_distributions }} teams, {{ packet.downloaded_count }} downloaded{% if packet.send_via_email %},
+                            {{ packet.sent_count }} sent{% if packet.pending_count %}, <span class="text-warning">{{ packet.pending_count }} pending</span>{% endif %}{% if packet.failed_count %}, <span class="text-danger">{{ packet.failed_count }} failed</span>{% endif %}
+                        {% endif %}
                     </small>
                 </td>
                 <td>
@@ -45,7 +46,7 @@
                         <c-no_matches items="packets" href="{% url 'packets_list' %}" />
                     {% else %}
                         <c-empty_state title="No past packets"
-                                       description="Completed or cancelled packets will appear here." />
+                                       description="Released or cancelled packets will appear here." />
                     {% endif %}
                 </td>
             </tr>

@@ -55,15 +55,20 @@ def client(admin_user) -> Client:
 
 def _text(response) -> str:
     assert response.status_code == 200
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", response.content.decode()))
+    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", response.content.decode()))
+    return re.sub(r"\s+,", ",", text)
 
 
-def test_the_packet_list_shows_the_active_and_past_packets_counts(client, packets):
-    text = _text(client.get(reverse("packets_list")))
+def test_released_history_includes_legacy_rows_and_shows_distribution_counts(client, packets):
+    _packet("Still a draft", "draft", [])
+    _packet("No longer available", "cancelled", [])
 
-    for shown in ("9 teams", "4 sent", "2 pending", "3 failed", "1 downloaded"):
-        assert f" {shown} " in text
-    assert " 3 sent, 2 downloaded , 2 failed " in text
+    text = _text(client.get(reverse("packets_list"), {"status": "completed"}, headers={"HX-Request": "true"}))
+
+    assert "Still a draft" not in text
+    assert "No longer available" not in text
+    assert " Active p.pdf (1 byte) Released 9 teams, 1 downloaded, 4 sent, 2 pending, 3 failed " in text
+    assert " Sent p.pdf (1 byte) Released 5 teams, 2 downloaded, 3 sent, 2 failed " in text
 
 
 def test_the_packet_page_shows_its_counts(client, packets):

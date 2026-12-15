@@ -7,7 +7,6 @@ from django.contrib.auth.models import User
 from django.core.exceptions import BadRequest, PermissionDenied
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from core.auth_utils import get_user_team, require_permission
@@ -15,8 +14,8 @@ from core.utils import list_filters, ndjson_done, requested_sort, run_detached, 
 from team.models import Team
 
 from .forms import PacketActionForm, PacketResendForm, PacketUploadForm
-from .models import Packet, PacketDistribution
-from .services import PacketDistributionService, PacketEmailOutcomeError, PacketNotSentError
+from .models import RELEASED_STATUS, SENT_STATUSES, Packet, PacketDistribution
+from .services import PacketDistributionService, PacketEmailOutcomeError, PacketNotSentError, cancel_draft
 
 logger = logging.getLogger(__name__)
 
@@ -78,18 +77,16 @@ def packets_list(request: HttpRequest) -> HttpResponse:
 
     filters, filtered = list_filters(request, {"status": "", "search": ""})
 
-    active_packet = (
-        Packet.objects.with_distribution_stats()
-        .filter(status__in=("draft", "distributing"))
-        .order_by("-created_at")
-        .first()
-    )
+    draft_packet = Packet.objects.filter(status="draft").first()
 
     history_qs = Packet.objects.with_distribution_stats()
-    if active_packet is not None:
-        history_qs = history_qs.exclude(pk=active_packet.pk)
+    if draft_packet is not None:
+        history_qs = history_qs.exclude(pk=draft_packet.pk)
 
-    if filters["status"]:
+    if filters["status"] in SENT_STATUSES:
+        history_qs = history_qs.sent()
+        filters["status"] = RELEASED_STATUS
+    elif filters["status"]:
         history_qs = history_qs.filter(status=filters["status"])
     if search := filters["search"]:
         history_qs = history_qs.filter(
@@ -99,12 +96,12 @@ def packets_list(request: HttpRequest) -> HttpResponse:
     sort_by = requested_sort(request, ("title", "status", "created_at"), "-created_at")
 
     context: dict[str, object] = {
-        "active_packet": active_packet,
+        "draft_packet": draft_packet,
         "history": stable_order(history_qs, sort_by),
         "filters": filters,
         "filtered": filtered,
         "sort_by": sort_by,
-        "status_choices": Packet.STATUS_CHOICES,
+        "status_choices": Packet.STATUS_CHOICES.items(),
     }
 
     if request.headers.get("HX-Request"):
@@ -158,7 +155,7 @@ def packet_detail(request: HttpRequest, packet_id: int) -> HttpResponse:
 @require_POST
 @require_permission("gold_team")
 def packet_action(request: HttpRequest, packet_id: int) -> HttpResponseBase:
-    """Dispatch packet actions (distribute, resend_failed, resend_pending, send_new_teams, cancel, test_email)."""
+    """Run a Gold Team action on a packet."""
     packet = get_object_or_404(Packet, id=packet_id)
 
     form = PacketActionForm(request.POST)
@@ -174,22 +171,16 @@ def packet_action(request: HttpRequest, packet_id: int) -> HttpResponseBase:
 
     bulk_actions = {
         "distribute": service.stream_distribute_packet(packet),
-        "resend_failed": service.stream_resend(packet, "failed"),
-        "resend_pending": service.stream_resend(packet, "pending"),
-        "send_new_teams": service.stream_send_to_new_teams(packet),
+        "complete_distribution": service.stream_complete_distribution(packet),
     }
     if stream := bulk_actions.get(action):
         return StreamingHttpResponse(run_detached(stream), content_type="application/x-ndjson")
 
     if action == "cancel":
-        # A sent packet reached the teams; cancelling it would let the school list be cleared under it
-        cancelled = Packet.objects.filter(pk=packet.pk, status="draft").update(
-            status="cancelled", updated_at=timezone.now()
-        )
         line = (
             ndjson_done("Packet cancelled")
-            if cancelled
-            else ndjson_done("Only a draft packet can be cancelled; this one has already been sent.", success=False)
+            if cancel_draft(packet)
+            else ndjson_done("Only a draft packet can be cancelled.", success=False)
         )
         return StreamingHttpResponse(iter([line]), content_type="application/x-ndjson")
 

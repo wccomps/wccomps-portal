@@ -11,6 +11,7 @@ from django.utils import timezone
 from team.models import Team
 
 from ..models import Packet, PacketDistribution
+from ..services import begin_distribution
 
 
 @pytest.fixture
@@ -43,36 +44,20 @@ class TestPacket:
         assert packet.send_via_email is True
         assert packet.web_access_enabled is True
 
-    def test_is_ready_for_distribution(self, packet):
-        """Test packet readiness check."""
-        # Draft packet is ready
-        assert packet.is_ready_for_distribution() is True
+    def test_releasing_from_a_stale_row_keeps_web_access_turned_off_since(self, packet, current_event, team):
+        from registration.models import School
 
-        # Distributing packet is not ready
-        packet.status = "distributing"
-        packet.save()
-        assert packet.is_ready_for_distribution() is False
+        from team.models import SchoolInfo
 
-        # Completed packet is not ready
-        packet.status = "completed"
-        packet.save()
-        assert packet.is_ready_for_distribution() is False
-
-    def test_mark_as_distributing(self, packet):
-        """Test marking packet as distributing."""
-        packet.mark_as_distributing()
-        assert packet.status == "distributing"
-        assert packet.actual_distribution_time is not None
-
-    def test_a_status_written_from_a_stale_row_keeps_web_access_turned_off_since(self, packet):
+        SchoolInfo.objects.create(team=team, school=School.for_name("Example School"), contact_email="a@example.edu")
         Packet.objects.filter(pk=packet.pk).update(web_access_enabled=False)
 
-        packet.mark_as_distributing()
-        packet.complete_if_done()
+        begin_distribution(packet)
 
         packet.refresh_from_db()
-        assert packet.status == "completed"
+        assert packet.release_label == "Released"
         assert packet.web_access_enabled is False
+        assert packet.distributions.get().web_access_enabled is False
 
 
 @pytest.mark.django_db
@@ -181,5 +166,7 @@ class TestDistributionStats:
 
         content = " ".join(client.get(reverse("packets_list")).content.decode().split())
 
-        assert "2 sent, 4 downloaded" in content
+        assert "6 teams, 4 downloaded" in content
+        assert "2 sent" in content
+        assert "1 pending" in content
         assert "3 failed" in content

@@ -12,8 +12,9 @@ if TYPE_CHECKING:
     from team.models import Team
 
 
-# A packet whose distribution has started went out to teams
-SENT_STATUSES = ("distributing", "completed")
+# Old processes recognize "completed" and may still write "distributing" during a rolling upgrade.
+RELEASED_STATUS = "completed"
+SENT_STATUSES = (RELEASED_STATUS, "distributing")
 
 
 class DistributionStats(TypedDict):
@@ -21,7 +22,6 @@ class DistributionStats(TypedDict):
 
     total_distributions: int
     pending_count: int
-    retryable_pending: int
     sent_count: int
     failed_count: int
     downloaded_count: int
@@ -41,9 +41,6 @@ class PacketQuerySet(models.QuerySet["Packet"]):
         return self.annotate(
             total_distributions=Count("distributions"),
             pending_count=Count("distributions", filter=Q(distributions__email_status="pending")),
-            retryable_pending=Count(
-                "distributions", filter=Q(distributions__email_status="pending", distributions__email_error_message="")
-            ),
             sent_count=Count("distributions", filter=Q(distributions__email_status="sent")),
             failed_count=Count("distributions", filter=Q(distributions__email_status="failed")),
             downloaded_count=Count("distributions", filter=Q(distributions__downloaded_at__isnull=False)),
@@ -76,12 +73,11 @@ class Packet(StoredFile):
     DEFAULT_NAME = "unnamed"
     MAX_SIZE = 25 * 1024 * 1024
 
-    STATUS_CHOICES = [
-        ("draft", "Draft"),
-        ("distributing", "Distributing"),
-        ("completed", "Completed"),
-        ("cancelled", "Cancelled"),
-    ]
+    STATUS_CHOICES: ClassVar[dict[str, str]] = {
+        "draft": "Draft",
+        RELEASED_STATUS: "Released",
+        "cancelled": "Cancelled",
+    }
 
     event = models.ForeignKey(
         "registration.Event",
@@ -123,32 +119,16 @@ class Packet(StoredFile):
         return super().with_file(data, name, file_size=len(data), **fields)
 
     def __str__(self) -> str:
-        return f"{self.title} ({self.status})"
-
-    def is_ready_for_distribution(self) -> bool:
-        return self.status == "draft"
+        return f"{self.title} ({self.release_label})"
 
     @property
     def is_sent(self) -> bool:
-        """Whether its distribution has started."""
         return self.status in SENT_STATUSES
 
-    def mark_as_distributing(self) -> None:
-        self.status = "distributing"
-        self.actual_distribution_time = timezone.now()
-        self.save(update_fields=["status", "actual_distribution_time", "updated_at"])
-
-    def complete_if_done(self) -> None:
-        """Mark a distributing packet completed once every team's email has gone out.
-
-        Each send calls this, so the last one completes the packet whether or not anyone is watching.
-        """
-        if (
-            self.send_via_email
-            and self.distributions.exclude(email_status__in=PacketDistribution.DONE_STATUSES).exists()
-        ):
-            return
-        Packet.objects.filter(pk=self.pk, status="distributing").update(status="completed", updated_at=timezone.now())
+    @property
+    def release_label(self) -> str:
+        status = RELEASED_STATUS if self.is_sent else self.status
+        return self.STATUS_CHOICES.get(status, status)
 
 
 class PacketDistributionQuerySet(models.QuerySet["PacketDistribution"]):
@@ -168,7 +148,6 @@ class PacketDistribution(models.Model):
         ("sent", "Sent"),
         ("failed", "Failed"),
     ]
-    DONE_STATUSES = ("sent",)
 
     packet = models.ForeignKey(Packet, on_delete=models.CASCADE, related_name="distributions")
     team = models.ForeignKey("team.Team", on_delete=models.CASCADE)
@@ -179,6 +158,7 @@ class PacketDistribution(models.Model):
     email_sent_to = models.EmailField(blank=True, help_text="Email address where packet was sent")
     email_sent_at = models.DateTimeField(null=True, blank=True)
     email_error_message = models.TextField(blank=True)
+    email_attempts = models.PositiveIntegerField(db_default=0, default=0, editable=False)
 
     web_access_enabled = models.BooleanField(default=True)
     downloaded_at = models.DateTimeField(null=True, blank=True, help_text="First time packet was downloaded")

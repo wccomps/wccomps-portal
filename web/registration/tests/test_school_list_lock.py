@@ -291,16 +291,6 @@ def test_resending_to_a_team_takes_the_lock_before_its_check_and_contact_write(_
     assert lock < contact_write
 
 
-@patch.object(PacketDistributionService, "send_packet_email")
-def test_resending_failed_emails_takes_the_lock(_send, team):
-    packet = _sent_packet(team)
-
-    with CaptureQueriesContext(connection) as queries:
-        list(PacketDistributionService().stream_resend(packet, "failed"))
-
-    _assert_locks_before_reading_the_open_event(queries)
-
-
 def test_adding_schools_takes_the_lock(team):
     event = _event()
 
@@ -310,21 +300,21 @@ def test_adding_schools_takes_the_lock(team):
     _assert_locks_before_reading_the_open_event(queries)
 
 
-@patch.object(PacketDistributionService, "send_packet_email")
-def test_sending_to_new_teams_creates_their_distributions_under_the_lock(_send, team):
+def test_completing_distribution_creates_missing_rows_under_the_lock(team):
     packet = _sent_packet(team)
+    packet.send_via_email = False
+    packet.save(update_fields=["send_via_email"])
     set_team_school(
         Team.objects.create(team_number=2, team_name="Team 02"), "School Two", contact_email="c@example.edu"
     )
 
     with CaptureQueriesContext(connection) as queries:
-        list(PacketDistributionService().stream_send_to_new_teams(packet))
+        list(PacketDistributionService().stream_complete_distribution(packet))
 
     _assert_locks_before_reading_the_open_event(queries)
     sql = [query["sql"] for query in queries.captured_queries]
     lock = next(i for i, q in enumerate(sql) if "pg_advisory_xact_lock" in q)
-    status_read = 'SELECT "packets_packet"."id", "packets_packet"."status"'
-    status = next(i for i, q in enumerate(sql) if q.startswith(status_read))
+    status = next(i for i, q in enumerate(sql) if q.startswith("SELECT") and '"packets_packet"."status"' in q)
     create = next(i for i, q in enumerate(sql) if q.startswith('INSERT INTO "packets_packetdistribution"'))
     assert lock < status < create
 

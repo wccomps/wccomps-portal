@@ -1,0 +1,60 @@
+import pytest
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.utils import timezone
+
+from packets.models import Packet, PacketDistribution
+from team.models import Team
+
+
+@pytest.mark.django_db(transaction=True)
+def test_release_migration_preserves_history_and_accepts_writes_from_old_processes(current_event):
+    before = [("packets", "0010_packet_stored_file")]
+    executor = MigrationExecutor(connection)
+    latest = executor.loader.graph.leaf_nodes()
+    old_apps = executor.loader.project_state(before).apps
+    old_packets = old_apps.get_model("packets", "Packet").objects
+    old_distributions = old_apps.get_model("packets", "PacketDistribution").objects
+    team = Team.objects.create(team_number=1, team_name="Team 01")
+    release_time = timezone.now()
+    fields = {"title": "Rules", "file_data": b"%PDF", "filename": "rules.pdf", "file_size": 4, "uploaded_by": "gold"}
+
+    try:
+        executor.migrate(before)
+        unfinished = old_packets.create(
+            **fields, status="distributing", event_id=current_event.pk, actual_distribution_time=release_time
+        )
+        already_sent = old_packets.create(**fields, status="completed", event_id=current_event.pk)
+        draft = old_packets.create(**fields, status="draft")
+        cancelled = old_packets.create(**fields, status="cancelled")
+        record = old_distributions.create(
+            packet_id=unfinished.pk, team_id=team.pk, email_error_message="Check delivery", download_count=2
+        )
+
+        MigrationExecutor(connection).migrate(latest)
+
+        assert set(old_packets.filter(status__in=("distributing", "completed")).values_list("pk", flat=True)) == {
+            unfinished.pk,
+            already_sent.pk,
+        }
+        migrated = Packet.objects.get(pk=unfinished.pk)
+        assert (migrated.status, migrated.actual_distribution_time, migrated.event_id, migrated.updated_at) == (
+            "completed",
+            release_time,
+            current_event.pk,
+            unfinished.updated_at,
+        )
+        assert Packet.objects.get(pk=draft.pk).status == "draft"
+        assert Packet.objects.get(pk=cancelled.pk).status == "cancelled"
+        migrated_record = PacketDistribution.objects.get(pk=record.pk)
+        assert (migrated_record.email_status, migrated_record.email_error_message, migrated_record.download_count) == (
+            "pending",
+            "Check delivery",
+            2,
+        )
+        late = old_packets.create(**fields, status="distributing", event_id=current_event.pk)
+        old_distributions.create(packet_id=late.pk, team_id=team.pk)
+        assert Packet.objects.downloadable().get(pk=late.pk).release_label == "Released"
+        assert PacketDistribution.objects.visible_to(team).filter(packet_id=late.pk).exists()
+    finally:
+        MigrationExecutor(connection).migrate(latest)

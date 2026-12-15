@@ -13,20 +13,22 @@
             <div class="d-flex justify-between items-center flex-wrap gap-10">
                 <div class="d-flex items-center gap-10 flex-wrap">
                     <c-badge variant="{{ packet.status|badge_variant:'packet' }}">
-                        {{ packet.get_status_display }}
+                        {{ packet.release_label }}
                     </c-badge>
                     <span>{{ packet.filename }} ({{ packet.file_size|filesizeformat }})</span>
                     <span class="text-muted">|</span>
                     <span>{{ packet.total_distributions }} teams</span>
-                    <span class="text-muted">|</span>
-                    <span>{{ packet.sent_count }} sent</span>
-                    {% if packet.pending_count and packet.is_sent %}
+                    {% if packet.send_via_email %}
                         <span class="text-muted">|</span>
-                        <span class="text-warning">{{ packet.pending_count }} pending</span>
-                    {% endif %}
-                    {% if packet.failed_count > 0 %}
-                        <span class="text-muted">|</span>
-                        <span class="text-danger">{{ packet.failed_count }} failed</span>
+                        <span>{{ packet.sent_count }} sent</span>
+                        {% if packet.pending_count %}
+                            <span class="text-muted">|</span>
+                            <span class="text-warning">{{ packet.pending_count }} pending</span>
+                        {% endif %}
+                        {% if packet.failed_count %}
+                            <span class="text-muted">|</span>
+                            <span class="text-danger">{{ packet.failed_count }} failed</span>
+                        {% endif %}
                     {% endif %}
                     <span class="text-muted">|</span>
                     <span>{{ packet.downloaded_count }} downloaded</span>
@@ -41,32 +43,13 @@
                             Distribute
                         </c-button>
                     {% endif %}
-                    {% if packet.send_via_email and packet.retryable_pending and packet.is_sent %}
-                        <c-button variant="warning"
-                                  @click="runStreamAction"
-                                  data-action="resend_pending"
-                                  data-confirm="Retry eligible pending emails? This skips emails marked for a delivery check."
-                                  ::disabled="loading">
-                            Retry Pending
-                        </c-button>
-                    {% endif %}
-                    {% if packet.failed_count > 0 %}
-                        <c-button variant="warning"
-                                  @click="runStreamAction"
-                                  data-action="resend_failed"
-                                  data-confirm="Resend to all failed teams?"
-                                  ::disabled="loading">
-                            Resend Failed
-                        </c-button>
-                    {% endif %}
                     {% if packet.is_sent %}
                         <c-button variant="default"
                                   @click="runStreamAction"
-                                  data-action="send_new_teams"
-                                  data-confirm="Distribute only to teams without a distribution record for this packet?"
-                                  ::disabled="loading"
-                                  title="Send only to teams without a distribution for this packet">
-                            Send to New Teams
+                                  data-action="complete_distribution"
+                                  data-confirm="Add missing teams and, if email is enabled, send only emails not yet attempted or known not to have been sent?"
+                                  ::disabled="loading">
+                            Complete Distribution
                         </c-button>
                     {% endif %}
                     {% if packet.status == "draft" %}
@@ -88,6 +71,12 @@
                 <p class="text-muted">
                     Packet emails include credentials only for teams with one account. An existing password is reused;
                     a password is set if none is on file.
+                </p>
+            {% endif %}
+            {% if packet.is_sent and packet.send_via_email %}
+                <p class="text-muted">
+                    Complete Distribution skips accepted and unconfirmed emails. Check unconfirmed sends with the relay
+                    before resending to an individual team.
                 </p>
             {% endif %}
             {% if distributions %}
@@ -121,9 +110,13 @@
                         <tr>
                                 <td>Team {{ dist.team.team_number }}</td>
                                 <td>
-                                    <c-badge variant="{{ dist.email_status|badge_variant:'packet_email' }}">
-                                        {{ dist.get_email_status_display }}
-                                    </c-badge>
+                                    {% if not packet.send_via_email and dist.email_status == "pending" and not dist.email_error_message %}
+                                        <c-badge variant="neutral">Web only</c-badge>
+                                    {% else %}
+                                        <c-badge variant="{{ dist.email_status|badge_variant:'packet_email' }}">
+                                            {{ dist.get_email_status_display }}
+                                        </c-badge>
+                                    {% endif %}
                                     {% if dist.email_status == "pending" and dist.email_error_message %}
                                         <div>{{ dist.email_error_message }}</div>
                                     {% endif %}

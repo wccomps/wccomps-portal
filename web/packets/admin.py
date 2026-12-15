@@ -2,7 +2,7 @@ from typing import cast
 
 from django import forms
 from django.contrib import admin
-from django.db.models import QuerySet
+from django.db.models import Model, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 from django.utils.html import format_html
@@ -10,7 +10,30 @@ from django_stubs_ext import WithAnnotations
 
 from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 
-from .models import DistributionStats, Packet, PacketDistribution, PacketQuerySet
+from .models import SENT_STATUSES, DistributionStats, Packet, PacketDistribution, PacketQuerySet
+
+
+class _PacketStatusFilter(admin.SimpleListFilter):
+    title = "status"
+    parameter_name = "status__exact"
+    status_field = "status"
+
+    def lookups(self, request: HttpRequest, model_admin: admin.ModelAdmin[Model]) -> list[tuple[str, str]]:
+        return list(Packet.STATUS_CHOICES.items())
+
+    def queryset(self, request: HttpRequest, queryset: QuerySet[Model]) -> QuerySet[Model] | None:
+        value = self.value()
+        if value in SENT_STATUSES:
+            return queryset.filter(**{f"{self.status_field}__in": SENT_STATUSES})
+        if value:
+            return queryset.filter(**{self.status_field: value})
+        return None
+
+
+class _DistributionPacketStatusFilter(_PacketStatusFilter):
+    title = "packet status"
+    parameter_name = "packet__status__exact"
+    status_field = "packet__status"
 
 
 class PacketDistributionInline(InspectionOnly[Packet], PortalTabularInline[PacketDistribution, Packet]):
@@ -30,18 +53,18 @@ class PacketDistributionInline(InspectionOnly[Packet], PortalTabularInline[Packe
 class PacketAdmin(PortalModelAdmin[Packet]):
     list_display = [
         "title",
-        "status",
+        "release_state",
         "distribution_stats_display",
         "file_info",
         "created_at",
         "uploaded_by",
     ]
-    list_filter = ["status", "send_via_email", "web_access_enabled", "created_at"]
+    list_filter = [_PacketStatusFilter, "send_via_email", "web_access_enabled", "created_at"]
     search_fields = ["title", "filename", "uploaded_by", "notes"]
     # Sending sets event and status (set here, they would skip the open event checks); StoredFile sets the file columns
     readonly_fields = [
         "event",
-        "status",
+        "release_state",
         "send_via_email",
         "actual_distribution_time",
         "created_at",
@@ -62,7 +85,7 @@ class PacketAdmin(PortalModelAdmin[Packet]):
                 "fields": [
                     "title",
                     "event",
-                    "status",
+                    "release_state",
                     "filename",
                     "mime_type",
                     "file_size",
@@ -108,6 +131,10 @@ class PacketAdmin(PortalModelAdmin[Packet]):
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[Packet]:
         return cast(PacketQuerySet, super().get_queryset(request)).with_distribution_stats()
+
+    @admin.display(description="Status", ordering="status")
+    def release_state(self, obj: Packet) -> str:
+        return obj.release_label
 
     @admin.display(description="File")
     def file_info(self, obj: Packet) -> str:
@@ -190,7 +217,7 @@ class PacketDistributionAdmin(PortalModelAdmin[PacketDistribution]):
     list_filter = [
         "email_status",
         "web_access_enabled",
-        "packet__status",
+        _DistributionPacketStatusFilter,
         "email_sent_at",
         "downloaded_at",
     ]
@@ -253,6 +280,11 @@ class PacketDistributionAdmin(PortalModelAdmin[PacketDistribution]):
             },
         ),
     ]
+
+    def lookup_allowed(self, lookup: str, value: str, request: HttpRequest) -> bool:
+        return lookup == _DistributionPacketStatusFilter.parameter_name or super().lookup_allowed(
+            lookup, value, request
+        )
 
     def has_add_permission(self, request: HttpRequest) -> bool:
         return False

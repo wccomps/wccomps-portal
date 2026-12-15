@@ -140,6 +140,22 @@ def test_retired_admin_actions_cannot_change_delivery(staff_client, current_even
     assert (draft.status, sending.status, dist.email_status) == ("draft", "distributing", "failed")
 
 
+@pytest.mark.parametrize("admin_model", ["packet", "packetdistribution"])
+def test_the_released_filter_includes_legacy_writes(staff_client, admin_model):
+    team = Team.objects.create(team_number=1, team_name="Team 01")
+    for title, status in (("Legacy rules", "distributing"), ("Released rules", "completed"), ("Unsent rules", "draft")):
+        PacketDistribution.objects.create(packet=_packet(title, status=status), team=team)
+    query_key = "status__exact" if admin_model == "packet" else "packet__status__exact"
+
+    response = staff_client.get(reverse(f"admin:packets_{admin_model}_changelist"), {query_key: "completed"})
+
+    assert response.status_code == 200
+    text = response.content.decode()
+    assert "Legacy rules" in text
+    assert "Released rules" in text
+    assert "Unsent rules" not in text
+
+
 def test_the_admin_can_export_the_recorded_results(staff_client):
     packet = _packet(status="completed")
     team = Team.objects.create(team_number=1, team_name="Team 1")

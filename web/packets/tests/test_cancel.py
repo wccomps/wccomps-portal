@@ -8,6 +8,7 @@ from django.urls import reverse
 from registration.services import PacketsSentError, clear_school_list
 
 from packets.models import Packet
+from packets.services import begin_distribution, cancel_draft
 
 pytestmark = pytest.mark.django_db
 
@@ -54,6 +55,20 @@ def test_a_draft_can_be_cancelled(gold_team_user, current_event):
     packet.refresh_from_db()
     assert packet.status == "cancelled"
     assert done["success"] is True
+
+
+def test_a_stale_release_cannot_restore_a_cancelled_draft(current_event):
+    packet = _packet(current_event, "draft")
+    stale = Packet.objects.get(pk=packet.pk)
+
+    assert cancel_draft(packet)
+    with pytest.raises(ValueError, match="Only a draft packet"):
+        begin_distribution(stale)
+
+    packet.refresh_from_db()
+    assert packet.status == "cancelled"
+    assert packet.actual_distribution_time is None
+    assert not packet.distributions.exists()
 
 
 @pytest.mark.parametrize(("status", "shown"), [("draft", True), ("distributing", False), ("completed", False)])
