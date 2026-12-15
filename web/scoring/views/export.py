@@ -108,10 +108,11 @@ def _has_delivery_row(event_id: int, team_number: int, school_id: int) -> bool:
 @require_permission("gold_team")
 @require_GET
 @never_cache
+@vary_on_headers("HX-Request")
 def email_scorecards(request: HttpRequest, event_id: int | None = None) -> HttpResponse:
     overview = _overview_for_event(event_id)
     context = _dispatch_context(overview)
-    if event_id is not None and request.headers.get("HX-Request"):
+    if event_id is not None and request.headers.get("HX-Request") == "true":
         return render(request, "scoring/_scorecard_dispatch_status.html", context)
     if event_id is None:
         attempts = ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=OuterRef("pk"))

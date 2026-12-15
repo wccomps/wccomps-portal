@@ -52,9 +52,10 @@ def test_recreate_from_either_page_queues_the_confirmed_teams(team_page, live_se
     if bulk:
         Team.objects.create(team_number=9, team_name="Team 09")
         page.goto(live_server.url + reverse("admin_teams"))
+        page.get_by_text("Bulk actions", exact=True).click()
         page.get_by_label("Team Numbers").fill("8-9")
         page.get_by_label("Action", exact=True).select_option(label="Recreate Discord Channels")
-        button = page.get_by_role("button", name="Execute")
+        button = page.get_by_role("button", name="Apply to teams")
     else:
         button = page.get_by_role("button", name="Recreate Discord Channels")
 

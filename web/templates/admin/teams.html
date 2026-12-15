@@ -6,6 +6,21 @@
 {% block admin_content %}
     <div x-data="teamsAdmin">
         <c-page_header title="Teams" />
+        {% if request.GET.rebuild %}
+            <c-module title="Discord rebuilds">
+                <ul>
+                    {% for task in rebuilds %}
+                        <li>
+                            Team {{ task.payload.team_number }}: {{ task.get_status_display }}
+                            {% if task.status == "failed" and task.error_message %}({{ task.error_message }}){% endif %}
+                        </li>
+                    {% empty %}
+                        <li>No matching rebuild records.</li>
+                    {% endfor %}
+                </ul>
+                <c-link href="{{ request.get_full_path }}">Refresh status</c-link>
+            </c-module>
+        {% endif %}
         <details>
             <summary>Bulk actions</summary>
             <form @submit.prevent="bulkAction"

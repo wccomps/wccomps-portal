@@ -23,9 +23,14 @@
     <section class="mt-20">
         <h2>Raw Maximums</h2>
         <p>Service: {{ template.service_max }} · Injects: {{ template.inject_max }} · Orange checks: {{ template.orange_max }}</p>
+        <p>
+            Service and inject maximums start at defaults and keep their saved values until the next successful sync.
+            Before grading, verify the inject maximum. To refresh it, use <strong>Sync Now</strong> under
+            <strong>Scoring engine (Quotient)</strong> in Competition setup.
+        </p>
         <details>
             <summary>How scores are calculated</summary>
-            <p>Service, inject and orange check scores are scaled by their weights and raw maximums. The maximums come from the Quotient sync, inject point values and orange check definitions.</p>
+            <p>Service, inject and orange check scores are scaled by their weights and raw maximums. The orange maximum is the sum of all check maximums.</p>
             <p>SLA penalties, point adjustments, red team deductions and incident recovery points apply directly to the total.</p>
         </details>
         <c-form action="{% url 'scoring:sync_scores' %}" class="mt-10">

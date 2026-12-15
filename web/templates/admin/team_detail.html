@@ -54,10 +54,10 @@
                 </c-button>
             {% endif %}
             {% if discord_enabled %}
-                <c-button variant="secondary"
+                <c-button variant="danger"
                           @click="teamAction"
                           data-action="recreate_channels"
-                          data-confirm="Are you sure you want to recreate Discord channels for this team?"
+                          data-confirm="Replace this team's Discord role and channels? Existing messages and ticket threads will be lost."
                           ::disabled="loading">
                     Recreate Discord Channels
                 </c-button>
