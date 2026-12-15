@@ -55,15 +55,6 @@ class UnassignedActivationError(ValueError):
     """The open event's locked roster has no school for a slot being activated."""
 
 
-def locked_roster_activation_problem(team_numbers: Iterable[int]) -> str:
-    from registration.models import Event
-
-    event = Event.objects.with_locked_roster().filter(is_active=True).first()
-    if event is not None and (numbers := event.unassigned_slots_text(team_numbers)):
-        return f"Cannot activate team slots {numbers}: no school is assigned in the open event."
-    return ""
-
-
 class TeamQuerySet(models.QuerySet["Team"]):
     def held_by(self, groups: Iterable[str]) -> TeamQuerySet:
         """The teams these Authentik groups put an account on (Team.is_held_by, as a query)."""
@@ -78,11 +69,16 @@ class TeamQuerySet(models.QuerySet["Team"]):
     @transaction.atomic
     def set_active(self, active: bool) -> int:
         from registration.locks import school_list_lock
+        from registration.models import Event
 
         school_list_lock()
         teams = Team.objects.filter(pk__in=self.lock())
-        if active and (problem := locked_roster_activation_problem(teams.values_list("team_number", flat=True))):
-            raise UnassignedActivationError(problem)
+        if active:
+            event = Event.objects.with_locked_roster().filter(is_active=True).first()
+            if event and (missing := event.unassigned_slots_text(teams.values_list("team_number", flat=True))):
+                raise UnassignedActivationError(
+                    f"Cannot activate team slots {missing}: no school is assigned in the open event."
+                )
         return teams.update(is_active=active)
 
     def with_active_member_count(self) -> TeamQuerySet:

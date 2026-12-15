@@ -8,6 +8,7 @@ from django.http import Http404, HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.views.decorators.http import require_POST
+from registration.locks import school_list_lock
 
 from core.auth_utils import require_permission
 from core.authentik_utils import Changed, Refused, reset_team, reset_team_credentials
@@ -180,10 +181,12 @@ def admin_teams_bulk_action(request: HttpRequest) -> HttpResponse:
 
 @transaction.atomic
 def _set_teams_active(selection: Team | list[int], active: bool, actor: str) -> JsonResponse:
-    if isinstance(selection, Team):
-        teams = Team.objects.filter(pk=selection.pk)
-    else:
-        teams = Team.objects.filter(team_number__in=selection)
+    school_list_lock()
+    selected = Q(pk=selection.pk) if isinstance(selection, Team) else Q(team_number__in=selection)
+    changed = dict(Team.objects.filter(selected, is_active=not active).values_list("pk", "team_number"))
+    if not changed:
+        return JsonResponse({"success": True, "message": "No teams changed."})
+    teams = Team.objects.filter(pk__in=changed)
     try:
         updated = teams.set_active(active)
     except UnassignedActivationError as e:
@@ -193,18 +196,17 @@ def _set_teams_active(selection: Team | list[int], active: bool, actor: str) -> 
         QueuedTask.enqueue(SyncMemberRoles(discord_id=discord_id))
 
     verb = "activated" if active else "deactivated"
-    roles = "get" if active else "lose"
     details: dict[str, object]
     if isinstance(selection, Team):
         entity = "team"
         target_id = selection.team_number
         details = {"team_name": selection.team_name}
-        message = f"Team {target_id} {verb}; its members {roles} their team roles within a few minutes"
+        message = f"Team {target_id} {verb}."
     else:
         entity = "teams"
         target_id = 0
-        details = {"team_numbers": selection, "updated_count": updated}
-        message = f"{verb.capitalize()} {updated} teams; their members {roles} their team roles within a few minutes"
+        details = {"team_numbers": list(changed.values()), "updated_count": updated}
+        message = f"{verb.capitalize()} {updated} {'team' if updated == 1 else 'teams'}."
     AuditLog.objects.create(
         action=f"{entity}_{verb}",
         admin_user=actor,

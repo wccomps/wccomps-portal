@@ -223,6 +223,15 @@ def test_activation_actions_keep_selection_attribution_and_role_sync(client, rol
     assert audit.target_id == (0 if bulk else 9)
     assert audit.details == ({"team_numbers": selected, "updated_count": 2} if bulk else {"team_name": "Team 9"})
 
+    again = client.post(url, data)
+    assert again.json() == {"success": True, "message": "No teams changed."}
+    assert sorted(task.typed_payload().discord_id for task in tasks.all()) == selected
+    assert AuditLog.objects.filter(action=audit.action).count() == 1
+    if bulk:
+        client.post(url, {"action": "deactivate", "team_numbers": "7-9"})
+        assert AuditLog.objects.latest("pk").details == {"team_numbers": [7], "updated_count": 1}
+        assert sorted(task.typed_payload().discord_id for task in tasks.all()) == [7, 8, 9]
+
 
 @pytest.mark.parametrize("active", [False, True])
 def test_django_admin_repairs_team_names_without_editing_activation(admin_client, active):
