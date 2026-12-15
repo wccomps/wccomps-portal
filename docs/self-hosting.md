@@ -554,8 +554,10 @@ If an open event has only bulk totals, pause bulk sends and reconcile against th
 Gold can settle existing attempts, not import earlier mail. For a verified delivery, a trusted deployment
 operator can use a reviewed data migration. Reuse or create the event's `ScorecardDispatch` (mark a new one
 `legacy=True`), the original school's `ScorecardDelivery` for that team and number, and the `ScorecardRecipient`
-for that exact SMTP destination (`scorecard_address_key`). Don't change current contacts, enable retired
-addresses, create attempts or queue mail. Record `legacy_scorecard_delivered` in the audit log with that
+for that exact SMTP destination (`scorecard_address_key`). Preserve existing contacts and recipient flags.
+For new rows, keep `enabled=True` and `bulk_eligible=True` only for current roster defaults. Set both flags
+to `False` for historical-only addresses. Don't create attempts or queue mail.
+Record `legacy_scorecard_delivered` in the audit log with that
 recipient ID as the `scorecard_recipient` target and the numeric event ID in `details.event`. Keep the
 source and message digests for audit. Verify the result in Scorecard Delivery. Leave uncertain addresses unknown.
 
