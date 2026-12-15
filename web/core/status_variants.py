@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.utils.formats import sanitize_separators
-from packets.models import RELEASED_STATUS, SENT_STATUSES
+from packets.models import RELEASED_STATUS
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ BADGE_STATUSES: dict[str, tuple[str, str, dict[str, str]]] = {
     "packet_email": (
         "packets.PacketDistribution",
         "email_status",
-        {"pending": "neutral", "sent": "success", "failed": "danger"},
+        {"pending": "neutral", "sent": "success", "failed": "danger", "unconfirmed": "warning"},
     ),
     "scorecard_attempt": (
         "scoring.ScorecardAttempt",
@@ -99,8 +99,6 @@ def badge_variant(value: str, kind: str) -> str:
             raise ValueError(f"No badge status kind {kind!r}; kinds: {', '.join(sorted(BADGE_STATUSES))}")
         logger.error("No badge status kind %r", kind)
         return "default"
-    if kind == "packet" and value in SENT_STATUSES:
-        value = RELEASED_STATUS
     return BADGE_STATUSES[kind][2].get(value, "default")
 
 

@@ -62,7 +62,7 @@ def test_complete_distribution_updates_the_real_table_without_resending_unconfir
             password="test-password",
         )
         if number == 1:
-            PacketDistribution.objects.create(packet=packet, team=team, email_error_message="Check delivery first.")
+            PacketDistribution.objects.create(packet=packet, team=team, email_status="unconfirmed")
     context = create_session_context(pw_browser, live_server, gold_team_user)
     page = context.new_page()
     page.on("dialog", lambda dialog: dialog.accept())
@@ -79,7 +79,7 @@ def test_complete_distribution_updates_the_real_table_without_resending_unconfir
                 page.get_by_role("button", name="Complete Distribution").click()
             page.get_by_role("alert").filter(has_text="Emails sent: 1; errors: 0").wait_for()
             row = page.get_by_role("row").filter(has_text="Team 2")
-            row.get_by_text("Sent", exact=True).wait_for()
+            row.get_by_text("Accepted", exact=True).wait_for()
             assert row.get_by_role("button", name="Resend", exact=True).is_visible()
             old_row = page.get_by_role("row").filter(has_text="Team 1")
             assert old_row.get_by_text("Check delivery", exact=True).is_visible()

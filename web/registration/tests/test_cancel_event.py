@@ -138,7 +138,7 @@ def test_an_event_with_sent_packets_is_kept_after_cancelling(event):
     cancel_event(event, "gold")
     event.refresh_from_db()
 
-    assert event_delete_problem(event) == "Packets were sent for Inv (2026); they are kept with it."
+    assert event_delete_problem(event) == "Packets were released for Inv (2026); they are kept with it."
 
 
 def test_cancelling_clears_the_start_message(event):

@@ -14,8 +14,14 @@ from core.utils import list_filters, ndjson_done, requested_sort, run_detached, 
 from team.models import Team
 
 from .forms import PacketActionForm, PacketResendForm, PacketUploadForm
-from .models import RELEASED_STATUS, SENT_STATUSES, Packet, PacketDistribution
-from .services import PacketDistributionService, PacketEmailOutcomeError, PacketNotSentError, cancel_draft
+from .models import Packet, PacketDistribution
+from .services import (
+    PacketDistributionService,
+    PacketEmailOutcomeError,
+    PacketNotSentError,
+    cancel_draft,
+    packet_resend_token,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -83,10 +89,7 @@ def packets_list(request: HttpRequest) -> HttpResponse:
     if draft_packet is not None:
         history_qs = history_qs.exclude(pk=draft_packet.pk)
 
-    if filters["status"] in SENT_STATUSES:
-        history_qs = history_qs.sent()
-        filters["status"] = RELEASED_STATUS
-    elif filters["status"]:
+    if filters["status"]:
         history_qs = history_qs.filter(status=filters["status"])
     if search := filters["search"]:
         history_qs = history_qs.filter(
@@ -128,7 +131,7 @@ def upload_packet(request: HttpRequest) -> HttpResponse:
 
         messages.success(
             request,
-            f"Packet '{title}' uploaded successfully. Use 'Distribute' to send to all teams.",
+            f"Packet '{title}' uploaded. Use 'Distribute' to release it to active teams on the school list.",
         )
         return redirect("packet_detail", packet_id=packet.pk)
 
@@ -140,12 +143,16 @@ def upload_packet(request: HttpRequest) -> HttpResponse:
 def packet_detail(request: HttpRequest, packet_id: int) -> HttpResponse:
     packet = get_object_or_404(Packet.objects.with_distribution_stats(), id=packet_id)
 
-    distributions = packet.distributions.select_related("team", "team__school_info").order_by("team__team_number")
+    distributions = packet.distributions.select_related("team", "team__school_info")
+    rows = [
+        (dist, packet_resend_token(packet, dist.team, getattr(dist.team, "school_info", None)))
+        for dist in distributions.iterator()
+    ]
     teams = Team.objects.filter(is_active=True).order_by("team_number")
 
     context = {
         "packet": packet,
-        "distributions": distributions,
+        "distribution_rows": rows,
         "teams": teams,
     }
 
@@ -219,7 +226,7 @@ def packet_resend_team(request: HttpRequest, packet_id: int, team_id: int) -> Ht
     if not form.is_valid():
         message = (
             "Reload the packet page before resending."
-            if {"event_id", "school_revision", "school_info_id"}.intersection(form.errors)
+            if "review_token" in form.errors
             else f"Check the email addresses for Team {team.team_number}."
         )
         messages.error(request, message)
@@ -234,9 +241,7 @@ def packet_resend_team(request: HttpRequest, packet_id: int, team_id: int) -> Ht
         team,
         primary_email,
         secondary_email,
-        event_id=form.cleaned_data["event_id"] or None,
-        school_revision=form.cleaned_data["school_revision"],
-        school_info_id=form.cleaned_data["school_info_id"] or None,
+        review_token=form.cleaned_data["review_token"],
     ):
         messages.error(request, error)
     else:

@@ -23,13 +23,12 @@ def test_resend_posts_the_rows_emails(live_server, pw_browser):
         page.goto(f"{live_server.url}{reverse('packet_detail', kwargs={'packet_id': data['packet'].pk})}")
         page.get_by_label("Primary email for Team 1").fill("ops@example.edu")
         page.get_by_label("Secondary email for Team 1").fill("second@example.edu")
+        review_token = page.locator("input[name=review_token]").first.input_value()
         with page.expect_request(lambda r: "/resend/" in r.url and r.method == "POST") as posted:
             page.get_by_role("button", name="Resend").first.click()
         fields = parse_qs(posted.value.post_data or "")
         assert fields["primary_email"] == ["ops@example.edu"]
         assert fields["secondary_email"] == ["second@example.edu"]
-        assert fields["event_id"] == [str(data["packet"].event_id)]
-        assert fields["school_revision"] == ["0"]
-        assert fields["school_info_id"] == [str(data["packet"].distributions.get().team.school_info.pk)]
+        assert fields["review_token"] == [review_token]
     finally:
         context.close()

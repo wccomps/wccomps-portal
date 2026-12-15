@@ -43,7 +43,7 @@ def _listed_team(number):
 
 
 def test_with_no_event_open_it_warns():
-    assert _check_packets_distributed()[:2] == ("warn", "No event is open, so no packet can be sent")
+    assert _check_packets_distributed()[:2] == ("warn", "No event is open, so no packet can be released")
 
 
 def test_an_open_event_with_no_packet_sent_warns(season):
@@ -53,7 +53,7 @@ def test_an_open_event_with_no_packet_sent_warns(season):
 
     status, message, action = _check_packets_distributed()
 
-    assert (status, message) == ("warn", "No packet has been sent for Qual (2026)")
+    assert (status, message) == ("warn", "No packet has been released for Qual (2026)")
     assert action["label"] == "View Packets"
 
 

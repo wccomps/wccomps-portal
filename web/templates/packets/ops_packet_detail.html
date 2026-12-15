@@ -1,5 +1,5 @@
 {% extends "admin/ops_base.html" %}
-{% load cotton l10n status_variants %}
+{% load cotton status_variants %}
 {% block title %}
     Packet: {{ packet.title }} - {{ SITE_NAME }}
 {% endblock title %}
@@ -13,21 +13,25 @@
             <div class="d-flex justify-between items-center flex-wrap gap-10">
                 <div class="d-flex items-center gap-10 flex-wrap">
                     <c-badge variant="{{ packet.status|badge_variant:'packet' }}">
-                        {{ packet.release_label }}
+                        {{ packet.get_status_display }}
                     </c-badge>
                     <span>{{ packet.filename }} ({{ packet.file_size|filesizeformat }})</span>
                     <span class="text-muted">|</span>
                     <span>{{ packet.total_distributions }} teams</span>
                     {% if packet.send_via_email %}
                         <span class="text-muted">|</span>
-                        <span>{{ packet.sent_count }} sent</span>
+                        <span>{{ packet.sent_count }} accepted at least once</span>
                         {% if packet.pending_count %}
                             <span class="text-muted">|</span>
                             <span class="text-warning">{{ packet.pending_count }} pending</span>
                         {% endif %}
                         {% if packet.failed_count %}
                             <span class="text-muted">|</span>
-                            <span class="text-danger">{{ packet.failed_count }} failed</span>
+                            <span class="text-danger">{{ packet.failed_count }} latest failed</span>
+                        {% endif %}
+                        {% if packet.unconfirmed_count %}
+                            <span class="text-muted">|</span>
+                            <span class="text-warning">{{ packet.unconfirmed_count }} unconfirmed</span>
                         {% endif %}
                     {% endif %}
                     <span class="text-muted">|</span>
@@ -38,7 +42,7 @@
                         <c-button variant="primary"
                                   @click="runStreamAction"
                                   data-action="distribute"
-                                  data-confirm="Distribute this packet to every team using the selected methods?"
+                                  data-confirm="Release this packet to active teams on the school list using the selected methods?"
                                   ::disabled="loading">
                             Distribute
                         </c-button>
@@ -79,7 +83,7 @@
                     before resending to an individual team.
                 </p>
             {% endif %}
-            {% if distributions %}
+            {% if distribution_rows %}
                 <c-table aria_label="Distribution status by team">
                     <c-slot name="headers">
                         <tr>
@@ -87,7 +91,7 @@
                                 Team
                             </c-table_header>
                             <c-table_header sortable="false">
-                                Status
+                                Latest email status
                             </c-table_header>
                             <c-table_header sortable="false">
                                 Primary Email
@@ -106,13 +110,11 @@
                             </c-table_header>
                         </tr>
                     </c-slot>
-                    {% for dist in distributions %}
+                    {% for dist, review_token in distribution_rows %}
                         <tr>
                                 <td>Team {{ dist.team.team_number }}</td>
                                 <td>
-                                    {% if dist.email_unconfirmed %}
-                                        <c-badge variant="warning">Check delivery</c-badge>
-                                    {% elif not packet.send_via_email and dist.email_status == "pending" %}
+                                    {% if not packet.send_via_email and dist.email_status == "pending" %}
                                         <c-badge variant="neutral">Web only</c-badge>
                                     {% else %}
                                         <c-badge variant="{{ dist.email_status|badge_variant:'packet_email' }}">
@@ -149,15 +151,7 @@
                                             action="{% url 'packet_resend_team' packet.id dist.team.id %}"
                                             class="m-0">
                                         {% csrf_token %}
-                                        <input type="hidden"
-                                               name="event_id"
-                                               value="{{ packet.event_id|default_if_none:0|unlocalize }}">
-                                        <input type="hidden"
-                                               name="school_revision"
-                                               value="{{ dist.team.school_revision|unlocalize }}">
-                                        <input type="hidden"
-                                               name="school_info_id"
-                                               value="{{ dist.team.school_info.pk|default:0|unlocalize }}">
+                                        <input type="hidden" name="review_token" value="{{ review_token }}">
                                         <c-button type="submit" variant="default">
                                             Resend
                                         </c-button>
@@ -168,7 +162,7 @@
                 </c-table>
             {% else %}
                 <c-empty_state title="No distribution records"
-                               description="Distribution records will appear here once the packet is distributed" />
+                               description="Distribution records will appear here once the packet is released" />
             {% endif %}
         </c-fieldset>
         <c-fieldset heading="Test Email">

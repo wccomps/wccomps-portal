@@ -482,8 +482,16 @@ out. Check rows marked **Check delivery** with the relay before using **Resend**
 the mail backend accepted the submission, not that it reached the team's inbox. Web-only packets get download
 records without sending email.
 
-During an upgrade from the old packet sender, let in-flight packet sends finish and wait for all web replicas to
-update before using packet actions or handing team slots to other schools.
+Before upgrading or rolling back the packet sender, block POSTs to `/packets/<id>/action/` and
+`/packets/<id>/resend/<team_id>/`, and freeze school-list edits, team renumbering and event changes. Let all
+in-flight packet work finish, including detached sends: closing the page or blocking new requests does not stop
+them. Stop the old web replicas before migrating and starting their replacements; do not run sender versions
+that disagree on packet status at the same time.
+
+Packet migration `0011` records ambiguous legacy submissions as **Check delivery** without replaying them.
+Reopen packet actions only when every web replica understands this state. If rolling back to a sender that
+predates `0011`, keep packet actions blocked for the entire rollback; do not reset an unconfirmed row to pending
+or failed to make it usable by the older sender. Check unresolved sends against the relay.
 
 Scorecard delivery runs in the **worker**, not in the browser request. Give the worker the SMTP settings, sender
 address and network access required by the relay. The relay must support SMTP AUTH, even on loopback: set

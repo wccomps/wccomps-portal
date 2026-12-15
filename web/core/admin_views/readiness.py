@@ -328,11 +328,11 @@ def _check_packets_distributed() -> CheckResult:
 
     event = Event.objects.open()
     if event is None:
-        return ("warn", "No event is open, so no packet can be sent", None)
+        return ("warn", "No event is open, so no packet can be released", None)
     packets_link = {"type": "link", "url": reverse("packets_list"), "label": "View Packets"}
     sent = Packet.objects.sent().filter(event=event)
     if not sent.exists():
-        return ("warn", f"No packet has been sent for {event}", packets_link)
+        return ("warn", f"No packet has been released for {event}", packets_link)
 
     missing = [
         (packet.title, teams_with_incomplete_distribution(Packet.objects.filter(pk=packet.pk)).count())

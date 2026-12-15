@@ -1,4 +1,5 @@
 import json
+import re
 from smtplib import SMTPDataError
 from unittest.mock import patch
 
@@ -9,7 +10,7 @@ from django.urls import reverse
 from registration.models import School
 
 from packets.models import Packet, PacketDistribution
-from packets.services import PacketDistributionService
+from packets.services import PacketDistributionService, packet_resend_token
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -54,13 +55,16 @@ def test_one_request_completes_only_eligible_records(current_event, gold_team_us
             elif number == 4:
                 row.mark_as_sent("old@example.edu")
             elif number == 5:
-                row.email_error_message = "Check delivery before resending."
-                row.save(update_fields=["email_error_message"])
+                row.email_status = "unconfirmed"
+                row.save(update_fields=["email_status"])
     late = _team_with_school(8)
     Team.objects.create(team_number=9, team_name="No school", is_active=True)
-    old_failure = _team_with_school(10)
+    uncertain_team = _team_with_school(10)
     PacketDistribution.objects.create(
-        packet=packet, team=old_failure, email_status="failed", email_error_message="Connection unexpectedly closed"
+        packet=packet,
+        team=uncertain_team,
+        email_status="unconfirmed",
+        email_error_message="Connection unexpectedly closed",
     )
     before = Packet.objects.get(pk=packet.pk)
 
@@ -78,11 +82,11 @@ def test_one_request_completes_only_eligible_records(current_event, gold_team_us
         (2, "sent"),
         (3, "sent"),
         (4, "sent"),
-        (5, "pending"),
+        (5, "unconfirmed"),
         (6, "failed"),
         (7, "failed"),
         (8, "sent"),
-        (10, "failed"),
+        (10, "unconfirmed"),
     ]
     assert packet.distributions.get(team=late).web_access_enabled
     packet.refresh_from_db()
@@ -96,7 +100,7 @@ def test_one_request_completes_only_eligible_records(current_event, gold_team_us
     assert len(mail.outbox) == 4
 
     history = client.get(reverse("packet_detail", args=[packet.pk])).content.decode()
-    assert history.count(">Check delivery</") == 2
+    assert len(re.findall(r">\s*Check delivery\s*</", history)) == 2
     assert "Connection unexpectedly closed" not in history
 
 
@@ -133,9 +137,7 @@ def test_only_released_packets_can_be_completed(current_event, status):
     assert not mail.outbox
 
 
-@pytest.mark.parametrize(
-    ("status", "shown"), [("draft", False), ("cancelled", False), ("distributing", True), ("completed", True)]
-)
+@pytest.mark.parametrize(("status", "shown"), [("draft", False), ("cancelled", False), ("completed", True)])
 def test_the_button_shows_for_released_packets(current_event, gold_team_user, status, shown):
     packet = _packet(current_event, status=status)
     client = Client()
@@ -146,26 +148,21 @@ def test_the_button_shows_for_released_packets(current_event, gold_team_user, st
     assert ('data-action="complete_distribution"' in content) is shown
 
 
-@pytest.mark.parametrize(
-    ("status", "error"), [("pending", "Check delivery"), ("failed", "Connection unexpectedly closed")]
-)
-def test_a_refused_manual_resend_does_not_clear_an_unconfirmed_attempt(current_event, status, error):
+def test_a_refused_manual_resend_does_not_clear_an_unconfirmed_attempt(current_event):
     packet = _packet(current_event)
     team = _team_with_school(1)
-    row = PacketDistribution.objects.create(packet=packet, team=team, email_status=status, email_error_message=error)
+    row = PacketDistribution.objects.create(packet=packet, team=team, email_status="unconfirmed")
     service = PacketDistributionService()
     with patch("packets.services.EmailMultiAlternatives.send", side_effect=SMTPDataError(554, b"Refused")) as submit:
         assert "refused" in service.resend_to_team(
             packet,
             team,
             "new@example.edu",
-            event_id=packet.event_id,
-            school_revision=team.school_revision,
-            school_info_id=team.school_info.pk,
+            review_token=packet_resend_token(packet, team, team.school_info),
         )
         assert "No eligible distributions" in _completion(packet)["message"]
     submit.assert_called_once()
     row.refresh_from_db()
-    assert row.email_status == "pending"
+    assert row.email_status == "unconfirmed"
     assert "Check delivery" in row.email_error_message
     assert SchoolInfo.objects.get(team=team).contact_email == "new@example.edu"

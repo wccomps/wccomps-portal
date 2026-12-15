@@ -1,4 +1,4 @@
-"""Only a draft packet can be cancelled: a sent one reached the teams, and the school list guards count it as sent."""
+"""Only a draft packet can be cancelled: the school-list guards depend on a packet's release record."""
 
 import json
 
@@ -33,14 +33,13 @@ def _cancel(user, packet):
     return json.loads(b"".join(response.streaming_content).decode().strip().splitlines()[-1])
 
 
-@pytest.mark.parametrize("status", ["distributing", "completed"])
-def test_cancelling_a_sent_packet_is_refused(gold_team_user, current_event, status):
-    packet = _packet(current_event, status)
+def test_cancelling_a_released_packet_is_refused(gold_team_user, current_event):
+    packet = _packet(current_event, "completed")
 
     done = _cancel(gold_team_user, packet)
 
     packet.refresh_from_db()
-    assert packet.status == status
+    assert packet.is_released
     assert done["success"] is False
     assert "Only a draft packet can be cancelled" in done["message"]
     with pytest.raises(PacketsSentError):
@@ -71,7 +70,7 @@ def test_a_stale_release_cannot_restore_a_cancelled_draft(current_event):
     assert not packet.distributions.exists()
 
 
-@pytest.mark.parametrize(("status", "shown"), [("draft", True), ("distributing", False), ("completed", False)])
+@pytest.mark.parametrize(("status", "shown"), [("draft", True), ("completed", False), ("cancelled", False)])
 def test_packet_detail_only_offers_distribute_and_cancel_for_drafts(gold_team_user, current_event, status, shown):
     packet = _packet(current_event, status)
     client = Client()

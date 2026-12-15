@@ -9,7 +9,7 @@ from core.models import AuditLog, QueuedTask
 from team.models import SchoolInfo, Team
 
 from ..models import Packet, PacketDistribution
-from ..services import PacketDistributionService, begin_distribution
+from ..services import PacketDistributionService, begin_distribution, packet_resend_token
 
 
 class PacketDistributionServiceTestCase(TestCase):
@@ -73,9 +73,7 @@ class PacketDistributionServiceTestCase(TestCase):
             team,
             primary,
             secondary,
-            event_id=self.event.pk,
-            school_revision=team.school_revision,
-            school_info_id=SchoolInfo.objects.filter(team=team).values_list("pk", flat=True).first(),
+            review_token=packet_resend_token(self.packet, team, SchoolInfo.objects.filter(team=team).first()),
         )
 
     @patch("packets.services.enable_team_account")

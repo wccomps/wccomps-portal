@@ -17,7 +17,7 @@ from django.utils.http import content_disposition_header
 from hypothesis import example, given
 from hypothesis import strategies as st
 from packets.forms import PacketResendForm, parse_team_extras
-from packets.models import SENT_STATUSES, Packet
+from packets.models import RELEASED_STATUS, Packet
 from registration.forms import EventForm, RegistrationForm
 from registration.models import (
     SCHOOL_NAME_MAX_LENGTH,
@@ -185,7 +185,7 @@ def test_an_uploaded_packet_is_stored_and_downloads(name: str, content_type: str
         packet = Packet.objects.order_by("-pk").first()
         if packet is None:
             return
-        Packet.objects.filter(pk=packet.pk).update(status=SENT_STATUSES[0], web_access_enabled=True)
+        Packet.objects.filter(pk=packet.pk).update(status=RELEASED_STATUS, web_access_enabled=True)
         download = client.get(reverse("download_packet", args=[packet.pk]))
         assert download.status_code == 200
         assert download["Content-Disposition"] == content_disposition_header(

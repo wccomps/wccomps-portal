@@ -380,7 +380,6 @@ def test_with_no_event_open_it_creates_and_closes_the_event_for_the_current_scho
     set_team_school(first, "Example University", contact_email="c@example.edu")
     set_team_school(second, "School Two", contact_email="c2@example.edu")
     sent = _sent_packet(status="completed")
-    sending = _sent_packet(status="distributing")
     draft = _sent_packet(status="draft")
     earlier = Event.objects.create(season=season, name="Earlier", event_type="qualifier", date=date(2026, 9, 1))
     stamped = _sent_packet(status="completed", event=earlier)
@@ -404,7 +403,7 @@ def test_with_no_event_open_it_creates_and_closes_the_event_for_the_current_scho
         (5, "Example University"),
         (6, "School Two"),
     }
-    for packet, owner in ((sent, event), (sending, event), (draft, None), (stamped, earlier)):
+    for packet, owner in ((sent, event), (draft, None), (stamped, earlier)):
         packet.refresh_from_db()
         assert packet.event == owner
     assert not ServiceScore.objects.exists()

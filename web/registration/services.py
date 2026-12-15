@@ -73,7 +73,7 @@ from .stage import (
 
 
 class PacketsSentError(Exception):
-    """Packets went out for the open event, so its teams' schools can only be changed, not removed."""
+    """Packets were released for the open event, so schools can only be changed, not removed."""
 
 
 def roster_edit_problem(event: Event | None) -> str:
@@ -453,7 +453,7 @@ def activate_teams(teams: list[Team]) -> int:
 def remove_team_school(team: Team, expected_school_id: int | None = None) -> None:
     """Take the team out of the school list and out of the open event; earlier events keep their assignments.
 
-    PacketsSentError when packets went out for the open event: they reached the team under this school.
+    PacketsSentError when packets were released for the open event.
     SchoolChangedError when expected_school_id (the school the page showed) is no longer the team's school.
     EventRosterLockedError if the roster is locked or the slot has live scoring evidence.
     TeamLinkedError while the team has linked Discord members, checked under the team row's lock as a link takes it.
@@ -469,7 +469,7 @@ def remove_team_school(team: Team, expected_school_id: int | None = None) -> Non
         raise SchoolChangedError(f"Team {team.team_number}'s school changed since you opened this page; reload.")
     if packets_sent(event):
         raise PacketsSentError(
-            f"Packets have already been sent for {event}. If the slot has no grading work, scores, tickets or "
+            f"Packets have already been released for {event}. If the slot has no grading work, scores, tickets or "
             "incident reports, you can change its school on its School Info page."
         )
     accounts = lock_team_accounts((team,)).get(team.team_number, []) if current is not None else []
@@ -489,7 +489,7 @@ def remove_team_school(team: Team, expected_school_id: int | None = None) -> Non
 def clear_school_list() -> int:
     """Empty the school list and the open event's assignments with it; earlier events keep theirs.
 
-    Returns how many school info records were deleted; PacketsSentError when packets went out for the open event,
+    Returns how many school info records were deleted; PacketsSentError when packets were released for the open event,
     TeamLinkedError while any team has linked Discord members.
     EventRosterLockedError if the roster is locked or an occupied slot has live scoring evidence.
     """
@@ -502,7 +502,7 @@ def _clear_school_list(event: Event | None, *, incoming: Mapping[int, str] | Non
         raise EventRosterLockedError(problem)
     if packets_sent(event):
         raise PacketsSentError(
-            f"Packets have already been sent for {event}. Change individual schools on School Info only for slots "
+            f"Packets have already been released for {event}. Change individual schools on School Info only for slots "
             "without grading work, scores, tickets or incident reports."
         )
     current = dict(SchoolInfo.objects.values_list("team_id", "school__name_key"))
@@ -629,8 +629,8 @@ def import_problem(event: Event | NewEvent) -> str:
             return problem
     if packets_sent(open_now):
         return (
-            f"Packets have already been sent for {open_now}. Re-importing reassigns team numbers, so sent credentials "
-            "would reach the wrong school. "
+            f"Packets have already been released for {open_now}. Re-importing could reassign team numbers after "
+            "packets became available to their assigned schools. "
             "Change individual schools on School Info only for slots without grading work, scores, tickets or incident "
             "reports. To add late schools, use Add schools."
         )
@@ -1432,7 +1432,7 @@ def event_delete_problem(event: Event) -> str:
     if event.team_assignments.exists():
         return f"{event} has schools assigned to teams, which are kept as the season's history."
     if Packet.objects.sent().filter(event=event).exists():
-        return f"Packets were sent for {event}; they are kept with it."
+        return f"Packets were released for {event}; they are kept with it."
     if ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=event.pk).exists():
         return f"{event} has scorecard delivery attempts, which are kept with it."
     if legacy_delivered_recipients().filter(delivery__dispatch__event=event).exists():

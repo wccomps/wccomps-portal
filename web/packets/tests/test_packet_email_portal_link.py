@@ -6,7 +6,7 @@ from django.test import override_settings
 from registration.models import School
 
 from packets.models import Packet, PacketDistribution
-from packets.services import PacketDistributionService, begin_distribution
+from packets.services import PacketDistributionService, begin_distribution, packet_resend_token
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
@@ -53,9 +53,7 @@ def test_the_email_links_the_team_packet_page(team, packet, send, current_event,
             packet,
             team,
             "team7@example.edu",
-            event_id=current_event.pk,
-            school_revision=team.school_revision,
-            school_info_id=team.school_info.pk,
+            review_token=packet_resend_token(packet, team, team.school_info),
         )
         assert error is None
     else:

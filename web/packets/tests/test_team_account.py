@@ -13,7 +13,7 @@ from registration.stage import Stage, event_stage
 from core.authentik_manager import AuthentikAPIError
 from core.models import AuditLog, CompetitionConfig
 from packets.models import Packet, PacketDistribution
-from packets.services import PacketDistributionService
+from packets.services import PacketDistributionService, packet_resend_token
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
@@ -60,9 +60,7 @@ def _send(distribution, user=DISABLED, error=None):
             distribution.packet,
             distribution.team,
             "c@example.edu",
-            event_id=distribution.packet.event_id,
-            school_revision=distribution.team.school_revision,
-            school_info_id=distribution.team.school_info.pk,
+            review_token=packet_resend_token(distribution.packet, distribution.team, distribution.team.school_info),
         )
         assert failure is None
     return manager, email

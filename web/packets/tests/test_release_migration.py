@@ -8,7 +8,7 @@ from team.models import Team
 
 
 @pytest.mark.django_db(transaction=True)
-def test_release_migration_preserves_history_and_accepts_writes_from_old_processes(current_event):
+def test_release_migration_preserves_history_and_holds_legacy_uncertainty(current_event):
     before = [("packets", "0010_packet_stored_file")]
     executor = MigrationExecutor(connection)
     latest = executor.loader.graph.leaf_nodes()
@@ -30,6 +30,21 @@ def test_release_migration_preserves_history_and_accepts_writes_from_old_process
         record = old_distributions.create(
             packet_id=unfinished.pk, team_id=team.pk, email_error_message="Check delivery", download_count=2
         )
+        ambiguous = old_distributions.create(
+            packet_id=already_sent.pk,
+            team_id=team.pk,
+            email_status="failed",
+            email_error_message="Connection unexpectedly closed",
+            email_sent_to="original@example.edu",
+            email_sent_at=release_time,
+        )
+        refused = old_distributions.create(
+            packet_id=cancelled.pk,
+            team_id=team.pk,
+            email_status="failed",
+            email_error_message="No email address for team 1",
+        )
+        pending = old_distributions.create(packet_id=draft.pk, team_id=team.pk)
 
         MigrationExecutor(connection).migrate(latest)
 
@@ -48,13 +63,25 @@ def test_release_migration_preserves_history_and_accepts_writes_from_old_process
         assert Packet.objects.get(pk=cancelled.pk).status == "cancelled"
         migrated_record = PacketDistribution.objects.get(pk=record.pk)
         assert (migrated_record.email_status, migrated_record.email_error_message, migrated_record.download_count) == (
-            "pending",
+            "unconfirmed",
             "Check delivery",
             2,
         )
-        late = old_packets.create(**fields, status="distributing", event_id=current_event.pk)
-        old_distributions.create(packet_id=late.pk, team_id=team.pk)
-        assert Packet.objects.downloadable().get(pk=late.pk).release_label == "Released"
-        assert PacketDistribution.objects.visible_to(team).filter(packet_id=late.pk).exists()
+        assert migrated_record.updated_at == record.updated_at
+        ambiguous = PacketDistribution.objects.get(pk=ambiguous.pk)
+        assert (
+            ambiguous.email_status,
+            ambiguous.email_error_message,
+            ambiguous.email_sent_to,
+            ambiguous.email_sent_at,
+        ) == (
+            "unconfirmed",
+            "Connection unexpectedly closed",
+            "original@example.edu",
+            release_time,
+        )
+        assert PacketDistribution.objects.get(pk=refused.pk).email_status == "failed"
+        assert PacketDistribution.objects.get(pk=pending.pk).email_status == "pending"
+        assert PacketDistribution.objects.visible_to(team).filter(packet_id=migrated.pk).exists()
     finally:
         MigrationExecutor(connection).migrate(latest)

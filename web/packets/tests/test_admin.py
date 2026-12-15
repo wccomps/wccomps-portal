@@ -84,7 +84,7 @@ def test_the_change_page_has_no_event_or_status_input(staff_client):
 
 
 def test_admin_can_control_team_downloads_without_rewriting_delivery(staff_client):
-    packet = _packet(status="distributing")
+    packet = _packet(status="completed")
     other_packet = _packet("Other")
     team = Team.objects.create(team_number=1, team_name="Team 1")
     other_team = Team.objects.create(team_number=2, team_name="Team 2")
@@ -125,7 +125,7 @@ def test_admin_can_control_team_downloads_without_rewriting_delivery(staff_clien
 )
 def test_retired_admin_actions_cannot_change_delivery(staff_client, current_event, admin_model, action):
     draft = _packet("Draft")
-    sending = _packet("Sending", status="distributing", event=current_event)
+    sending = _packet("Released", status="completed", event=current_event)
     team = Team.objects.create(team_number=1, team_name="Team 1")
     dist = PacketDistribution.objects.create(packet=sending, team=team, email_status="failed")
     selected = [draft.pk, sending.pk] if admin_model == "packet" else [dist.pk]
@@ -137,13 +137,13 @@ def test_retired_admin_actions_cannot_change_delivery(staff_client, current_even
     draft.refresh_from_db()
     sending.refresh_from_db()
     dist.refresh_from_db()
-    assert (draft.status, sending.status, dist.email_status) == ("draft", "distributing", "failed")
+    assert (draft.status, sending.status, dist.email_status) == ("draft", "completed", "failed")
 
 
 @pytest.mark.parametrize("admin_model", ["packet", "packetdistribution"])
-def test_the_released_filter_includes_legacy_writes(staff_client, admin_model):
+def test_the_released_filter_excludes_drafts(staff_client, admin_model):
     team = Team.objects.create(team_number=1, team_name="Team 01")
-    for title, status in (("Legacy rules", "distributing"), ("Released rules", "completed"), ("Unsent rules", "draft")):
+    for title, status in (("Released rules", "completed"), ("Unsent rules", "draft")):
         PacketDistribution.objects.create(packet=_packet(title, status=status), team=team)
     query_key = "status__exact" if admin_model == "packet" else "packet__status__exact"
 
@@ -151,7 +151,6 @@ def test_the_released_filter_includes_legacy_writes(staff_client, admin_model):
 
     assert response.status_code == 200
     text = response.content.decode()
-    assert "Legacy rules" in text
     assert "Released rules" in text
     assert "Unsent rules" not in text
 

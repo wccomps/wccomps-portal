@@ -55,7 +55,7 @@ class TestPacket:
         begin_distribution(packet)
 
         packet.refresh_from_db()
-        assert packet.release_label == "Released"
+        assert packet.get_status_display() == "Released"
         assert packet.web_access_enabled is False
         assert packet.distributions.get().web_access_enabled is False
 
@@ -158,7 +158,7 @@ class TestDistributionStats:
         content = client.get(reverse("packet_detail", args=[counted_packet.id])).content.decode()
 
         spans = {text.strip() for text in re.findall(r">([^<>]*)</span>", content)}
-        assert {"6 teams", "2 sent", "1 pending", "3 failed", "4 downloaded"} <= spans
+        assert {"6 teams", "2 accepted at least once", "1 pending", "3 latest failed", "4 downloaded"} <= spans
 
     def test_the_packet_history_shows_each_count(self, counted_packet, gold_team_user):
         client = Client()
@@ -167,6 +167,6 @@ class TestDistributionStats:
         content = " ".join(client.get(reverse("packets_list")).content.decode().split())
 
         assert "6 teams, 4 downloaded" in content
-        assert "2 sent" in content
+        assert "2 accepted at least once" in content
         assert "1 pending" in content
-        assert "3 failed" in content
+        assert "3 latest failed" in content

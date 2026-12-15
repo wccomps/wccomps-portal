@@ -39,9 +39,14 @@ def _packet(title: str, status: str, sends: list[tuple[str, bool]]) -> Packet:
 def packets() -> tuple[Packet, Packet]:
     active = _packet(
         "Active",
-        "distributing",
-        [("sent", True)] + [("sent", False)] * 3 + [("failed", False)] * 3 + [("pending", False)] * 2,
+        "completed",
+        [("sent", True)]
+        + [("sent", False)] * 3
+        + [("failed", False)] * 2
+        + [("unconfirmed", False)]
+        + [("pending", False)] * 2,
     )
+    active.distributions.filter(email_status__in=("failed", "unconfirmed")).update(email_sent_at=timezone.now())
     sent = _packet("Sent", "completed", [("sent", True)] * 2 + [("sent", False)] + [("failed", False)] * 2)
     return active, sent
 
@@ -59,7 +64,7 @@ def _text(response) -> str:
     return re.sub(r"\s+,", ",", text)
 
 
-def test_released_history_includes_legacy_rows_and_shows_distribution_counts(client, packets):
+def test_released_history_shows_prior_acceptance_and_latest_outcomes(client, packets):
     _packet("Still a draft", "draft", [])
     _packet("No longer available", "cancelled", [])
 
@@ -67,14 +72,24 @@ def test_released_history_includes_legacy_rows_and_shows_distribution_counts(cli
 
     assert "Still a draft" not in text
     assert "No longer available" not in text
-    assert " Active p.pdf (1 byte) Released 9 teams, 1 downloaded, 4 sent, 2 pending, 3 failed " in text
-    assert " Sent p.pdf (1 byte) Released 5 teams, 2 downloaded, 3 sent, 2 failed " in text
+    assert (
+        " Active p.pdf (1 byte) Released 9 teams, 1 downloaded, "
+        "7 accepted at least once, 2 pending, 2 latest failed, 1 unconfirmed "
+    ) in text
+    assert " Sent p.pdf (1 byte) Released 5 teams, 2 downloaded, 3 accepted at least once, 2 latest failed " in text
 
 
 def test_the_packet_page_shows_its_counts(client, packets):
     text = _text(client.get(reverse("packet_detail", args=[packets[0].pk])))
 
-    for shown in ("9 teams", "4 sent", "2 pending", "3 failed", "1 downloaded"):
+    for shown in (
+        "9 teams",
+        "7 accepted at least once",
+        "2 pending",
+        "2 latest failed",
+        "1 unconfirmed",
+        "1 downloaded",
+    ):
         assert f" {shown} " in text
 
 
@@ -82,6 +97,6 @@ def test_the_packet_admin_shows_the_counts(client, packets):
     change = _text(client.get(reverse("admin:packets_packet_change", args=[packets[0].pk])))
     changelist = _text(client.get(reverse("admin:packets_packet_changelist")))
 
-    assert " Total: 9 Sent: 4 Failed: 3 Downloaded: 1 " in change
-    assert " Total: 9 Sent: 4 Failed: 3 Downloaded: 1 " in changelist
-    assert " Total: 5 Sent: 3 Failed: 2 Downloaded: 2 " in changelist
+    assert " Total: 9 Accepted (ever): 7 Latest failed: 2 Unconfirmed: 1 Pending: 2 Downloaded: 1 " in change
+    assert " Total: 9 Accepted (ever): 7 Latest failed: 2 Unconfirmed: 1 Pending: 2 Downloaded: 1 " in changelist
+    assert " Total: 5 Accepted (ever): 3 Latest failed: 2 Unconfirmed: 0 Pending: 0 Downloaded: 2 " in changelist

@@ -13,7 +13,7 @@ from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from packets.models import Packet, PacketDistribution
-from packets.services import PacketDistributionService, begin_distribution
+from packets.services import PacketDistributionService, begin_distribution, packet_resend_token
 from scoring.models import InjectScore, ServiceScore
 
 from core.models import UserGroups
@@ -271,15 +271,13 @@ def test_resending_to_a_team_takes_the_lock_before_its_check_and_contact_write(_
     packet = _sent_packet(team)
 
     team.refresh_from_db()
-    school_info_id = team.school_info.pk
+    review_token = packet_resend_token(packet, team, team.school_info)
     with CaptureQueriesContext(connection) as queries:
         PacketDistributionService().resend_to_team(
             packet,
             team,
             "new@example.edu",
-            event_id=packet.event_id,
-            school_revision=team.school_revision,
-            school_info_id=school_info_id,
+            review_token=review_token,
         )
 
     sql = [query["sql"] for query in queries.captured_queries]

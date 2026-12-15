@@ -3,8 +3,24 @@ from django.db import migrations, models
 
 def normalize_released_packets(apps, schema_editor):
     Packet = apps.get_model("packets", "Packet")
-    # Both values are readable by old processes. Do not change the release time or any distribution rows.
     Packet.objects.using(schema_editor.connection.alias).filter(status="distributing").update(status="completed")
+
+    # Legacy writers put arbitrary SMTP exceptions in failed rows; only known refusals are safe to retry.
+    distributions = apps.get_model("packets", "PacketDistribution").objects.using(schema_editor.connection.alias)
+    legacy_uncertain = models.Q(email_status="pending") & ~models.Q(email_error_message="")
+    legacy_uncertain |= models.Q(email_status="failed") & ~models.Q(
+        models.Q(
+            email_error_message__in=(
+                "Mail relay authentication failed.",
+                "The mail relay refused the email.",
+                "The mail backend did not send the email.",
+                "Email was not sent.",
+            )
+        )
+        | models.Q(email_error_message__startswith="No email address for team ")
+        | models.Q(email_error_message__startswith="Failed to set Authentik password for team ")
+    )
+    distributions.filter(legacy_uncertain).update(email_status="unconfirmed")
 
 
 class Migration(migrations.Migration):
@@ -19,6 +35,38 @@ class Migration(migrations.Migration):
                 choices=[("draft", "Draft"), ("completed", "Released"), ("cancelled", "Cancelled")],
                 db_index=True,
                 default="draft",
+                max_length=20,
+            ),
+        ),
+        migrations.AlterField(
+            model_name="packet",
+            name="event",
+            field=models.ForeignKey(
+                "registration.event",
+                blank=True,
+                help_text="Set to the open event when the packet is released",
+                null=True,
+                on_delete=models.SET_NULL,
+                related_name="packets",
+            ),
+        ),
+        migrations.AlterField(
+            model_name="packet",
+            name="actual_distribution_time",
+            field=models.DateTimeField(blank=True, help_text="When the packet was released", null=True),
+        ),
+        migrations.AlterField(
+            model_name="packetdistribution",
+            name="email_status",
+            field=models.CharField(
+                choices=[
+                    ("pending", "Pending"),
+                    ("sent", "Accepted"),
+                    ("failed", "Failed"),
+                    ("unconfirmed", "Check delivery"),
+                ],
+                db_index=True,
+                default="pending",
                 max_length=20,
             ),
         ),

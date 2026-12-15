@@ -14,7 +14,7 @@
         {% if draft_packet %}
             <div class="status-bar d-flex items-center gap-10 flex-wrap">
                 <c-badge variant="{{ draft_packet.status|badge_variant:'packet' }}">
-                    {{ draft_packet.release_label }}
+                    {{ draft_packet.get_status_display }}
                 </c-badge>
                 <c-link href="{% url 'packet_detail' draft_packet.id %}">{{ draft_packet.title }}</c-link>
                 <span class="text-muted">{{ draft_packet.filename }} ({{ draft_packet.file_size|filesizeformat }})</span>

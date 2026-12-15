@@ -12,17 +12,11 @@ if TYPE_CHECKING:
     from team.models import Team
 
 
-# Old processes recognize "completed" and may still write "distributing" during a rolling upgrade.
 RELEASED_STATUS = "completed"
-SENT_STATUSES = (RELEASED_STATUS, "distributing")
 
-EMAIL_ACCEPTED = Q(email_status="sent") | Q(email_sent_at__isnull=False)
-_CHECKED_FAILURES = (
-    "Mail relay authentication failed.",
-    "The mail relay refused the email.",
-    "The mail backend did not send the email.",
-    "Email was not sent.",
-)
+
+def email_accepted(prefix: str = "") -> Q:
+    return Q(**{f"{prefix}email_status": "sent"}) | Q(**{f"{prefix}email_sent_at__isnull": False})
 
 
 class DistributionStats(TypedDict):
@@ -32,13 +26,14 @@ class DistributionStats(TypedDict):
     pending_count: int
     sent_count: int
     failed_count: int
+    unconfirmed_count: int
     downloaded_count: int
 
 
 class PacketQuerySet(models.QuerySet["Packet"]):
     def sent(self) -> PacketQuerySet:
         """Packets released for distribution, regardless of email outcome."""
-        return self.filter(status__in=SENT_STATUSES)
+        return self.filter(status=RELEASED_STATUS)
 
     def downloadable(self) -> PacketQuerySet:
         """Released packets with web access enabled."""
@@ -49,8 +44,9 @@ class PacketQuerySet(models.QuerySet["Packet"]):
         return self.annotate(
             total_distributions=Count("distributions"),
             pending_count=Count("distributions", filter=Q(distributions__email_status="pending")),
-            sent_count=Count("distributions", filter=Q(distributions__email_status="sent")),
+            sent_count=Count("distributions", filter=email_accepted("distributions__")),
             failed_count=Count("distributions", filter=Q(distributions__email_status="failed")),
+            unconfirmed_count=Count("distributions", filter=Q(distributions__email_status="unconfirmed")),
             downloaded_count=Count("distributions", filter=Q(distributions__downloaded_at__isnull=False)),
         )
 
@@ -75,7 +71,7 @@ def packets_sent(event: Event | None) -> bool:
 
 
 class Packet(StoredFile):
-    """Pre-competition information packet to be distributed to all teams."""
+    """Pre-competition information packet for active teams on the school list."""
 
     objects: ClassVar[PacketManager] = PacketManager()
     DEFAULT_NAME = "unnamed"
@@ -93,7 +89,7 @@ class Packet(StoredFile):
         null=True,
         blank=True,
         related_name="packets",
-        help_text="Set to the open event when the packet is sent",
+        help_text="Set to the open event when the packet is released",
     )
     title = models.CharField(max_length=255, help_text="Packet title/description")
     file_size = models.IntegerField(help_text="File size in bytes")
@@ -103,7 +99,7 @@ class Packet(StoredFile):
     actual_distribution_time = models.DateTimeField(
         null=True,
         blank=True,
-        help_text="When distribution actually started",
+        help_text="When the packet was released",
     )
 
     send_via_email = models.BooleanField(default=True, help_text="Send packet via email to team contacts")
@@ -127,16 +123,11 @@ class Packet(StoredFile):
         return super().with_file(data, name, file_size=len(data), **fields)
 
     def __str__(self) -> str:
-        return f"{self.title} ({self.release_label})"
+        return f"{self.title} ({self.get_status_display()})"
 
     @property
     def is_released(self) -> bool:
-        return self.status in SENT_STATUSES
-
-    @property
-    def release_label(self) -> str:
-        status = RELEASED_STATUS if self.is_released else self.status
-        return self.STATUS_CHOICES.get(status, status)
+        return self.status == RELEASED_STATUS
 
 
 class PacketDistributionQuerySet(models.QuerySet["PacketDistribution"]):
@@ -153,8 +144,9 @@ class PacketDistributionQuerySet(models.QuerySet["PacketDistribution"]):
 class PacketDistribution(models.Model):
     STATUS_CHOICES = [
         ("pending", "Pending"),
-        ("sent", "Sent"),
+        ("sent", "Accepted"),
         ("failed", "Failed"),
+        ("unconfirmed", "Check delivery"),
     ]
 
     packet = models.ForeignKey(Packet, on_delete=models.CASCADE, related_name="distributions")
@@ -189,20 +181,6 @@ class PacketDistribution(models.Model):
 
     def __str__(self) -> str:
         return f"{self.packet.title} for Team {self.team.team_number} ({self.email_status})"
-
-    @property
-    def email_unconfirmed(self) -> bool:
-        if self.email_status == "pending":
-            return bool(self.email_error_message or self.email_attempts)
-        # Old writers recorded arbitrary SMTP exceptions as failures without an attempt number.
-        return (
-            self.email_status == "failed"
-            and not self.email_attempts
-            and self.email_error_message not in _CHECKED_FAILURES
-            and not self.email_error_message.startswith(
-                ("No email address for team ", "Failed to set Authentik password for team ")
-            )
-        )
 
     def mark_as_sent(self, email: str) -> None:
         self.email_status = "sent"
