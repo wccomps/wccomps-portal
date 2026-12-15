@@ -7,7 +7,10 @@ import pytest
 from django.urls import reverse
 
 from core.authentik_utils import Changed, SignedOut, TeamReset
+from core.models import QueuedTask
+from core.queued_tasks import SetupTeamInfrastructure
 from core.tests.roles import role_user
+from team.models import Team
 
 from .conftest import create_session_context
 
@@ -16,8 +19,6 @@ pytestmark = [pytest.mark.browser, pytest.mark.django_db(transaction=True)]
 
 @pytest.fixture
 def team_page(live_server, pw_browser):
-    from team.models import Team
-
     Team.objects.create(team_number=8, team_name="Team 08", is_active=True)
     context = create_session_context(pw_browser, live_server, role_user("admin"))
     page = context.new_page()
@@ -39,8 +40,50 @@ def test_a_button_question_answered_no_posts_nothing(team_page):
     page.on("dialog", dismiss)
     page.get_by_role("button", name="Recreate Discord Channels").click()
     page.wait_for_timeout(500)
-    assert questions == ["Are you sure you want to recreate Discord channels for this team?"]
+    assert questions == [
+        "Replace this team's Discord role and channels? Existing messages and ticket threads will be lost."
+    ]
     assert posts == []
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_recreate_from_either_page_queues_the_confirmed_teams(team_page, live_server, bulk):
+    page, posts = team_page
+    if bulk:
+        Team.objects.create(team_number=9, team_name="Team 09")
+        page.goto(live_server.url + reverse("admin_teams"))
+        page.get_by_label("Team Numbers").fill("8-9")
+        page.get_by_label("Action", exact=True).select_option(label="Recreate Discord Channels")
+        button = page.get_by_role("button", name="Execute")
+    else:
+        button = page.get_by_role("button", name="Recreate Discord Channels")
+
+    questions = []
+
+    def accept(dialog):
+        questions.append(dialog.message)
+        dialog.accept()
+
+    page.on("dialog", accept)
+    path = reverse("admin_teams_bulk_action") if bulk else reverse("admin_team_action", args=[8])
+    endpoint = live_server.url + path
+    with page.expect_response(lambda response: response.url == endpoint) as result:
+        button.click()
+    assert result.value.ok
+    assert "Existing messages and ticket threads will be lost" in questions[0]
+    assert posts == [endpoint]
+    expected = (8, 9) if bulk else (8,)
+    assert [
+        task.typed_payload()
+        for task in QueuedTask.objects.filter(task_type=SetupTeamInfrastructure.task_type).order_by("id")
+    ] == [SetupTeamInfrastructure(team_number=number, recreate=True) for number in expected]
+    page.get_by_text("Team 8: Pending").wait_for()
+    QueuedTask.objects.filter(payload__team_number=8).update(status="failed", error_message="Missing permission")
+    QueuedTask.objects.filter(payload__team_number=9).update(status="completed")
+    page.get_by_role("link", name="Refresh status").click()
+    page.get_by_text("Team 8: Failed (Missing permission)").wait_for()
+    if bulk:
+        page.get_by_text("Team 9: Completed").wait_for()
 
 
 def test_a_question_answered_yes_posts(team_page):

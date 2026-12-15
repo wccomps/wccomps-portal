@@ -54,7 +54,7 @@ def results():
     )
     schools = [School.for_name(name) for name in ("North Example", "South Example")]
     event.open()
-    ScoringTemplate.objects.create(service_max=100, inject_max=100)
+    ScoringTemplate.objects.update(service_max=100, inject_max=100)
     for number, school in enumerate(schools, 1):
         team = Team.objects.create(team_number=number, team_name=f"Example Team {number}", is_active=True)
         EventTeamAssignment.objects.create(event=event, school=school, team=team)

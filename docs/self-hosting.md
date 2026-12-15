@@ -398,6 +398,11 @@ Without Quotient, inject grading says Quotient is unavailable, box lists stay em
 stop's score sync step fails (the stop still completes), and the worker logs the failed sync once and retries it every
 15 minutes.
 
+Database setup installs the default scoring weights and raw maximums if there is no saved scoring setup.
+Service scores and the inject maximum can sync without a Gold member first visiting **Scoring setup**.
+Before grading, verify the inject maximum. To refresh it, select **Sync Now** under
+**Competition setup → Scoring engine (Quotient)**. If no maximum can be derived, the previous value stays.
+
 A service sync publishes the team scores, service detail and scaling maximum in one transaction. The maximum
 is the sum of each service's highest reported `max_points` among active portal teams. An export with actual
 checks reporting zero possible points sets the maximum to zero. No checks is not zero. Missing maxima,
@@ -709,6 +714,9 @@ Every setting, with its default when unset and its meaning. `.env.example` has t
 | `BOT_HEARTBEAT_DIR` | `/app/run/heartbeat` (the image creates it) | Where the worker and chat write the heartbeats `core.health` reads; for a plain run, set it to a writable directory |
 
 ### Discord settings
+
+Roles sync automatically in the competition server. Gold team and admins can use **Sync Roles** in the portal to
+preview Discord role changes without applying them, or run a sync on demand.
 
 An ID at `0` turns off what needs it.
 

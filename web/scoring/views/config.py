@@ -15,14 +15,7 @@ from ..quotient_sync import sync_service_scores
 
 @require_permission("gold_team", error_message="Only Gold Team members can access this")
 def scoring_config(request: HttpRequest) -> HttpResponse:
-    template = ScoringTemplate.objects.first()
-    if not template:
-        template = ScoringTemplate.objects.create()
-        messages.warning(
-            request,
-            "Before grading injects, open Competition setup and select Sync Now under Scoring engine (Quotient) "
-            "to load the inject maximum.",
-        )
+    template = ScoringTemplate.objects.earliest()
 
     if request.method == "POST":
         form = ScoringTemplateForm(request.POST, instance=template)

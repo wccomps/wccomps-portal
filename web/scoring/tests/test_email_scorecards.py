@@ -34,7 +34,7 @@ def roster(client):
     event = Event.objects.create(
         season=season, name="Invitational", event_type="invitational", date=date(2026, 1, 10), is_active=True
     )
-    ScoringTemplate.objects.create(service_max=Decimal("1000"))
+    ScoringTemplate.objects.update(service_max=Decimal("1000"))
     infos = []
     for number, name, emails in (
         (1, "School One", ("coach@example.edu", "alternate@example.edu")),
@@ -398,7 +398,8 @@ def test_repeated_delivery_page_and_status_gets_do_not_queue_or_resume_mail(clie
     for _ in range(2):
         assert client.get(landing_url).status_code == 200
         assert client.get(event_url, reviewed).status_code == 200
-        assert client.get(status_url).status_code == 200
+        assert b"<html" in client.get(status_url).content
+        assert client.get(status_url, headers={"HX-Request": "true"}).status_code == 200
     assert not ScorecardAttempt.objects.exists()
     assert not tasks.exists()
 
@@ -412,7 +413,7 @@ def test_repeated_delivery_page_and_status_gets_do_not_queue_or_resume_mail(clie
     for _ in range(2):
         assert client.get(landing_url).status_code == 200
         assert client.get(event_url).status_code == 200
-        assert b"Resume Delivery" in client.get(status_url).content
+        assert b"Resume Delivery" in client.get(status_url, headers={"HX-Request": "true"}).content
     paused = ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.PAUSED)
     assert dict(paused.values_list("pk", "task_id")) == original
     assert ScorecardAttempt.objects.count() == len(original)
@@ -450,7 +451,7 @@ def test_settled_pause_requires_conflicting_address_cancellation_and_never_reque
     status_url = reverse("scoring:scorecard_delivery_status", args=[event.pk])
     resume_url = reverse("scoring:resume_scorecard_delivery")
     resume_data = {"event_id": event.pk, "revision": 1, "confirm": "1"}
-    status = client.get(status_url)
+    status = client.get(status_url, headers={"HX-Request": "true"})
     assert b"Resume Delivery" in status.content
     assert b"hx-trigger" not in status.content
     assert b"Wait for in-progress submissions" not in status.content
@@ -459,7 +460,8 @@ def test_settled_pause_requires_conflicting_address_cancellation_and_never_reque
     SchoolInfo.objects.filter(pk=second.pk).update(contact_email=info.contact_email)
     client.post(resume_url, resume_data)
     assert not ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).exists()
-    assert b"Cancel paused attempts with a school contact conflict" in client.get(status_url).content
+    status = client.get(status_url, headers={"HX-Request": "true"})
+    assert b"Cancel paused attempts with a school contact conflict" in status.content
 
     attempt = ScorecardAttempt.objects.get(address=info.contact_email)
     row = _team_row(client.get(_event_url(event)).content, info)

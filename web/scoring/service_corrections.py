@@ -189,9 +189,9 @@ def _integral(value: Decimal | None) -> int | str:
 
 
 def service_modifier() -> Decimal:
-    from .calculator import _get_modifiers, _template
+    from .calculator import _get_modifiers
 
-    return _get_modifiers(_template())[0]
+    return _get_modifiers(ScoringTemplate.objects.earliest())[0]
 
 
 def check_legacy_service_scale(event_id: int | None, template: ScoringTemplate, new_service_max: Decimal) -> None:

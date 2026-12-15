@@ -250,6 +250,7 @@ CODE_EXCEPTIONS = {
     "*:label_from_instance": "Django model choice fields call it for each option",
     "*:get_readonly_fields": "Django admin calls it on the change form",
     "*:abstract": DJANGO_MODEL_OPTION,
+    "web/scoring/models.py:get_latest_by": DJANGO_MODEL_OPTION,
     "*:verbose_name": DJANGO_MODEL_OPTION,
     "*:verbose_name_plural": DJANGO_MODEL_OPTION,
     "*:constraints": DJANGO_MODEL_OPTION,

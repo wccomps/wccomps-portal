@@ -9,12 +9,10 @@ from registration.models import Event
 from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 from team.models import Team
 
-from .forms import TicketCategoryForm
 from .models import (
     CommentRateLimit,
     Ticket,
     TicketAttachment,
-    TicketCategory,
     TicketComment,
     TicketHistory,
 )
@@ -42,41 +40,6 @@ class TicketHistoryInline(InspectionOnly[Ticket], PortalTabularInline[TicketHist
     extra = 0
     readonly_fields = ["timestamp", "action", "actor"]
     fields = ["action", "actor", "details", "timestamp"]
-
-
-@admin.register(TicketCategory)
-class TicketCategoryAdmin(PortalModelAdmin[TicketCategory]):
-    form = TicketCategoryForm
-    list_display = ["display_name", "points", "get_steps_count", "variable_points", "user_creatable", "sort_order"]
-    list_filter = ["variable_points", "user_creatable"]
-    ordering = ["sort_order", "display_name"]
-    fieldsets = (
-        (None, {"fields": ("display_name", "points", "playbook", "sort_order")}),
-        (
-            "Ticket Fields",
-            {
-                "fields": ("required_fields", "optional_fields"),
-            },
-        ),
-        (
-            "Variable Points",
-            {
-                "fields": (
-                    "variable_points",
-                    "variable_cost_note",
-                    "min_points",
-                    "max_points",
-                ),
-                "description": "Configure when point costs vary per ticket.",
-            },
-        ),
-        ("Visibility", {"fields": ("user_creatable",)}),
-    )
-
-    @admin.display(description="Playbook")
-    def get_steps_count(self, obj: TicketCategory) -> str:
-        count = len(obj.steps)
-        return f"{count} step{'s' if count != 1 else ''}" if count else "No steps"
 
 
 class _TicketAdminForm(forms.ModelForm[Ticket]):

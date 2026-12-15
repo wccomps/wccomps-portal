@@ -197,11 +197,9 @@ class TestQueuedTaskModel:
 
         assert task.typed_payload() == ReconcileTeams(requested_by="ops")
 
-    def test_clean_rejects_a_payload_missing_a_field(self):
-        from django.core.exceptions import ValidationError
-
-        with pytest.raises(ValidationError, match="team_number"):
-            QueuedTask(task_type="setup_team_infrastructure", payload={}).clean()
+    def test_typed_payload_rejects_a_missing_field(self):
+        with pytest.raises(InvalidPayloadError, match="team_number"):
+            QueuedTask(task_type="setup_team_infrastructure", payload={}).typed_payload()
 
 
 class TestCompetitionConfigModel:

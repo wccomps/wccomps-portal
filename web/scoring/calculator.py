@@ -139,10 +139,6 @@ def _raw_scores(teams: list[Team]) -> dict[int, _RawScores]:
     return raw
 
 
-def _template() -> ScoringTemplate:
-    return ScoringTemplate.objects.first() or ScoringTemplate()
-
-
 @dataclass
 class Standing:
     """A team's current score, computed from the scoring inputs on every read."""
@@ -233,7 +229,7 @@ def compute_standings() -> list[Standing]:
     """
     teams = list(Team.objects.filter(is_active=True).select_related("school_info__school").order_by("team_number"))
     raw = _raw_scores(teams)
-    template = _template()
+    template = ScoringTemplate.objects.earliest()
     modifiers = _get_modifiers(template)
     credits = current_credits([team.pk for team in teams], modifiers[0])
     excluded_team_ids = set(ScoringExclusion.objects.values_list("team_id", flat=True))

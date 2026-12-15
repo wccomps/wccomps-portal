@@ -25,8 +25,7 @@ REQUIRED_FIELD_ERRORS = {
 
 
 class TicketCategoryForm(forms.ModelForm[TicketCategory]):
-    """A ticket category, on the ops category page and in the admin. Its limits are the model's; the minimum,
-    maximum and sort order may be left blank, for 0."""
+    """Blank minimum, maximum and sort order mean zero."""
 
     required_fields = forms.MultipleChoiceField(
         choices=TICKET_FIELD_CHOICES,

@@ -134,9 +134,11 @@
                 membersUnlinked: false,
                 get membersShown() { return !this.membersUnlinked; },
 
-                teamAction(e) {
+                async teamAction(e) {
                     this.newPassword = '';
-                    this.doAction(e.currentTarget.dataset.action);
+                    const action = e.currentTarget.dataset.action;
+                    const result = await this.doAction(action, {}, { reload: action !== 'recreate_channels' });
+                    if (result?.status_url) location.assign(result.status_url);
                 },
 
                 async resetTeam() {

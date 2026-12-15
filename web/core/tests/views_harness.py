@@ -79,7 +79,6 @@ from scoring.models import (
     RedTeamScore,
     RedTeamScreenshot,
     ScoringExclusion,
-    ScoringTemplate,
     ServiceScore,
 )
 
@@ -179,7 +178,6 @@ def build_world() -> World:
     QuotientMetadataCache.objects.create(
         boxes=[{"name": "web", "ip": "10.0.0.5", "services": [{"name": "web-http", "display_name": "HTTP"}]}],
     )
-    ScoringTemplate.objects.first() or ScoringTemplate.objects.create()
 
     category = TicketCategory.objects.get(pk=6)
     box_reset = TicketCategory.objects.get(pk=BOX_RESET_CATEGORY_ID)

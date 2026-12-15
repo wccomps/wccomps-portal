@@ -29,6 +29,7 @@ from bot.tests.bot_harness import (
     on_message,
     on_message_edit,
     option_text,
+    seed_hostile,
     sent_problems,
     stored_text,
 )
@@ -368,15 +369,27 @@ def test_thread_names_and_autocomplete_choices_fit_in_100_characters(bot_world: 
 
 
 TICKET_BUTTON = Item("button", TicketButton, lambda run, data: TeamHelpView(run.discord.bot), EVERYONE)
-RECREATE = Command(AdminTeamsCog, AdminTeamsCog.admin_recreate_teams.callback, may("admin"))
 
 
 @example(count=30, name="c" * 100)
 @views_profile()
 @given(count=st.integers(25, 60), name=stored_text(100).filter(str.strip))
 def test_the_ticket_panel_and_its_select_fit_many_categories(bot_world: World, count: int, name: str) -> None:
-    """The category select offered every category a team may create, and Discord takes 25 options; the ticket
-    panel listed them all in its embed, past the 4096 characters a description takes."""
+    """Discord allows 25 select options and 4,096 characters per embed description."""
+    from asgiref.sync import async_to_sync
+
+    from bot.discord_queue import DiscordQueueProcessor
+    from core.models import QueuedTask
+    from core.queued_tasks import SetupTeamInfrastructure
+
     chosen = {"hostile rows": True, "a name": name, "a text": "t", "more categories": count, "more tickets": 0}
     drive(TICKET_BUTTON, bot_world, Chosen({**chosen, "role": "blue_team"}))
-    drive(RECREATE, bot_world, Chosen({**chosen, "role": "admin", "teams": "2"}))
+    with rolled_back(), discord_world(bot_world, confirm=True) as fakes:
+        seed_hostile(bot_world, Chosen(chosen))
+        (task,) = QueuedTask.enqueue(SetupTeamInfrastructure(team_number=2, recreate=True))
+        async_to_sync(DiscordQueueProcessor(fakes.bot)._process_task)(task)
+        task.refresh_from_db()
+        assert task.status == "completed"
+        assert fakes.sent
+        for sent in fakes.sent:
+            assert not sent_problems(sent), sent_problems(sent)

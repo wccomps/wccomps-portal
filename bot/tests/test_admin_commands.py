@@ -857,91 +857,20 @@ class TestAdminCommands:
         audit_logs = await AuditLog.objects.filter(action="teams_deactivated").acount()
         assert audit_logs == 1
 
-    async def test_recreate_teams(
-        self,
-        mock_interaction: Any,
-        mock_admin_user: Any,
-        mock_bot: Any,
+    async def test_reset_sends_ops_to_the_portal_if_recreation_was_not_queued(
+        self, mock_interaction: Any, mock_bot: Any
     ) -> None:
-        """Test /teams recreate command."""
-        mock_interaction.user.id = mock_admin_user._discord_id
+        from core.authentik_utils import Refused, TeamReset
 
-        # Create teams with existing Discord infrastructure
-        await Team.objects.acreate(
-            team_number=20,
-            team_name="Team 20",
-            discord_role_id=2001,
-            discord_category_id=3001,
-        )
-        await Team.objects.acreate(
-            team_number=21,
-            team_name="Team 21",
-            discord_role_id=2002,
-            discord_category_id=3002,
-        )
+        await Team.objects.acreate(team_number=20, team_name="Team 20")
+        callback = AdminTeamsCog.admin_reset_team.callback
+        with patch_globals(callback, {"reset_team": MagicMock(return_value=TeamReset(Refused("Failed"), False))}):
+            await callback(AdminTeamsCog(mock_bot), mock_interaction, team_number=20)
 
-        # Mock Discord infrastructure
-        role20 = MagicMock(spec=discord.Role)
-        role20.id = 2001
-        role20.delete = AsyncMock()
-
-        role21 = MagicMock(spec=discord.Role)
-        role21.id = 2002
-        role21.delete = AsyncMock()
-
-        category20 = MagicMock(spec=discord.CategoryChannel)
-        category20.id = 3001
-        category20.channels = []
-        category20.delete = AsyncMock()
-
-        category21 = MagicMock(spec=discord.CategoryChannel)
-        category21.id = 3002
-        category21.channels = []
-        category21.delete = AsyncMock()
-
-        mock_interaction.guild.get_role.side_effect = lambda rid: (
-            role20 if rid == 2001 else (role21 if rid == 2002 else None)
-        )
-        mock_interaction.guild.get_channel.side_effect = lambda cid: (
-            category20 if cid == 3001 else (category21 if cid == 3002 else None)
-        )
-
-        new_category = MagicMock(spec=discord.CategoryChannel)
-        new_category.channels = [MagicMock(), MagicMock()]  # Mock 2 channels
-        setup = AsyncMock(return_value=new_category)
-
-        mock_log_ops = AsyncMock()
-        callback = AdminTeamsCog.admin_recreate_teams.callback
-        with (
-            patch("bot.discord_manager.setup_team_infrastructure", setup),
-            patch_globals(callback, {"log_to_ops_channel": mock_log_ops}),
-        ):
-            cog = AdminTeamsCog(mock_bot)
-            await cog.admin_recreate_teams.callback(cog, mock_interaction, teams="20,21")
-
-            mock_log_ops.assert_called_once()
-
-        # Verify old infrastructure was deleted
-        role20.delete.assert_called_once()
-        role21.delete.assert_called_once()
-        category20.delete.assert_called_once()
-        category21.delete.assert_called_once()
-
-        # Verify new infrastructure was created
-        assert setup.call_count == 2
-
-        # Verify response was sent
-        mock_interaction.response.defer.assert_called_once_with(ephemeral=True)
-        mock_interaction.followup.send.assert_called_once()
-        call_args = mock_interaction.followup.send.call_args
-        assert "Success" in call_args.args[0] or "Recreated" in call_args.args[0]
-
-        # Verify audit log was created
-        audit_logs = await AuditLog.objects.filter(action="teams_recreated").acount()
-        assert audit_logs == 1
-
-        # Verify ops channel log
-        mock_log_ops.assert_called_once()
+        message = mock_interaction.followup.send.call_args.args[0]
+        assert "could not be queued" in message
+        assert "Teams in the portal" in message
+        assert "Recreate Discord Channels" in message
 
     async def test_activate_invalid_range(self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any) -> None:
         """Test /teams activate with invalid team range."""

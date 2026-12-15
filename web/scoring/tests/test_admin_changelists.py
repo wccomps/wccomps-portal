@@ -30,7 +30,6 @@ def client_with_rows(admin_user: User) -> Client:
         team=team, inject_id="1", inject_name="Memo", max_points=Decimal(10), points_awarded=Decimal(9)
     )
     ServiceScore.objects.create(team=team, service_points=Decimal(5), sla_violations=Decimal(-1))
-    ScoringTemplate.objects.create()
     RedTeamScore.objects.create(submitted_by=submitter, points_per_team=2)
     client = Client()
     client.force_login(admin_user)

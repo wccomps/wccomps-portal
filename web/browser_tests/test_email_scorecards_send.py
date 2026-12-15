@@ -62,7 +62,7 @@ def delivery_page(live_server, pw_browser):
     info = set_team_school(
         team, "Example School", contact_email="coach@example.edu", secondary_email="alternate@example.edu"
     ).info
-    ScoringTemplate.objects.create(service_max=Decimal("1000"))
+    ScoringTemplate.objects.update(service_max=Decimal("1000"))
     ServiceScore.objects.create(team=team, service_points=Decimal("490"))
     event.roster_state = Event.RosterState.FROZEN
     event.save(update_fields=["roster_state"])

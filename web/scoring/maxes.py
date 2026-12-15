@@ -44,16 +44,10 @@ def service_max_from_export(exports: Sequence[TeamServiceExport]) -> Decimal | N
 
 
 def set_template_max(field: TemplateMaxField, value: Decimal | None) -> bool:
-    """Set one raw-max field on the ScoringTemplate when a value was derived, and say whether it was stored.
-
-    No-op when the value is missing (never clobbers a good max with a stale one), when it doesn't fit the column
-    (a Quotient title or score far out of range), or when no template exists yet (the config page owns creating it).
-    """
+    """Store a derived maximum if present and representable, keeping the last value otherwise."""
     if value is None:
         return False
-    template = ScoringTemplate.objects.first()
-    if template is None:
-        return False
+    template = ScoringTemplate.objects.earliest()
     setattr(template, field, value)
     try:
         template.clean_fields(exclude=[f.name for f in ScoringTemplate._meta.fields if f.name != field])
