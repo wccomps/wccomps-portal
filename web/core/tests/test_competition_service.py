@@ -161,7 +161,7 @@ def test_start_without_an_event_does_not_capture_the_next_imported_roster(authen
     def import_during_start() -> None:
         try:
             with pytest.raises(ImportBlockedError, match="start or stop is running"):
-                import_school_list(upcoming, rows, "gold_admin", reviewed_roster=reviewed)
+                import_school_list(upcoming.pk, rows, "gold_admin", reviewed_roster=reviewed)
         finally:
             connection.close()
 
@@ -178,7 +178,7 @@ def test_start_without_an_event_does_not_capture_the_next_imported_roster(authen
 
     authentik.set_application_enabled.side_effect = None
     assert run_competition_to_completion(False, "web:admin").outcome is RunOutcome.COMPLETE
-    import_school_list(upcoming, rows, "gold_admin", reviewed_roster=reviewed)
+    import_school_list(upcoming.pk, rows, "gold_admin", reviewed_roster=reviewed)
     assert run_competition_to_completion(True, "web:admin").outcome is RunOutcome.COMPLETE
     upcoming.refresh_from_db()
     assert upcoming.roster_state == Event.RosterState.FROZEN

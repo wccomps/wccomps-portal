@@ -440,7 +440,7 @@ class TestCSVImport:
         ]
 
         event = _open_event()
-        result = import_school_list(event, teams_to_create, "testuser", reviewed_roster=school_list_revision(event))
+        result = import_school_list(event.pk, teams_to_create, "testuser", reviewed_roster=school_list_revision(event))
 
         assert result["created"] == 2
 
@@ -468,7 +468,7 @@ class TestCSVImport:
         EventTeamAssignment.objects.create(event=event, team=teams[2], school=School.for_name("University One"))
 
         result = import_school_list(
-            event,
+            event.pk,
             [_list_row("University One", teams[0]), _list_row("University Two", teams[1])],
             "gold",
             reviewed_roster=school_list_revision(event),
@@ -491,7 +491,7 @@ class TestTeamNamesReset:
 
         event = _open_event()
         import_school_list(
-            event, [_list_row("Example University", renamed)], "gold", reviewed_roster=school_list_revision(event)
+            event.pk, [_list_row("Example University", renamed)], "gold", reviewed_roster=school_list_revision(event)
         )
 
         renamed.refresh_from_db()
@@ -532,7 +532,7 @@ class TestImportOpensEvent:
         teams = list(Team.objects.order_by("team_number"))
 
         import_school_list(
-            new, [_list_row("University One", teams[0])], "gold", reviewed_roster=school_list_revision(new)
+            new.pk, [_list_row("University One", teams[0])], "gold", reviewed_roster=school_list_revision(new)
         )
 
         assert list(Event.objects.filter(is_active=True)) == [new]
@@ -544,11 +544,11 @@ class TestImportOpensEvent:
         event = self._event(season, "Invitational", active=True)
         teams = list(Team.objects.order_by("team_number"))
         import_school_list(
-            event, [_list_row("University One", teams[0])], "gold", reviewed_roster=school_list_revision(event)
+            event.pk, [_list_row("University One", teams[0])], "gold", reviewed_roster=school_list_revision(event)
         )
 
         import_school_list(
-            event, [_list_row("University One", teams[1])], "gold", reviewed_roster=school_list_revision(event)
+            event.pk, [_list_row("University One", teams[1])], "gold", reviewed_roster=school_list_revision(event)
         )
 
         assignment = EventTeamAssignment.objects.get(event=event)

@@ -151,7 +151,7 @@ def test_recovery_shows_the_reviewed_event_and_requires_reload_after_its_date_ch
         expect(close).to_be_disabled()
         page.reload()
         page.get_by_label("Event played").select_option(str(event.pk))
-        reviewed = page.get_by_role("strong").filter(has_text="Synthetic event (Synthetic season) — Jan. 2, 2030")
+        reviewed = page.get_by_role("strong").filter(has_text="Synthetic event (Synthetic season), Jan. 2, 2030")
         expect(reviewed).to_be_visible()
         expect(page.get_by_text("Example University (Team 1): Rank 1,", exact=False)).to_be_visible()
         expect(close).to_be_enabled()

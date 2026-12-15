@@ -383,8 +383,8 @@ class ImportMode:
     problem: Callable[[Event], str]
     validate: Callable[[list[CSVRowData], Event], CSVValidationResult]
     preview: Callable[[Event, int], str]
-    apply: Callable[[Event, list[SchoolListRow], str, str], dict[str, int]]
-    result: Callable[[Event, dict[str, int]], list[str]]
+    apply: Callable[[int, list[SchoolListRow], str, str], dict[str, int]]
+    result: Callable[[dict[str, int]], list[str]]
 
 
 IMPORT_MODES = {
@@ -397,8 +397,10 @@ IMPORT_MODES = {
         problem=import_problem,
         validate=validate_csv_data,
         preview=lambda event, count: "",
-        apply=lambda event, rows, actor, revision: import_school_list(event, rows, actor, reviewed_roster=revision),
-        result=lambda event, counts: [
+        apply=lambda event_id, rows, actor, revision: import_school_list(
+            event_id, rows, actor, reviewed_roster=revision
+        ),
+        result=lambda counts: [
             "Import completed successfully!",
             f"Created: {counts['created']} school info record(s)",
         ],
@@ -416,7 +418,9 @@ IMPORT_MODES = {
             f"Adds {count} school(s) to {event}; the {SchoolInfo.objects.count()} school(s) already on the list "
             "keep their team numbers."
         ),
-        apply=lambda event, rows, actor, revision: add_to_school_list(event, rows, actor, reviewed_event=revision),
-        result=lambda event, counts: [f"Added {counts['created']} school(s) to {event}."],
+        apply=lambda event_id, rows, actor, revision: add_to_school_list(
+            event_id, rows, actor, reviewed_event=revision
+        ),
+        result=lambda counts: [f"Added {counts['created']} school(s)."],
     ),
 }

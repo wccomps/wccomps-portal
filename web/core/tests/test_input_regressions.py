@@ -127,7 +127,7 @@ def test_a_school_list_row_the_csv_parser_accepts_imports(name: str, notes: str,
     row = parsed["rows"][0]
     with rolled_back():
         import_school_list(
-            school_list_event,
+            school_list_event.pk,
             [SchoolListRow(1, row["school_name"], row["contact_email"], row["secondary_email"], row["notes"])],
             "gold",
             reviewed_roster=school_list_revision(school_list_event),

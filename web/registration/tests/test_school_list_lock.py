@@ -25,6 +25,7 @@ from registration.services import (
     clear_school_list,
     close_out_capture,
     close_out_event,
+    event_revision,
     import_school_list,
     remove_team_school,
     school_list_revision,
@@ -98,7 +99,7 @@ def test_scoring_write_already_in_flight_refuses_handover(team, replace_list):
         try:
             if replace_list:
                 import_school_list(
-                    event,
+                    event.pk,
                     [SchoolListRow(team.team_number, "Other College", "o@example.edu")],
                     "gold",
                     reviewed_roster=school_list_revision(event),
@@ -176,7 +177,7 @@ def test_the_import_takes_the_lock_before_checking_the_event(team):
 
     with CaptureQueriesContext(connection) as queries:
         import_school_list(
-            event,
+            event.pk,
             [SchoolListRow(team_number=1, school_name="Example University", contact_email="c@e.edu")],
             "gold",
             reviewed_roster=reviewed,
@@ -312,7 +313,12 @@ def test_adding_schools_takes_the_lock(team):
     event = _event()
 
     with CaptureQueriesContext(connection) as queries:
-        add_to_school_list(event, [SchoolListRow(1, "Example University", "c@example.edu")], "gold")
+        add_to_school_list(
+            event.pk,
+            [SchoolListRow(1, "Example University", "c@example.edu")],
+            "gold",
+            reviewed_event=event_revision(event),
+        )
 
     _assert_locks_before_reading_the_open_event(queries)
 

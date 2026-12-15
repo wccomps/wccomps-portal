@@ -329,7 +329,7 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
             "event": str(stage.event.pk) if stage.event else "",
             "preview": preview,
             "recovery_event": (
-                f"{recovery_target} — {date_format(recovery_target.date)}" if preview and recovery_target else ""
+                f"{recovery_target}, {date_format(recovery_target.date)}" if preview and recovery_target else ""
             ),
             "selected": selected,
             "roster_confirmation": (

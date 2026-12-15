@@ -239,7 +239,7 @@ def test_eventless_recovery_requires_review_of_the_roster_at_the_chosen_event(cl
     assert not _check(client, target.pk).json()["preview"]
     page = _check(client, target.pk, revision=_shown_revision(client, target)).json()
     assert page["preview"] and page["roster_confirmation"] == "schools verified"
-    assert page["recovery_event"] == "Invitational 1 (2026) — Oct. 3, 2026"
+    assert page["recovery_event"] == "Invitational 1 (2026), Oct. 3, 2026"
     [card] = page["selected"]
     assert card.startswith("School 1 (Team 1): Rank 1,")
     for event, confirm, reason in (

@@ -110,8 +110,8 @@ class CloseOutTargetForm(forms.Form):
 
 
 class CloseOutPreviewForm(CloseOutTargetForm):
-    revision = forms.RegexField(
-        r"\A[0-9a-f]{64}\Z",
+    revision = forms.CharField(
+        max_length=64,
         error_messages={"required": "Reload the page before reviewing Close Out."},
     )
 

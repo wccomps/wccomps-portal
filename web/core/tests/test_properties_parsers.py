@@ -206,7 +206,7 @@ def test_school_list_import_stores_whatever_the_csv_gives(content: bytes, school
             return
         rows = [row for row, _ in checked["teams_to_create"]]
         try:
-            import_school_list(school_list_event, rows, "gold", reviewed_roster=checked["revision"])
+            import_school_list(school_list_event.pk, rows, "gold", reviewed_roster=checked["revision"])
         except ImportBlockedError:
             return
         for row in rows:

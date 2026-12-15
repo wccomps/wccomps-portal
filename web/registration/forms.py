@@ -7,6 +7,7 @@ from django.db import transaction
 from django.db.models import QuerySet
 from django.utils.html import format_html
 
+from .locks import school_list_lock
 from .models import Event, RegistrationContact, RegistrationEventEnrollment, Season, TeamRegistration
 
 CONTACT_EMAIL_MAX_LENGTH = RegistrationContact._meta.get_field("email").max_length
@@ -165,8 +166,18 @@ class SeasonForm(forms.ModelForm[Season]):
     @transaction.atomic
     def save(self, commit: bool = True) -> Season:
         """Save the season and, when checked, activate it, together."""
-        season = super().save(commit=commit)
-        if commit and self.cleaned_data["is_active"] and not season.is_active:
+        season = super().save(commit=False)
+        if not commit:
+            return season
+        activate = self.cleaned_data["is_active"] and not self.fields["is_active"].disabled
+        if activate:
+            # Event transitions lock the school list before locking the season row.
+            school_list_lock()
+        if season._state.adding:
+            season.save()
+        else:
+            season.save(update_fields=self.Meta.fields)
+        if activate:
             season.activate()
         return season
 
@@ -219,7 +230,7 @@ class EventForm(forms.ModelForm[Event]):
 
 
 class OpenEventForm(forms.Form):
-    revision = forms.RegexField(r"\A[0-9a-f]{64}\Z")
+    revision = forms.CharField(max_length=64)
 
 
 class RejectRegistrationForm(forms.Form):

@@ -40,7 +40,7 @@ def _team():
     return Team.objects.create(team_number=1, team_name="Team 01")
 
 
-def test_gold_post_opens_an_empty_event_and_fences_cleanup_to_it(client, gold_team_user, target):
+def test_gold_post_opens_an_empty_event_and_queues_cleanup_for_it(client, gold_team_user, target):
     QueuedAnnouncement.objects.create(team=_team(), message="Earlier event", sender_name="gold")
     placeholder = ScorecardDispatch.objects.create(event=target, legacy=True)
     client.force_login(gold_team_user)
@@ -48,9 +48,9 @@ def test_gold_post_opens_an_empty_event_and_fences_cleanup_to_it(client, gold_te
     assert client.get(url).status_code == 405
     assert Event.objects.open() is None
     page = client.get(reverse("registration_event_detail", args=[target.pk])).content.decode()
-    assert "cleanup of earlier events" in page
+    assert "Discord channel and role cleanup by team slot" in page
     assert "delete team accounts and files" in page
-    assert "wait for cleanup to finish before provisioning or starting" in page
+    assert "Wait for cleanup to finish before switching events" in page
     revision = re.search(r'name="revision" value="([^"]+)"', page)[1]
 
     response = client.post(url, {"revision": revision})
@@ -140,14 +140,14 @@ def test_roster_targets_distinguish_empty_legacy_seeds_from_dispatch_history(tar
     replace_revision = school_list_revision(target)
     if history == "placeholder":
         assert recovery_events(event_stage()) == [target]
-        import_school_list(target, rows, "gold", reviewed_roster=replace_revision)
+        import_school_list(target.pk, rows, "gold", reviewed_roster=replace_revision)
         assert Event.objects.open() == target
     else:
         assert recovery_events(event_stage()) == []
         with pytest.raises(ImportBlockedError, match="already has a roster or event records"):
             open_event_for_roster(target.pk, event_revision(target), "gold")
         with pytest.raises(ImportBlockedError, match="already has event records"):
-            import_school_list(target, rows, "gold", reviewed_roster=replace_revision)
+            import_school_list(target.pk, rows, "gold", reviewed_roster=replace_revision)
         assert not Event.objects.open()
         assert not QueuedTask.objects.exists()
         assert not SchoolInfo.objects.exists()

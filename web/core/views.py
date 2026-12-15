@@ -29,6 +29,7 @@ from registration.services import (
     TeamLinkedError,
     add_to_school_list,
     clear_school_list,
+    event_revision,
     free_teams,
     remove_team_school,
     roster_edit_problem,
@@ -290,7 +291,9 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
                 notes=form.cleaned_data["notes"],
             )
             try:
-                add_to_school_list(event, [row], updated_by=cast(User, request.user).username)
+                add_to_school_list(
+                    event.pk, [row], updated_by=cast(User, request.user).username, reviewed_event=event_revision(event)
+                )
             except ImportBlockedError as blocked:
                 error = str(blocked).removesuffix(" Upload the file again.")
             else:
@@ -524,7 +527,7 @@ def _apply_school_info_import(plan: dict[str, object], actor: str) -> dict[str, 
     try:
         mode = IMPORT_MODES[cast(str, plan["mode"])]
         revision = plan["revision"]
-        if not isinstance(revision, str):
+        if not isinstance(revision, str) or not revision:
             raise ValueError
         if type(target) is not int or not isinstance(stored_rows, list) or not stored_rows:
             raise ValueError
@@ -532,11 +535,8 @@ def _apply_school_info_import(plan: dict[str, object], actor: str) -> dict[str, 
     except KeyError, TypeError, ValueError:
         raise ImportBlockedError("The uploaded file is no longer available. Upload the file again.") from None
 
-    event = Event.objects.select_related("season").filter(pk=target).first()
-    if event is None:
-        raise ImportBlockedError("This event changed since the preview. Upload the file again.")
-    counts = mode.apply(event, rows, actor, revision)
-    return {"lines": mode.result(event, counts), **counts}
+    counts = mode.apply(target, rows, actor, revision)
+    return {"lines": mode.result(counts), **counts}
 
 
 @require_permission("gold_team")

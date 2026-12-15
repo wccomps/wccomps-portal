@@ -219,7 +219,7 @@ def test_an_edit_with_no_open_event_then_an_import_leaves_the_list_and_the_event
     event = Event.objects.create(season=season, name="Inv", event_type="invitational", date=date(2026, 10, 3))
 
     import_school_list(
-        event,
+        event.pk,
         [SchoolListRow(team_number=5, school_name="Other College", contact_email="o@example.edu")],
         "gold",
         reviewed_roster=school_list_revision(event),
@@ -561,7 +561,7 @@ def test_a_replace_waits_for_an_inflight_edit_and_refuses_the_stale_roster(clien
         try:
             assert unlinked.wait(10)
             row = SchoolListRow(team_number=4, school_name="Third College", contact_email="c@example.edu")
-            import_school_list(event, [row], "gold", reviewed_roster=reviewed)
+            import_school_list(event.pk, [row], "gold", reviewed_roster=reviewed)
         except Exception as e:  # noqa: BLE001
             errors.append(e)
         finally:

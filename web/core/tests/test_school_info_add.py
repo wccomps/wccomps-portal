@@ -76,7 +76,7 @@ def test_add_keeps_the_list_and_gives_new_schools_free_teams(client, event, team
         preview
     )
     assert "Add schools to Invitational (2026)" in preview
-    assert "Added 1 school(s) to Invitational (2026)." in response.content.decode()
+    assert "Added 1 school(s)." in response.content.decode()
     holders = _holders()
     assert {holders[1], holders[3]} == {"School One", "School Three"}
     new_team = next(number for number, name in holders.items() if name == "School Two")
@@ -215,7 +215,7 @@ def test_confirm_runs_the_preview_on_its_page_not_the_latest_one(client, event, 
 
     response = _confirm(client, add_page)
 
-    assert "Added 1 school(s) to Invitational (2026)." in response.content.decode()
+    assert "Added 1 school(s)." in response.content.decode()
     holders = _holders()
     assert holders[1] == "School One"
     assert sorted(holders.values()) == ["School One", "School Two"]

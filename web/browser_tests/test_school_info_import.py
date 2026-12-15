@@ -85,7 +85,7 @@ def test_add_mode_adds_a_late_school_and_keeps_the_list(live_server, pw_browser,
 
         page.get_by_role("button", name="Confirm and Import").click()
         page.wait_for_load_state("networkidle")
-        assert page.get_by_text("Added 1 school(s) to Invitational (2026).").is_visible()
+        assert page.get_by_text("Added 1 school(s).").is_visible()
         assert list(Team.objects.filter(is_active=True).values_list("team_number", flat=True)) == [1, 2, 3]
         assert dict(SchoolInfo.objects.values_list("team__team_number", "school__name")) == {
             1: "School One",

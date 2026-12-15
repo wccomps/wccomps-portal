@@ -80,6 +80,12 @@ class SeasonAdmin(PortalModelAdmin[Season]):
         )
     ]
 
+    def save_model(self, request: HttpRequest, obj: Season, form: ModelForm[Season], change: bool) -> None:
+        if change:
+            obj.save(update_fields=form.changed_data)
+        else:
+            super().save_model(request, obj, form, change)
+
     @admin.action(description="Make the selected season the active one")
     def activate_season(self, request: HttpRequest, queryset: QuerySet[Season]) -> None:
         if queryset.count() != 1:

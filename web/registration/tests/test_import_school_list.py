@@ -9,6 +9,7 @@ from registration.services import (
     ImportBlockedError,
     SchoolListRow,
     add_to_school_list,
+    event_revision,
     import_school_list,
     school_list_revision,
 )
@@ -39,7 +40,7 @@ def test_the_import_refuses_under_the_lock_when_another_event_opened_first(seaso
     rows = _rows()
 
     with pytest.raises(ImportBlockedError, match=r"First \(2026\) is still open"):
-        import_school_list(second, rows, "gold", reviewed_roster=school_list_revision(second))
+        import_school_list(second.pk, rows, "gold", reviewed_roster=school_list_revision(second))
 
     assert not SchoolInfo.objects.exists()
     assert list(Event.objects.filter(is_active=True).values_list("name", flat=True)) == ["First"]
@@ -53,9 +54,9 @@ def test_existing_event_from_an_earlier_season_cannot_change_the_list(season, ap
 
     with pytest.raises(ImportBlockedError, match="active season changed"):
         if apply is import_school_list:
-            import_school_list(event, rows, "gold", reviewed_roster=school_list_revision(event))
+            import_school_list(event.pk, rows, "gold", reviewed_roster=school_list_revision(event))
         else:
-            add_to_school_list(event, rows, "gold")
+            add_to_school_list(event.pk, rows, "gold", reviewed_event=event_revision(event))
 
     assert not SchoolInfo.objects.exists()
     assert Event.objects.open() == (event if apply is add_to_school_list else None)
@@ -65,22 +66,22 @@ def test_import_opens_the_existing_event_without_changing_registration(season):
     event = _event(season, "New")
 
     rows = _rows()
-    counts = import_school_list(event, rows, "gold", reviewed_roster=school_list_revision(event))
+    counts = import_school_list(event.pk, rows, "gold", reviewed_roster=school_list_revision(event))
 
     assert counts["created"] == 1
     assert Event.objects.open() == event
     assert Event.objects.get(pk=event.pk).registration_open
 
 
-def test_opening_an_event_queues_the_teardown_of_what_earlier_events_left_in_discord(season):
+def test_opening_an_event_queues_discord_cleanup_by_slot_once(season):
     """Once, when the import opens the event: a second import into the open event opens nothing."""
     from core.models import QueuedTask
 
     event = _event(season, "New")
     rows = _rows()
-    import_school_list(event, rows, "gold", reviewed_roster=school_list_revision(event))
+    import_school_list(event.pk, rows, "gold", reviewed_roster=school_list_revision(event))
     opened = Event.objects.get(name="New")
-    import_school_list(opened, rows, "gold", reviewed_roster=school_list_revision(opened))
+    import_school_list(opened.pk, rows, "gold", reviewed_roster=school_list_revision(opened))
 
     tasks = [task.payload for task in QueuedTask.objects.filter(task_type="reconcile_teams")]
     assert tasks == [{"requested_by": "gold", "open_event_id": opened.pk}]
@@ -91,7 +92,7 @@ def test_opening_an_event_queues_the_discord_and_nextcloud_reconciles_together(s
 
     event = _event(season, "New")
     rows = _rows()
-    import_school_list(event, rows, "gold", reviewed_roster=school_list_revision(event))
+    import_school_list(event.pk, rows, "gold", reviewed_roster=school_list_revision(event))
     opened = Event.objects.get(name="New")
 
     queued = QueuedTask.objects.filter(task_type__startswith="reconcile_").order_by("pk")
@@ -105,7 +106,7 @@ def test_opening_an_event_without_discord_queues_only_the_worker_tasks(season, s
     settings.DISCORD_BOT_TOKEN = ""
     event = _event(season, "New")
     rows = _rows()
-    import_school_list(event, rows, "gold", reviewed_roster=school_list_revision(event))
+    import_school_list(event.pk, rows, "gold", reviewed_roster=school_list_revision(event))
     opened = Event.objects.get(name="New")
 
     queued = QueuedTask.objects.order_by("pk").values_list("task_type", "backend", "payload")
@@ -120,7 +121,7 @@ def test_a_row_for_a_team_that_no_longer_exists_blocks_the_import(season):
 
     with pytest.raises(ImportBlockedError, match="These teams no longer exist: 9. Upload the file again."):
         import_school_list(
-            event,
+            event.pk,
             [SchoolListRow(9, "Example University", "c@example.edu")],
             "gold",
             reviewed_roster=school_list_revision(event),
@@ -138,7 +139,7 @@ def test_importing_into_an_event_that_is_not_open_replaces_the_assignments_it_al
     EventTeamAssignment.objects.create(event=event, team=stale_team, school=School.for_name("Example University"))
 
     rows = _rows()
-    import_school_list(event, rows, "gold", reviewed_roster=school_list_revision(event))
+    import_school_list(event.pk, rows, "gold", reviewed_roster=school_list_revision(event))
 
     assert list(event.team_assignments.values_list("team__team_number", "school__name")) == [(1, "Example University")]
 
@@ -167,7 +168,7 @@ def test_opening_an_event_drops_announcements_queued_for_the_last_one(season):
     QueuedAnnouncement.objects.create(team=Team.objects.get(), message="Old event", sender_name="gold")
 
     event = _event(season, "Next")
-    import_school_list(event, rows, "gold", reviewed_roster=school_list_revision(event))
+    import_school_list(event.pk, rows, "gold", reviewed_roster=school_list_revision(event))
 
     assert not QueuedAnnouncement.objects.exists()
 
@@ -186,7 +187,7 @@ def test_re_importing_the_list_keeps_a_teams_channels_and_files_while_its_school
     rows.append(SchoolListRow(team_number=2, school_name="Other College", contact_email="c@example.edu"))
     Team.objects.create(team_number=3, team_name="Team 03")
     rows.append(SchoolListRow(team_number=3, school_name="Leaving College", contact_email="c@example.edu"))
-    import_school_list(event, rows, "gold", reviewed_roster=school_list_revision(event))
+    import_school_list(event.pk, rows, "gold", reviewed_roster=school_list_revision(event))
     QueuedTask.objects.update(status="completed")  # the first schools' resets
     Team.objects.update(discord_role_id=5, discord_category_id=6)
     sessions = {}
@@ -197,7 +198,7 @@ def test_re_importing_the_list_keeps_a_teams_channels_and_files_while_its_school
 
     rows[1] = SchoolListRow(team_number=2, school_name="Third College", contact_email="c@example.edu")
     rows.pop()
-    import_school_list(event, rows, "gold", reviewed_roster=school_list_revision(event))
+    import_school_list(event.pk, rows, "gold", reviewed_roster=school_list_revision(event))
 
     marked = Team.objects.filter(channels_need_clearing=True).values_list("team_number", flat=True)
     assert list(marked) == [2]
@@ -217,11 +218,11 @@ def test_re_importing_the_list_drops_the_announcements_queued_for_a_team_given_a
     rows = _rows()
     Team.objects.create(team_number=2, team_name="Team 02")
     rows.append(SchoolListRow(team_number=2, school_name="Other College", contact_email="c@example.edu"))
-    import_school_list(event, rows, "gold", reviewed_roster=school_list_revision(event))
+    import_school_list(event.pk, rows, "gold", reviewed_roster=school_list_revision(event))
     for team in Team.objects.all():
         QueuedAnnouncement.objects.create(team=team, message="Before", sender_name="gold")
 
     rows[1] = SchoolListRow(team_number=2, school_name="Third College", contact_email="c@example.edu")
-    import_school_list(event, rows, "gold", reviewed_roster=school_list_revision(event))
+    import_school_list(event.pk, rows, "gold", reviewed_roster=school_list_revision(event))
 
     assert list(QueuedAnnouncement.objects.values_list("team__team_number", flat=True)) == [1]
