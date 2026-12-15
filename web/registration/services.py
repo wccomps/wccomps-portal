@@ -46,7 +46,15 @@ from core.queued_tasks import (
 from core.services.competition import run_lock
 from core.services.linking import COMPETITION_CLEANUP, SCHOOL_CHANGED, unlink_teams
 from core.team_accounts import is_team_account, team_folder
-from team.models import DiscordLink, SchoolInfo, Team, default_team_name, single_account, team_username
+from team.models import (
+    DiscordLink,
+    SchoolInfo,
+    Team,
+    active_team_numbers,
+    default_team_name,
+    single_account,
+    team_username,
+)
 from ticketing.models import Ticket
 
 from .close_out_checks import CloseOutWarning, close_out_warnings
@@ -451,9 +459,7 @@ def activate_teams(teams: list[Team]) -> int:
     """Activate the teams given a school: only active teams show on School Info, get packets and count in standings.
 
     Returns how many were inactive."""
-    with transaction.atomic():
-        locked = Team.objects.filter(pk__in=[team.pk for team in teams], is_active=False).lock()
-        return Team.objects.filter(pk__in=locked).update(is_active=True)
+    return Team.objects.filter(pk__in=[team.pk for team in teams], is_active=False).set_active(True)
 
 
 @transaction.atomic
@@ -666,16 +672,20 @@ class SchoolListRow:
     notes: str = ""
 
 
-def import_school_list(event: Event, rows: list[SchoolListRow], updated_by: str) -> dict[str, int]:
+def import_school_list(
+    event: Event, rows: list[SchoolListRow], updated_by: str, *, reviewed_active: list[int] | None = None
+) -> dict[str, int]:
     """Replace the school list and open the event, unless a start or stop is in flight."""
     with run_lock() as no_run:
         if not no_run:
             raise ImportBlockedError("A competition start or stop is running. Import when it finishes.")
-        return _import_school_list(event, rows, updated_by)
+        return _import_school_list(event, rows, updated_by, reviewed_active)
 
 
 @transaction.atomic
-def _import_school_list(event: Event, rows: list[SchoolListRow], updated_by: str) -> dict[str, int]:
+def _import_school_list(
+    event: Event, rows: list[SchoolListRow], updated_by: str, reviewed_active: list[int] | None
+) -> dict[str, int]:
     """Replace the roster under the school list lock; opening also queues cleanup of earlier team channels."""
     school_list_lock()
     try:
@@ -685,6 +695,8 @@ def _import_school_list(event: Event, rows: list[SchoolListRow], updated_by: str
     if problem := import_problem(event):
         raise ImportBlockedError(problem)
     event = _lock_import_target(event)
+    if reviewed_active is not None and active_team_numbers() != reviewed_active:
+        raise ImportBlockedError("The active team slots changed since the preview. Upload the file again.")
     teams = _import_teams(rows)
     opening = not event.is_active
     if opening:
@@ -696,9 +708,10 @@ def _import_school_list(event: Event, rows: list[SchoolListRow], updated_by: str
     except TeamLinkedError as linked:
         raise ImportBlockedError(str(linked)) from linked
     _reset_team_names(list(Team.objects.all()))
-    activated = activate_teams(list(teams.values()))
     _write_school_rows(event, rows, teams, updated_by)
-    return {"created": len(rows), "activated": activated}
+    activated = activate_teams(list(teams.values()))
+    deactivated = Team.objects.filter(is_active=True).exclude(pk__in=incoming).set_active(False)
+    return {"created": len(rows), "activated": activated, "deactivated": deactivated}
 
 
 def _lock_import_target(shown: Event) -> Event:

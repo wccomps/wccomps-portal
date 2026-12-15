@@ -452,12 +452,12 @@ class TestCSVImport:
         assert school_info1.notes == "Test note"
         assert school_info1.updated_by == "testuser"
 
-    def test_apply_replaces_school_info_activates_teams_and_reassigns_the_event(self) -> None:
+    def test_apply_replaces_school_info_and_makes_only_imported_teams_active(self) -> None:
         from datetime import date
 
         from registration.models import Event, EventTeamAssignment, Season
 
-        teams = [Team.objects.create(team_name=f"Team {i}", team_number=i, is_active=i == 1) for i in (1, 2, 3)]
+        teams = [Team.objects.create(team_name=f"Team {i}", team_number=i, is_active=i != 2) for i in (1, 2, 3)]
         SchoolInfo.objects.create(team=teams[2], school=School.for_name("Old"), contact_email="o@x.edu")
         season = Season.objects.create(name="2026", year=2026, is_active=True)
         event = Event.objects.create(
@@ -472,7 +472,7 @@ class TestCSVImport:
             "gold",
         )
 
-        assert result == {"created": 2, "activated": 1}
+        assert result == {"created": 2, "activated": 1, "deactivated": 1}
         assert sorted(SchoolInfo.objects.values_list("school__name", flat=True)) == ["University One", "University Two"]
         assert sorted(Team.objects.filter(is_active=True).values_list("team_number", flat=True)) == [1, 2]
         assert sorted(

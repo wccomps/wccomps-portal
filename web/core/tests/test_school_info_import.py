@@ -40,8 +40,8 @@ def _season_and_event(name="Invitational", active=False):
 
 
 def test_confirm_imports_the_previewed_schools_and_slots_not_posted_fields(client):
-    for number in (1, 2, 3):
-        Team.objects.create(team_number=number, team_name=f"Team {number:02}", is_active=True)
+    for number in (1, 2, 3, 4):
+        Team.objects.create(team_number=number, team_name=f"Team {number:02}", is_active=number in (2, 3))
     event = _season_and_event()
     csv = SimpleUploadedFile(
         "schools.csv",
@@ -53,6 +53,8 @@ def test_confirm_imports_the_previewed_schools_and_slots_not_posted_fields(clien
     expected = {row.team_number: row.school_name for row, _ in shown["teams_to_create"]}
     assert set(expected) == {1, 2}
     assert set(expected.values()) == {"Example University", "Example College"}
+    assert "Activates team(s) 1." in shown["warnings"]
+    assert "Deactivates team(s) 3." in shown["warnings"]
 
     client.post(
         reverse("school_info_import"),
@@ -60,6 +62,27 @@ def test_confirm_imports_the_previewed_schools_and_slots_not_posted_fields(clien
     )
 
     assert dict(SchoolInfo.objects.values_list("team__team_number", "school__name")) == expected
+    assert list(Team.objects.filter(is_active=True).values_list("team_number", flat=True)) == [1, 2]
+
+
+@pytest.mark.parametrize(("number", "active"), [(1, True), (2, False), (3, True)])
+def test_replace_refuses_to_change_activation_after_the_preview_is_stale(client, number, active):
+    Team.objects.create(team_number=1, team_name="Imported", is_active=False)
+    Team.objects.create(team_number=2, team_name="Unused active", is_active=True)
+    Team.objects.create(team_number=3, team_name="Unused inactive", is_active=False)
+    event = _season_and_event()
+    csv = SimpleUploadedFile("schools.csv", b"school_name,contact_email\nExample University,coach@example.edu\n")
+    client.post(reverse("school_info_import"), {"upload": "true", "csv_file": csv, "event": str(event.pk)})
+    Team.objects.filter(team_number=number).set_active(active)
+    before = dict(Team.objects.values_list("team_number", "is_active"))
+
+    response = _confirm(client)
+
+    assert b"The active team slots changed since the preview. Upload the file again." in response.content
+    assert dict(Team.objects.values_list("team_number", "is_active")) == before
+    assert not SchoolInfo.objects.exists()
+    event.refresh_from_db()
+    assert not event.is_active
 
 
 def test_confirm_after_the_upload_expired_says_so(client):
@@ -195,19 +218,39 @@ def test_import_is_refused_while_the_last_events_scores_are_still_here(client):
     assert not SchoolInfo.objects.exists()
 
 
-def test_confirm_is_refused_when_scores_appeared_since_the_preview(client):
+@pytest.mark.parametrize("evidence", ["score", "grading", "link", "ticket"])
+def test_replace_refuses_if_an_unused_slot_gains_competition_data_after_preview(client, gold_team_user, evidence):
+    from orange_team.models import OrangeAssignment, OrangeCheck
     from scoring.models import ServiceScore
 
-    team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
+    from team.models import DiscordLink
+    from ticketing.models import Ticket
+
+    Team.objects.create(team_number=1, team_name="Team 01", is_active=False)
+    unused = Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
     event = _season_and_event()
     csv = SimpleUploadedFile("schools.csv", b"school_name,contact_email\nExample University,coach@example.edu\n")
     client.post(reverse("school_info_import"), {"upload": "true", "csv_file": csv, "event": str(event.pk)})
-    ServiceScore.objects.create(team=team, service_points=5)
+    match evidence:
+        case "score":
+            ServiceScore.objects.create(team=unused, service_points=5)
+        case "grading":
+            OrangeAssignment.objects.create(
+                team=unused,
+                orange_check=OrangeCheck.objects.create(title="Check"),
+                user=gold_team_user,
+                status="submitted",
+            )
+        case "link":
+            DiscordLink.objects.create(team=unused, user=gold_team_user, discord_id=2, discord_username="member")
+        case "ticket":
+            Ticket.objects.create(team=unused, ticket_number="T002-001", title="Help")
 
     response = _confirm(client)
 
-    assert b"not recorded at any event yet" in response.content
+    assert (b"not recorded at any event yet" if evidence == "score" else b"Clear leftover data") in response.content
     assert not SchoolInfo.objects.exists()
+    assert list(Team.objects.filter(is_active=True).values_list("team_number", flat=True)) == [2]
 
 
 def test_the_second_of_two_confirms_is_refused_instead_of_closing_the_first(gold_team_user):

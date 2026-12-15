@@ -4,7 +4,7 @@ import random
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from itertools import chain, repeat
-from typing import TypedDict, cast
+from typing import NotRequired, TypedDict, cast
 
 from django import forms
 from django.core.exceptions import ValidationError
@@ -17,11 +17,9 @@ from registration.services import (
     ORPHANED_SCORE_ADVICE,
     SchoolListRow,
     add_problem,
-    add_to_school_list,
     free_teams,
     held_schools,
     import_problem,
-    import_school_list,
 )
 
 from core.csv_export import csv_writer, unquote_cell
@@ -118,6 +116,7 @@ class CSVValidationResult(TypedDict):
     teams_to_create: list[PreviewRow]
     errors: list[str]
     warnings: list[str]
+    reviewed_active: NotRequired[list[int]]
 
 
 class CSVUploadForm(forms.Form):
@@ -314,7 +313,8 @@ def validate_csv_data(rows: list[CSVRowData], event: Event | None = None) -> CSV
     warnings: list[str] = []
 
     num_rows = len(rows)
-    teams = list(Team.objects.order_by("team_number")[:num_rows])
+    all_teams = list(Team.objects.order_by("team_number"))
+    teams = all_teams[:num_rows]
 
     if len(teams) < num_rows:
         errors.append(f"The CSV has {num_rows} schools but only {len(teams)} teams exist.")
@@ -324,13 +324,19 @@ def validate_csv_data(rows: list[CSVRowData], event: Event | None = None) -> CSV
     existing = SchoolInfo.objects.count()
     if existing:
         warnings.append(f"Replaces the {existing} existing school record(s).")
-    # Every team name is reset, not only the rows' teams
-    warnings.extend(_team_warnings(teams, Team.objects.all()))
+    warnings.extend(_team_warnings(teams, all_teams))
+    if unused := [str(t.team_number) for t in all_teams[num_rows:] if t.is_active]:
+        warnings.append(f"Deactivates team(s) {', '.join(unused)}.")
 
     if event is not None and (replaced := event.team_assignments.count()):
         warnings.append(f"Replaces the {replaced} team assignment(s) for {event}.")
 
-    return {"teams_to_create": _assign(rows, teams, event_id), "errors": errors, "warnings": warnings}
+    return {
+        "teams_to_create": _assign(rows, teams, event_id),
+        "errors": errors,
+        "warnings": warnings,
+        "reviewed_active": [t.team_number for t in all_teams if t.is_active],
+    }
 
 
 def validate_csv_additions(rows: list[CSVRowData], event: Event) -> CSVValidationResult:
@@ -371,7 +377,6 @@ class ImportMode:
     problem: Callable[[Event], str]  # Why the event can't take the import now, or ''
     validate: Callable[[list[CSVRowData], Event], CSVValidationResult]
     preview: Callable[[Event, int], str]  # A sentence on what the import keeps, or ''
-    apply: Callable[[Event, list[SchoolListRow], str], dict[str, int]]
     result: Callable[[Event, dict[str, int]], list[str]]  # The lines saying what it did
 
 
@@ -380,12 +385,11 @@ IMPORT_MODES = {
         label="Replace the school list",
         description=(
             "Replaces all school information, assigns the schools to teams 1 to N in random order, activates those "
-            "teams and opens the event."
+            "teams, deactivates unused teams and opens the event."
         ),
         problem=import_problem,
         validate=validate_csv_data,
         preview=lambda event, count: "",
-        apply=import_school_list,
         result=lambda event, counts: [
             "Import completed successfully!",
             f"Created: {counts['created']} school info record(s)",
@@ -404,7 +408,6 @@ IMPORT_MODES = {
             f"Adds {count} school(s) to {event}; the {SchoolInfo.objects.count()} school(s) already on the list "
             "keep their team numbers."
         ),
-        apply=add_to_school_list,
         result=lambda event, counts: [f"Added {counts['created']} school(s) to {event}."],
     ),
 }

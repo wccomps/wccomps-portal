@@ -29,6 +29,7 @@ from registration.services import (
     add_to_school_list,
     clear_school_list,
     free_teams,
+    import_school_list,
     remove_team_school,
     roster_edit_problem,
     set_team_school,
@@ -490,6 +491,8 @@ def _school_info_preview(
             "mode": mode_key,
             "teams_to_create": [asdict(row) for row, _ in rows],
         }
+        if "reviewed_active" in checked:
+            plan["reviewed_active"] = checked["reviewed_active"]
         preview.update(
             token=_store_preview(request, plan),
             event_label=str(event),
@@ -518,7 +521,11 @@ def _apply_school_info_import(plan: dict[str, object], actor: str) -> dict[str, 
     target = plan.get("event")
     stored_rows = plan.get("teams_to_create")
     try:
-        mode = IMPORT_MODES[cast(str, plan["mode"])]
+        mode_key = cast(str, plan["mode"])
+        mode = IMPORT_MODES[mode_key]
+        reviewed_active = plan.get("reviewed_active")
+        if mode_key == "replace" and not isinstance(reviewed_active, list):
+            raise ValueError
         if type(target) is not int or not isinstance(stored_rows, list) or not stored_rows:
             raise ValueError
         rows = [SchoolListRow(**row) for row in stored_rows]
@@ -528,7 +535,10 @@ def _apply_school_info_import(plan: dict[str, object], actor: str) -> dict[str, 
     event = Event.objects.select_related("season").filter(pk=target).first()
     if event is None or event.updated_at.isoformat() != plan.get("revision"):
         raise ImportBlockedError("This event changed since the preview. Upload the file again.")
-    counts = mode.apply(event, rows, actor)
+    if mode_key == "replace":
+        counts = import_school_list(event, rows, actor, reviewed_active=cast("list[int]", reviewed_active))
+    else:
+        counts = add_to_school_list(event, rows, actor)
     return {"lines": mode.result(event, counts), **counts}
 
 

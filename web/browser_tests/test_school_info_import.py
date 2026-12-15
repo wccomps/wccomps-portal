@@ -22,7 +22,8 @@ def test_replace_previews_and_replaces_the_prior_roster_for_an_existing_event(li
 
     season = Season.objects.create(name="2026", year=2026, is_active=True)
     event = Event.objects.create(season=season, name="Invitational", event_type="invitational", date=date(2026, 10, 3))
-    team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
+    team = Team.objects.create(team_number=1, team_name="Team 01", is_active=False)
+    Team.objects.create(team_number=2, team_name="Team 02", is_active=True)
     set_team_school(team, "Prior School", contact_email="prior@example.edu")
     csv_file = tmp_path / "schools.csv"
     csv_file.write_text(CSV)
@@ -38,11 +39,15 @@ def test_replace_previews_and_replaces_the_prior_roster_for_an_existing_event(li
         page.wait_for_load_state("networkidle")
         assert page.get_by_text("Example University").first.is_visible(), page.content()[:2000]
         assert page.get_by_text("Replaces the 1 existing school record(s).").is_visible()
+        assert page.get_by_text("Activates team(s) 1.", exact=True).is_visible()
+        assert page.get_by_text("Deactivates team(s) 2.", exact=True).is_visible()
         assert SchoolInfo.objects.get().school_name == "Prior School"
 
         page.get_by_role("button", name="Confirm and Import").click()
         page.wait_for_load_state("networkidle")
         assert SchoolInfo.objects.get().school_name == "Example University"
+        assert page.get_by_text("Deactivated: 1 team(s)").is_visible()
+        assert list(Team.objects.filter(is_active=True).values_list("team_number", flat=True)) == [1]
         assert Event.objects.get(pk=event.pk).is_active
     finally:
         context.close()
@@ -63,6 +68,7 @@ def test_add_mode_adds_a_late_school_and_keeps_the_list(live_server, pw_browser,
     first, _ = Team.objects.get_or_create(team_number=1, defaults={"team_name": "Team 01", "is_active": True})
     Team.objects.get_or_create(team_number=2, defaults={"team_name": "Team 02", "is_active": False})
     set_team_school(first, "School One", contact_email="one@example.edu")
+    Team.objects.create(team_number=3, team_name="Team 03", is_active=True)
     csv_file = tmp_path / "late.csv"
     csv_file.write_text("school_name,contact_email\nSchool One,one@example.edu\nSchool Two,two@example.edu\n")
     user = role_user("gold_team")
@@ -80,6 +86,7 @@ def test_add_mode_adds_a_late_school_and_keeps_the_list(live_server, pw_browser,
         page.get_by_role("button", name="Confirm and Import").click()
         page.wait_for_load_state("networkidle")
         assert page.get_by_text("Added 1 school(s) to Invitational (2026).").is_visible()
+        assert list(Team.objects.filter(is_active=True).values_list("team_number", flat=True)) == [1, 2, 3]
         assert dict(SchoolInfo.objects.values_list("team__team_number", "school__name")) == {
             1: "School One",
             2: "School Two",

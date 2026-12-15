@@ -24,6 +24,10 @@
                         <br>
                         Activated: {{ import_results.activated }} team(s)
                     {% endif %}
+                    {% if import_results.deactivated %}
+                        <br>
+                        Deactivated: {{ import_results.deactivated }} team(s)
+                    {% endif %}
                 </c-alert>
                 <c-button_row class="justify-end">
                     <c-link href="{% url 'school_info_import' %}" variant="secondary">Import Another File</c-link>

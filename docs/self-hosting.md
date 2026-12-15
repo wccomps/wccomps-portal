@@ -516,8 +516,11 @@ Before mixing compatible sender versions or rolling back a compatible worker:
 Scorecards require SMTP; non-loopback relays require certificate-verified TLS. The worker uses its configured
 `DEFAULT_FROM_EMAIL`. `SCORECARD_SEND_CONCURRENCY` limits parallel team jobs (default 3).
 
-Before Start, assign each active team number to a school or deactivate the unused number. Start locks the event's
-assignments; Stop does not unlock them. For the first roster-lock upgrade, drain the old web, worker and chat
+A school CSV **Replace** activates the imported team numbers and deactivates the unused ones. Review the numbers
+listed in the preview before confirming. **Add schools** leaves other teams alone.
+
+Before Start, each active team number needs a school. Start locks the event's assignments; Stop does not unlock
+them. For the first roster-lock upgrade, drain the old web, worker and chat
 processes before migrating. The migration locks any already-open event, even in setup. Finish roster edits first;
 reconcile scored slots with no assigned school on the previous release. Resume writes and scheduled Starts only
 with roster-aware processes.
