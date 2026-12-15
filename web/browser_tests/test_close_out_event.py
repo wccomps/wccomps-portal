@@ -125,13 +125,14 @@ def test_a_failed_preview_blocks_close_out_without_breaking_the_page(live_server
             page.goto(f"{live_server.url}/ops/admin/competition/")
             page.get_by_role("alert").get_by_text("Couldn't preview Close Out.").wait_for()
             assert page.get_by_role("button", name="Close Out Event").is_disabled()
-            page.get_by_role("button", name="Advanced: reset team passwords, start the competition again").click()
+            page.get_by_text("Advanced: reset team passwords, start the competition again").click()
             assert page.get_by_role("button", name="Start Competition Again").is_enabled()
     finally:
         context.close()
 
 
-def test_cancel_event_under_advanced(live_server, pw_browser):
+@pytest.mark.parametrize("locked", [True, False], ids=["locked-roster", "setup-roster"])
+def test_cancel_event_under_advanced(live_server, pw_browser, locked):
     from registration.models import Event, Season
     from registration.services import set_team_school
 
@@ -143,23 +144,35 @@ def test_cancel_event_under_advanced(live_server, pw_browser):
     )
     team, _ = Team.objects.get_or_create(team_number=1, defaults={"team_name": "Team 01", "is_active": True})
     set_team_school(team, "Example University", contact_email="coach@example.edu")
+    if locked:
+        Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.FROZEN)
     user = role_user("admin")
     context = create_session_context(pw_browser, live_server, user)
     page = context.new_page()
-    page.on("dialog", lambda dialog: dialog.accept("yolo"))
+    prompts: list[str] = []
+
+    def confirm(dialog):
+        prompts.append(dialog.message)
+        dialog.accept("yolo")
+
+    page.on("dialog", confirm)
 
     try:
         page.goto(f"{live_server.url}/ops/admin/competition/")
         cancel = page.get_by_role("button", name="Cancel Event", exact=True)
         assert not cancel.is_visible()
-        page.get_by_role("button", name="Advanced: reset team passwords, cancel the event").click()
+        page.get_by_text("Advanced: reset team passwords, cancel the event").click()
+        explanation = " ".join(page.get_by_text("Cancelling Invitational", exact=False).inner_text().split())
+        assert "A locked roster's team assignments stay with the event" in explanation
+        assert "an unlocked roster's team assignments are removed" in explanation
         with page.expect_response(lambda r: r.url.endswith("/ops/admin/competition/action/")):
             cancel.click()
         page.get_by_text("Invitational cancelled. The school list stays.").wait_for()
+        assert explanation in prompts[0]
 
         event.refresh_from_db()
         assert not event.is_active
-        assert not event.team_assignments.exists()
+        assert event.team_assignments.exists() == locked
     finally:
         context.close()
 
@@ -199,18 +212,16 @@ def test_a_link_to_advanced_opens_it(live_server, pw_browser, on_load):
     user = role_user("admin")
     context = create_session_context(pw_browser, live_server, user)
     page = context.new_page()
-    toggle = page.get_by_role("button", name="Advanced: reset team passwords")
+    reset = page.get_by_role("button", name="Reset Passwords")
 
     try:
         if on_load:
             page.goto(f"{live_server.url}/ops/admin/competition/#advanced")
         else:
             page.goto(f"{live_server.url}/ops/admin/competition/")
-            toggle.wait_for()
-            assert toggle.get_attribute("aria-expanded") == "false"
+            assert page.locator("#advanced").is_hidden()
             page.evaluate("location.hash = 'advanced'")
-        page.get_by_role("button", name="Reset Passwords").wait_for()
-        assert toggle.get_attribute("aria-expanded") == "true"
+        reset.wait_for()
     finally:
         context.close()
 

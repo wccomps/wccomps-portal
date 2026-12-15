@@ -44,7 +44,8 @@ Page title with optional subtitle.
 ```
 
 #### `<c-fieldset>`
-Grouped form fields with heading.
+Grouped form fields with a heading. `collapsible="true"` uses a native disclosure. `collapsed="true"` starts it
+closed; following a link to its `id` opens it.
 ```django
 <c-fieldset heading="Ticket Information">
     <c-form_field label="Title" required="true">
@@ -124,7 +125,7 @@ follows `aria-pressed`, which `togglePicker` (`static/js/utils.js`) sets.
 ```
 
 #### `<c-link>`
-Styled links.
+Navigation links retain link semantics in every visual variant. Use `<c-button>` for actions.
 ```django
 <c-link href="/back">Back</c-link>
 <c-link href="/add" variant="primary">Add New</c-link>

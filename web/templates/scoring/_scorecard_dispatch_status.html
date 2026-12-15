@@ -3,7 +3,7 @@
     {% if overview.processing %}
         <div hidden
              data-scorecard-poll
-             hx-get="{% url 'scoring:scorecard_delivery_status' overview.event.pk %}"
+             hx-get="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}"
              hx-trigger="every 2s"
              hx-swap="none"></div>
     {% endif %}

@@ -87,8 +87,12 @@ def test_recreate_from_either_page_queues_the_confirmed_teams(team_page, live_se
         page.get_by_text("Team 9: Completed").wait_for()
 
 
-def test_a_question_answered_yes_posts(team_page):
+@pytest.mark.parametrize("discord_configured", [True, False])
+def test_reset_team_confirmation_warns_about_discord_deletion_when_enabled(team_page, settings, discord_configured):
     page, posts = team_page
+    if not discord_configured:
+        settings.DISCORD_BOT_TOKEN = ""
+        page.reload()
     questions: list[str] = []
 
     def accept(dialog):
@@ -104,10 +108,10 @@ def test_a_question_answered_yes_posts(team_page):
         page.expect_response(lambda r: r.url.endswith("/action/")),
     ):
         page.get_by_role("button", name="Reset Team").click()
-    assert questions == [
-        "Reset this team? This unlinks all members, generates a new Authentik password and ends the team "
-        "account's Authentik and portal sessions. It cannot be undone."
-    ]
+    (question,) = questions
+    assert question.startswith("Reset this team?")
+    assert ("replaces the team's Discord role and channels" in question) == discord_configured
+    assert ("Existing messages and ticket threads will be lost" in question) == discord_configured
     assert len(posts) == 1
 
 

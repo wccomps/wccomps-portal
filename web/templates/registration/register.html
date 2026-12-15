@@ -10,6 +10,12 @@
     <link rel="stylesheet" href="{% static 'admin/css/forms.css' %}">
     <link rel="stylesheet" href="{% static 'css/app.css' %}">
 {% endblock extrastyle %}
+{% block extrahead %}
+    {{ block.super }}
+    {% if form.events_open %}
+        <script src="{% static 'js/utils.js' %}" defer></script>
+    {% endif %}
+{% endblock extrahead %}
 {% block messages %}
     <c-messages :messages="messages" />
 {% endblock messages %}

@@ -63,18 +63,16 @@
                 </c-button>
             {% endif %}
             {% if single_account %}
-                <c-button variant="danger" @click="resetTeam" ::disabled="loading" data-confirm="Reset this team? This unlinks all members, generates a new Authentik password and ends the team account's Authentik and portal sessions. It cannot be undone.">
+                <c-button variant="danger"
+                          @click="resetTeam"
+                          ::disabled="loading"
+                          data-confirm="Reset this team? This unlinks all members, generates a new Authentik password and ends the team account's Authentik and portal sessions.{% if discord_enabled %} It also replaces the team's Discord role and channels. Existing messages and ticket threads will be lost.{% endif %} It cannot be undone.">
                     Reset Team
                 </c-button>
                 {% include "admin/includes/team_password_reset.html" with team_number=team.team_number %}
             {% endif %}
         </c-button_row>
-        <template x-if="newPassword">
-            <c-action_box heading="New Password" variant="warning" class="mt-20">
-                <code class="text-lg" x-text="newPassword"></code>
-                <p class="help-text mt-10">Copy this password now. It's saved to the team's school record, if one exists, and included in packet resends.</p>
-            </c-action_box>
-        </template>
+        {% include "admin/includes/team_password_result.html" only %}
         {% if discord_enabled %}
             <c-module class="mt-20">
                 <c-slot name="title">
@@ -130,22 +128,22 @@
     <script>
     document.addEventListener('alpine:init', () => {
         Alpine.data('teamDetail', () => compose(actionMixin('{% url "admin_team_action" team.team_number %}'), {
-                newPassword: '',
+                passwordResult: null,
                 membersUnlinked: false,
                 get membersShown() { return !this.membersUnlinked; },
 
                 async teamAction(e) {
-                    this.newPassword = '';
+                    this.passwordResult = null;
                     const action = e.currentTarget.dataset.action;
                     const result = await this.doAction(action, {}, { reload: action !== 'recreate_channels' });
                     if (result?.status_url) location.assign(result.status_url);
                 },
 
                 async resetTeam() {
-                    this.newPassword = '';
+                    this.passwordResult = null;
                     // No reload: it would wipe the new password before anyone copied it
                     const result = await this.doAction('reset', {}, { reload: false });
-                    if (result && result.password) this.newPassword = result.password;
+                    if (result?.password) this.passwordResult = result;
                     if (result && result.members_unlinked) this.membersUnlinked = true;
                 },
 

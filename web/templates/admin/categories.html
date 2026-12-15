@@ -14,15 +14,13 @@
                           hx_target="#categories-list-content"
                           hx_swap="outerHTML"
                           hx_push_url="true">
-            <c-filter_field label="Visibility" id="id_visibility">
-                <select name="visibility"
-                        id="id_visibility"
-                        aria-label="Filter by visibility">
+            <c-filter_field label="Who can create tickets" id="id_visibility">
+                <select name="visibility" id="id_visibility">
                     <option value="" {% if not filters.visibility %}selected{% endif %}>All</option>
                     <option value="visible"
-                            {% if filters.visibility == "visible" %}selected{% endif %}>Visible</option>
+                            {% if filters.visibility == "visible" %}selected{% endif %}>Teams and staff</option>
                     <option value="hidden"
-                            {% if filters.visibility == "hidden" %}selected{% endif %}>Hidden</option>
+                            {% if filters.visibility == "hidden" %}selected{% endif %}>Staff only</option>
                 </select>
             </c-filter_field>
             <c-filter_field label="Search" id="id_search">

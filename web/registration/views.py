@@ -157,13 +157,8 @@ def approve_registration(request: HttpRequest, registration_id: int) -> HttpResp
 def reject_registration(request: HttpRequest, registration_id: int) -> HttpResponse:
     registration = get_object_or_404(TeamRegistration, id=registration_id)
 
-    context = {"registration": registration}
-
-    if request.method == "POST":
-        form = RejectRegistrationForm(request.POST)
-        if not form.is_valid():
-            messages.error(request, "Please provide a reason for rejection.")
-            return render(request, "registration/reject_confirm.html", context)
+    form = RejectRegistrationForm(request.POST if request.method == "POST" else None)
+    if form.is_valid():
         if registration.reject(form.cleaned_data["reason"]):
             messages.success(request, f"Registration for {registration.school_name} has been rejected.")
         elif TeamRegistration.objects.filter(pk=registration.pk, status="approved").exists():
@@ -176,7 +171,7 @@ def reject_registration(request: HttpRequest, registration_id: int) -> HttpRespo
             messages.error(request, f"Registration for {registration.school_name} is no longer pending.")
         return redirect("registration_review_list")
 
-    return render(request, "registration/reject_confirm.html", context)
+    return render(request, "registration/reject_confirm.html", {"registration": registration, "form": form})
 
 
 @require_permission("gold_team")

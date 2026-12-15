@@ -14,10 +14,9 @@
         </c-detail_grid>
         <c-form>
             {% csrf_token %}
+            <c-form_errors :form="form" />
             <c-fieldset aligned="true">
-                <c-form_field label="Rejection Reason" required="true" id="reason">
-                    <textarea id="reason" name="reason" rows="4" required class="vLargeTextField w-full"></textarea>
-                </c-form_field>
+                {{ form.reason.as_field_group }}
             </c-fieldset>
             <c-button_row class="mt-20 justify-end">
                 <c-link href="{% url 'registration_review_list' %}" variant="cancel">Cancel</c-link>

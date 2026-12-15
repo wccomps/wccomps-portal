@@ -12,10 +12,11 @@
         <p>Review the PDF and verify the school played using a source other than its score or rank before approving.</p>
         <c-form>
             {% csrf_token %}
-            <c-button type="submit"
-                      name="action"
-                      value="prepare"
-                      class="{% if not draft and not link %}default{% endif %}">Prepare PDF Preview</c-button>
+            {% if draft or link %}
+                <c-button type="submit" name="action" value="prepare">Prepare PDF Preview</c-button>
+            {% else %}
+                <c-button type="submit" name="action" value="prepare" variant="primary">Prepare PDF Preview</c-button>
+            {% endif %}
         </c-form>
         {% if draft %}
             <p>
@@ -42,10 +43,11 @@
             <p>Expires {{ issued.expires_at|date:"Y-m-d H:i:s T" }} (14 days from issue, unless revoked sooner).</p>
             <label for="private-report-link">Private report URL</label>
             <input id="private-report-link" type="text" readonly value="{{ link }}" autocomplete="off" spellcheck="false">
-            <c-button id="copy-report-link"
-                      type="button"
-                      class="{% if not draft %}default{% endif %}"
-                      disabled>Copy Private Link</c-button>
+            {% if draft %}
+                <c-button id="copy-report-link" type="button" disabled>Copy Private Link</c-button>
+            {% else %}
+                <c-button id="copy-report-link" type="button" variant="primary" disabled>Copy Private Link</c-button>
+            {% endif %}
             <span id="copy-report-status" role="status"></span>
             <script src="{% static 'js/private_report.js' %}" defer></script>
         {% else %}

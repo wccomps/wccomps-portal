@@ -19,16 +19,15 @@ from core.tests.guards import (
 
 MESSAGE_LOOP = re.compile(r"{%\s*if\s+messages\s*%}|{%\s*for\s+\w+\s+in\s+messages\s*%}")
 
-# Files allowed to loop over messages themselves, with the reason.
 MESSAGE_LOOP_ALLOWLIST = {
-    "admin/base_site.html": "the one place messages render",
+    "admin/base_site.html": "checks whether messages exist before calling c-messages",
 }
 
 
 def test_pages_do_not_render_messages_themselves() -> None:
-    """The base template renders messages; a page loop would show every message twice."""
+    """Pages use c-messages, either directly or through their base template."""
     found = {
-        template_name(p): "loops over messages; admin/base_site.html renders them"
+        template_name(p): "checks or loops over messages; use c-messages"
         for p in page_templates()
         if MESSAGE_LOOP.search(text(p))
     }

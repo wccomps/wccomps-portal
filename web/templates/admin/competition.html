@@ -210,12 +210,13 @@
             {% endif %}
             {% if can_cancel %}
                 <c-action_box heading="Cancel Event" variant="warning" class="mt-20">
-                    <p class="help">
-                        Cancel {{ panel.stage.event }} before any team scores. This removes the team assignments and
-                        lets you delete the event unless packets were sent. It keeps no results, clears the schedule,
-                        start message and cached Quotient box list (synced again automatically), deletes queued
-                        announcements and strips the start broadcasts, failing any still unsent. The school list and
-                        sent packets stay. Use Clear Leftover Data to remove Discord links and tickets.
+                    <p class="help" x-ref="cancelExplanation">
+                        Cancelling {{ panel.stage.event }} closes it without saving results.
+                        A locked roster's team assignments stay with the event; an unlocked roster's team assignments
+                        are removed. Retained assignments or sent packets prevent event deletion.
+                        The school list, sent packets, Discord links and tickets stay.
+                        The schedule, start message, cached Quotient box and service data, and queued announcements are
+                        cleared. The start broadcasts are scrubbed and any unfinished ones are stopped.
                     </p>
                     <c-button_row class="mt-10">
                         <c-button variant="danger" @click="cancelEvent" ::disabled="loading">
@@ -352,11 +353,8 @@ document.addEventListener('alpine:init', () => {
         },
 
         cancelEvent() {
-            const typed = typedConfirm('CANCEL THE OPEN EVENT?\n\n' +
-                'It closes the event and removes its team assignments. No results are kept for it.\n' +
-                'It clears the schedule, the start message and the synced Quotient box list (re-synced automatically),\n' +
-                'deletes every queued announcement, and scrubs the start broadcasts, failing any not yet sent.\n' +
-                'The school list and sent packets stay.');
+            const explanation = this.$refs.cancelExplanation.textContent.trim().replace(/\s+/g, ' ');
+            const typed = typedConfirm(`CANCEL THE OPEN EVENT?\n\n${explanation}`);
             if (typed) this.doAction('cancel_event', { confirm: typed, open_event: this.openEvent });
         },
 

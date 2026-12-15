@@ -21,7 +21,7 @@
                     Required Fields
                 </c-table_header>
                 <c-table_header sortable="false">
-                    Visibility
+                    Who can create tickets
                 </c-table_header>
                 <c-table_header sort_field="ticket_count" current_sort="{{ sort_by }}">
                     Tickets
@@ -50,11 +50,7 @@
                 </td>
                 <td>{{ category.required_fields|join:", " }}</td>
                 <td>
-                    {% if category.user_creatable %}
-                        Visible
-                    {% else %}
-                        Hidden
-                    {% endif %}
+                    {{ category.user_creatable|yesno:"Teams and staff,Staff only" }}
                 </td>
                 <td>{{ category.ticket_count }}</td>
                 <td>

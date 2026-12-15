@@ -68,7 +68,7 @@ class RegistrationForm(forms.ModelForm[TeamRegistration]):
         queryset=Event.objects.open_for_registration().order_by("date"),
         widget=forms.CheckboxSelectMultiple,
         required=True,
-        label="Select all events your team plans to participate in",
+        label="Select all events your team plans to participate in (select at least one)",
         error_messages={"required": "Select at least one event."},
     )
 
@@ -224,7 +224,11 @@ class EventForm(forms.ModelForm[Event]):
 
 
 class RejectRegistrationForm(forms.Form):
-    reason = forms.CharField()
+    reason = forms.CharField(
+        label="Rejection Reason",
+        widget=forms.Textarea(attrs={"rows": 4}),
+        error_messages={"required": "Please provide a reason for rejection."},
+    )
 
 
 class ShownSchoolForm(forms.Form):

@@ -113,6 +113,7 @@ nav[role="navigation"] {
 
 /* At 18px the title's text needs more than Django's 8px beside it; 12px matches the changelist cells' padding */
 .module h2,
+fieldset.module > details > summary,
 .module caption {
     font-size: 18px;
     line-height: 1.4;
@@ -120,7 +121,8 @@ nav[role="navigation"] {
 }
 
 /* Keep the admin's own module headings paired with its header links. */
-body:not([class*="app-"], .dashboard) .module h2 {
+body:not([class*="app-"], .dashboard) .module h2,
+fieldset.module > details > summary {
     background: none;
     color: var(--body-fg);
     font-weight: 600;
@@ -172,6 +174,7 @@ body.dashboard #content {
 a.button,
 a.btn-secondary {
     display: inline-block;
+    text-decoration: none !important;
 }
 a.button,
 a.button:link,
@@ -179,7 +182,6 @@ a.button:visited {
     text-align: center;
     vertical-align: middle;
     box-sizing: border-box;
-    text-decoration: none !important;
     padding: 10px 15px;
     font-size: 0.8125rem;
     font-family: var(--font-family-primary);
@@ -190,7 +192,6 @@ a.button:visited {
 a.button:hover,
 a.button:focus,
 a.button:active {
-    text-decoration: none !important;
     color: var(--button-fg);
 }
 
@@ -387,9 +388,12 @@ a.btn-secondary:visited {
     color: var(--body-fg, #333);
     border-radius: 4px;
     cursor: pointer;
-    text-decoration: none;
 }
-.btn-secondary:hover,
+.btn-secondary:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+.btn-secondary:enabled:hover,
 .btn-secondary:focus,
 .btn-secondary:focus-visible,
 a.btn-secondary:hover,
@@ -397,7 +401,6 @@ a.btn-secondary:focus,
 a.btn-secondary:focus-visible {
     background: var(--darkened-bg, #f8f8f8);
     color: var(--body-fg, #333);
-    text-decoration: none;
 }
 
 /* Toggle button: pressed reads without colour; text stays 4.5:1 or more in both themes */
@@ -789,40 +792,6 @@ fieldset:has([required]) > legend.required::after,
     .progress-bar__fill {
         transition: none;
     }
-}
-
-/* ============================================
-   COLLAPSIBLE FIELDSET
-   ============================================ */
-.fieldset-toggle {
-    user-select: none;
-}
-.fieldset-toggle-btn {
-    background: none;
-    border: none;
-    font: inherit;
-    color: inherit;
-    cursor: pointer;
-    padding: 0;
-    width: 100%;
-    text-align: left;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-.fieldset-toggle-btn:hover {
-    color: var(--link-hover-color);
-}
-.fieldset-toggle-btn::before {
-    content: "";
-    width: 7px;
-    height: 7px;
-    border: solid currentColor;
-    border-width: 2px 2px 0 0;
-    transform: rotate(45deg);
-}
-.fieldset-toggle-btn[aria-expanded="true"]::before {
-    transform: rotate(135deg);
 }
 
 /* ============================================

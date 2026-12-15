@@ -10,34 +10,12 @@
                        parent_label="Schools" />
         <c-form>
             {% csrf_token %}
-            {% if page_error %}<c-alert variant="error">{{ page_error }}</c-alert>{% endif %}
+            <c-form_errors :form="form" />
             <c-fieldset aligned="true">
-                <c-form_field label="School Name" required="true" id="school_name">
-                    <input type="text"
-                           name="school_name"
-                           id="school_name"
-                           class="vTextField"
-                           value="{{ values.school_name }}"
-                           required>
-                </c-form_field>
-                <c-form_field label="Contact Email" required="true" id="contact_email">
-                    <input type="email"
-                           name="contact_email"
-                           id="contact_email"
-                           class="vTextField"
-                           value="{{ values.contact_email }}"
-                           required>
-                </c-form_field>
-                <c-form_field label="Secondary Email" id="secondary_email">
-                    <input type="email"
-                           name="secondary_email"
-                           id="secondary_email"
-                           class="vTextField"
-                           value="{{ values.secondary_email }}">
-                </c-form_field>
-                <c-form_field label="Notes" id="notes" help_text="Internal notes">
-                    <textarea name="notes" id="notes" class="vLargeTextField" rows="4">{{ values.notes }}</textarea>
-                </c-form_field>
+                {{ form.school_name.as_field_group }}
+                {{ form.contact_email.as_field_group }}
+                {{ form.secondary_email.as_field_group }}
+                {{ form.notes.as_field_group }}
             </c-fieldset>
             <c-button_row class="justify-end">
                 <c-link href="{% url 'school_info' %}" variant="cancel">Cancel</c-link>

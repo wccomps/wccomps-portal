@@ -64,13 +64,10 @@ def test_every_error_of_a_field_shows(event, monkeypatch):
     assert "Second problem." in error
 
 
-def test_the_events_label_and_help_come_from_the_form(event, monkeypatch):
+def test_the_events_legend_uses_the_form_label(event, monkeypatch):
     monkeypatch.setattr(RegistrationForm.base_fields["events"], "label", "Example events label")
-    html = _page()
 
-    fieldset = _tag(html, r"<fieldset[^>]*>\s*<legend[^>]*>[^<]*Example events label")
-    assert "id_events_helptext" not in fieldset
-    assert "Select all events your team plans" not in html
+    assert "Example events label" in _tag(_page(), r"<legend[^>]*>[^<]*</legend>")
 
 
 def test_with_nothing_open_the_page_says_so_in_place_of_the_form(season):
@@ -107,7 +104,7 @@ def _summary(html: str) -> str:
     return _tag(html, r'(?s)<div[^>]*role="alert"[^>]*>.*?</div>')
 
 
-def test_a_failed_submit_lists_its_errors_at_the_top_linking_to_each_field(event):
+def test_a_failed_submit_links_from_the_error_summary_to_invalid_fields(event):
     html = _page({"captain_email": "not-an-email"})
     summary = _summary(html)
 
@@ -143,12 +140,12 @@ def test_a_failed_submit_starts_the_title_with_error(event):
     assert 'role="alert"' not in _page()
 
 
-def test_required_fields_and_the_events_group_are_marked(event):
+def test_required_fields_are_marked_and_the_events_legend_says_to_select_at_least_one(event):
     html = _page()
 
     assert "required" in _tag(html, r'<input[^>]*name="captain_phone"[^>]*>')
     assert "required" not in _tag(html, r'<input[^>]*name="coach_phone"[^>]*>')
-    assert '<legend class="required">' in html
+    assert "select at least one" in _tag(html, r"<legend[^>]*>[^<]*</legend>")
     assert "indicates a required field" in html
 
 

@@ -155,9 +155,6 @@
     <link rel="stylesheet" href="{% static 'css/app.css' %}">
     <script src="{% static 'js/utils.js' %}"></script>
     <script defer
-            src="{% static 'vendor/alpinejs-collapse.min.js' %}"
-            integrity="sha384-NArNwzWsUSF+kY2lgW4YriEkjLqi+J+za6HrENUn/3nZqkBnWbxV22kCJEK5Uu6n"></script>
-    <script defer
             src="{% static 'vendor/alpinejs-csp.min.js' %}"
             integrity="sha384-ToFwPnlRgZIoDDSatKvWLkecUR4Py5dma633TT4TVBQfs4nHKXXexI3v72xi5LnC"></script>
     <script>
@@ -227,21 +224,6 @@
                 this.sync();
             }
         }));
-        Alpine.data('collapsibleFieldset', function() {
-            return {
-                expanded: true,
-                init() {
-                    // A link to the fieldset's id opens it, on load or on this page
-                    const el = this.$el;
-                    const linked = () => !!el.id && location.hash === '#' + el.id;
-                    this.expanded = el.dataset.collapsed !== 'true' || linked();
-                    window.addEventListener('hashchange', () => { if (linked()) this.expanded = true; });
-                },
-                toggle() {
-                    this.expanded = !this.expanded;
-                }
-            };
-        });
     });
     </script>
     {% if is_ticketing_support %}

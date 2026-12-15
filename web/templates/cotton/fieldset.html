@@ -3,27 +3,16 @@
 {# Collapsible: <c-fieldset heading="Advanced" collapsible="true" collapsed="true">Hidden by default</c-fieldset> #}
 {# Props: heading, class, aligned (bool), collapsible (bool), collapsed (bool - initial state; a URL anchor matching the id opens it) #}
 <c-vars heading="" class="" aligned="false" collapsible="false" collapsed="false" />
-{% if collapsible == "true" %}
-    <fieldset {{ attrs }}
-              x-data="collapsibleFieldset"
-              data-collapsed="{{ collapsed }}"
-              class="module {% if aligned == 'true' %}aligned{% endif %} {{ class }}">
-        {% if heading %}
-            <h2 class="fieldset-toggle">
-                <button type="button"
-                        class="fieldset-toggle-btn"
-                        @click="toggle"
-                        :aria-expanded="expanded">
-                    {{ heading }}
-                </button>
-            </h2>
-        {% endif %}
-        <div x-show="expanded" x-collapse>{{ slot }}</div>
-    </fieldset>
-{% else %}
-    <fieldset {{ attrs }}
-              class="module {% if aligned == 'true' %}aligned{% endif %} {{ class }}">
+<fieldset class="module {% if aligned == 'true' %}aligned{% endif %} {{ class }}"
+          {% if collapsible != "true" %}{{ attrs }}{% endif %}>
+    {% if collapsible == "true" %}
+        <details {% if collapsed != "true" %}open{% endif %}>
+            <summary>{{ heading }}</summary>
+            {# A fragment target inside the disclosure makes the browser open it on navigation. #}
+            <div {{ attrs }}>{{ slot }}</div>
+        </details>
+    {% else %}
         {% if heading %}<h2>{{ heading }}</h2>{% endif %}
         {{ slot }}
-    </fieldset>
-{% endif %}
+    {% endif %}
+</fieldset>

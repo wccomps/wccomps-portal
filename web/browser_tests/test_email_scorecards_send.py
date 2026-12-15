@@ -79,7 +79,8 @@ def delivery_page(live_server, pw_browser):
 
 def test_delivery_progress_after_reload_and_resend_captures_current_scores_for_all_addresses(delivery_page):
     page, origin, event, info = delivery_page
-    page.goto(origin + reverse("scoring:email_scorecards"))
+    page.goto(origin + reverse("leaderboard_page"))
+    page.get_by_role("link", name="Scorecard Delivery", exact=True).click()
     page.get_by_text("Add an advisory message", exact=True).click()
     page.get_by_label("Advisory message").fill("Review the scoring notes.")
     page.get_by_role("button", name="Send Scorecards", exact=True).click()
