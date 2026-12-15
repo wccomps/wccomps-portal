@@ -552,10 +552,12 @@ sent or resolve an uncertain or unfinished submission.
 Earlier bulk totals remain in the audit log but no longer count toward Finish or the Close Out preview.
 If an open event has only bulk totals, pause bulk sends and reconcile against the relay before upgrading.
 Gold can settle existing attempts, not import earlier mail. For a verified delivery, a trusted deployment
-operator can use a reviewed data migration to record `legacy_scorecard_delivered` in the audit log. Match
-the event, school, original team number and exact SMTP address to a `ScorecardRecipient`. Use that row's
-ID as the `scorecard_recipient` target and the numeric event ID in `details.event`. Keep the source and
-message digests for audit. Verify the result in Scorecard Delivery. Leave uncertain addresses unknown.
+operator can use a reviewed data migration. Reuse or create the event's `ScorecardDispatch` (mark a new one
+`legacy=True`), the original school's `ScorecardDelivery` for that team and number, and the `ScorecardRecipient`
+for that exact SMTP destination (`scorecard_address_key`). Don't change current contacts, enable retired
+addresses, create attempts or queue mail. Record `legacy_scorecard_delivered` in the audit log with that
+recipient ID as the `scorecard_recipient` target and the numeric event ID in `details.event`. Keep the
+source and message digests for audit. Verify the result in Scorecard Delivery. Leave uncertain addresses unknown.
 
 An explicit authentication refusal pauses new submissions for that event; work already submitted may still
 finish. Fix the worker or relay configuration before resuming.
