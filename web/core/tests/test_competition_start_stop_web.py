@@ -308,6 +308,7 @@ def test_clearing_leftovers_is_refused_while_running(admin_client):
 @pytest.mark.django_db(transaction=True)  # close_out_event must be the outermost transaction
 def test_later_eventless_results_can_be_recovered_into_an_unused_event(admin_client):
     from registration.models import Event
+    from registration.services import event_revision
 
     earlier = _leftovers()
     recovered = Event.objects.create(
@@ -318,7 +319,8 @@ def test_later_eventless_results_can_be_recovered_into_an_unused_event(admin_cli
 
     assert "not recorded at any event yet" in page
     assert '@click="closeOutEvent"' in page
-    assert re.search(rf'<option value="{recovered.pk}" data-revision="[0-9a-f]+">Qualifier', page)
+    revision = event_revision(recovered)
+    assert re.search(rf'<option value="{recovered.pk}"\s+data-revision="{revision}">Qualifier', page)
 
 
 def test_live_data_without_scores_points_at_advanced(admin_client, admin_user):
