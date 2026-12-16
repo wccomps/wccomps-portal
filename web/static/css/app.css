@@ -1503,6 +1503,9 @@ td textarea[x-ref="editor"] {
 }
 
 [data-standings] #result_list {
+    --score-negative: #e98989;
+    --score-neutral: #f7f7f7;
+    --score-positive: #8ac69b;
     border-collapse: collapse;
     min-width: max-content;
 }
@@ -1537,8 +1540,12 @@ td textarea[x-ref="editor"] {
     border-inline-start: 2px solid #767676;
 }
 
-[data-standings] #result_list [data-palette] {
+[data-standings] #result_list [data-palette],
+[data-standings] [data-indicator] span {
     color: #111827;
+}
+
+[data-standings] #result_list [data-palette] {
     background-color: color-mix(in srgb, var(--heat-from, var(--heat-low)) calc(100% - var(--heat)),
         var(--heat-to, var(--heat-high)));
 }
@@ -1551,8 +1558,17 @@ td textarea[x-ref="editor"] {
 [data-standings] [data-palette="services"] { --heat-low: #f4f9ff; --heat-high: #82b5eb; }
 [data-standings] [data-palette="injects"] { --heat-low: #f0faff; --heat-high: #75c2db; }
 [data-standings] [data-palette="orange"] { --heat-low: #fff5dd; --heat-high: #ffb36f; }
-[data-standings] [data-palette="red"] { --heat-low: #e98989; --heat-mid: #f7f7f7; --heat-high: #9dc5ed; }
-[data-standings] [data-palette="total"] { --heat-low: #e98989; --heat-mid: #ffed9d; --heat-high: #8ac69b; font-weight: 700; }
+[data-standings] [data-palette="red"] {
+    --heat-low: var(--score-negative);
+    --heat-mid: var(--score-neutral);
+    --heat-high: #9dc5ed;
+}
+[data-standings] [data-palette="total"] {
+    --heat-low: var(--score-negative);
+    --heat-mid: #ffed9d;
+    --heat-high: var(--score-positive);
+    font-weight: 700;
+}
 [data-standings] [data-heat="1"]:is([data-palette="red"], [data-palette="total"]) {
     --heat: 50%;
     --heat-to: var(--heat-mid);
@@ -1566,23 +1582,6 @@ td textarea[x-ref="editor"] {
     --heat-from: var(--heat-mid);
 }
 
-[data-standings] [data-indicator] span {
-    display: inline-flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.4rem;
-    min-width: 3.25rem;
-    color: inherit;
-}
-
-[data-standings] [data-indicator] span::before {
-    content: "";
-    width: 0.45rem;
-    height: 0.45rem;
-    flex: 0 0 auto;
-    border-radius: 50%;
-    background: var(--indicator-color, var(--body-quiet-color, #666));
-}
-
-[data-standings] [data-indicator] .score-positive { --indicator-color: var(--success-fg, #237449); }
-[data-standings] [data-indicator] .score-negative { --indicator-color: var(--error-fg, #a92e2e); }
+[data-standings] [data-indicator] { background-color: var(--score-neutral); }
+[data-standings] [data-indicator]:has(.score-positive) { background-color: var(--score-positive); }
+[data-standings] [data-indicator]:has(.score-negative) { background-color: var(--score-negative); }
