@@ -311,7 +311,6 @@ def test_a_different_school_ends_the_portal_session_before_the_password_reset(cl
     from django.db import connection
 
     from core.tests.roles import make_user
-    from core.views import RESET_TEAM_INSTEAD
 
     settings.TEAM_ACCOUNT_PATTERN = "team.{number}"
     settings.TEAM_ACCOUNT_PATH = "teams" if folder else ""
@@ -342,7 +341,7 @@ def test_a_different_school_ends_the_portal_session_before_the_password_reset(cl
     shown = [str(m) for m in get_messages(response.wsgi_request)]
     assert shown == [
         "Team 4 now holds Other College: 1 Discord member(s) unlinked, but the password reset failed: Authentik down. "
-        + RESET_TEAM_INSTEAD
+        "Use Reset Password on the Team 4 page before handing over the account."
     ]
 
 

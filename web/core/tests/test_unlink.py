@@ -24,7 +24,7 @@ def test_unlinking_ends_each_link_audits_it_and_queues_its_role_sync():
     team = Team.objects.create(team_number=3, team_name="Team 03")
     first, second = _link(31, team), _link(32, team)
 
-    ended = unlink_discord_links(DiscordLink.objects.filter(team=team), actor="gold-admin", reason="team_reset")
+    ended = unlink_discord_links(DiscordLink.objects.filter(team=team), actor="gold-admin", reason="admin_unlink")
 
     assert sorted(link.discord_id for link in ended) == [31, 32]
     for link in (first, second):
@@ -41,7 +41,7 @@ def test_unlinking_ends_each_link_audits_it_and_queues_its_role_sync():
                 "discord_username": f"member{n}",
                 "team_name": "Team 03",
                 "authentik_username": f"account{n}",
-                "reason": "team_reset",
+                "reason": "admin_unlink",
             },
         )
         for n in (31, 32)
