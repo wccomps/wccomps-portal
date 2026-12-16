@@ -366,19 +366,8 @@ def test_leftovers_open_advanced_where_clear_leftover_data_is(client):
     assert _flat(page).count("there is live data with no scores") == 1
     assert "Live data no event recorded is still here" not in page
     advanced = page[page.index('id="advanced"') :]
-    assert 'data-collapsed="false"' in advanced[: advanced.index(">")]
     assert page.index('@click="clearLeftovers"') > page.index('id="advanced"')
     assert "1 Ticket" in _flat(advanced)
-
-
-def test_advanced_stays_collapsed_outside_the_leftovers_stage(client):
-    _event(is_active=True)
-    _teams(1)
-
-    page = _page(client)
-    advanced = page[page.index('id="advanced"') :]
-
-    assert 'data-collapsed="true"' in advanced[: advanced.index(">")]
 
 
 def test_the_danger_page_is_gone(client):
@@ -539,8 +528,6 @@ def test_the_page_is_built_from_the_standard_modules_and_table(client, stage):
         assert re.search(rf'<div[^>]*class="module[^"]*"[^>]*><h2>{title}</h2>', page), title
     # The table component the Teams list uses
     assert re.search(r'<div\s+class="results"><table id="steps_list"\s+aria-label="[^"]+"\s+class="w-full">', page)
-    for custom in ("event-card", "step-grid", "next-step", "step-notes", "live-number", "grid-3", "details"):
-        assert custom not in page, custom
 
 
 # The modules that import the standings or the scorecard builder by name

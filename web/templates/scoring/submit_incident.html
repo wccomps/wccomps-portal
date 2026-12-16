@@ -5,7 +5,6 @@
 {% block content %}
     {% load cotton %}
     <c-page_header title="Submit Incident Report"
-                   subtitle="Report detected attacks on your systems"
                    parent_url="{% url 'scoring:incident_list' %}"
                    parent_label="Incidents" />
     <c-module>
@@ -14,7 +13,7 @@
                 {% csrf_token %}
                 {{ form.autofilled_ip.as_hidden }}
                 <c-form_errors :form="form" />
-                <c-fieldset heading="Target Information">
+                <c-fieldset heading="Target">
                     {% if is_admin %}
                         {{ form.team.as_field_group }}
                     {% endif %}
@@ -45,25 +44,18 @@
                     </c-form_field>
                     <div id="screenshotPreview" class="grid-4 mb-15 px-10" aria-live="polite"></div>
                 </c-fieldset>
-                <c-fieldset heading="Incident Report Guidelines"
+                <c-fieldset heading="Report Guidelines"
                             collapsible="true"
                             collapsed="true">
                     <div class="p-10 text-muted">
-                        <p>
-                            Teams are strongly encouraged to provide incident reports for each Red Team incident they detect. Incident reports can be completed as needed throughout the competition and presented to the White Team for collection.
-                        </p>
-                        <p>
-                            <strong>Your incident report must contain:</strong>
-                        </p>
+                        <p>Submit a report to White Team for each Red Team incident you detect. Include:</p>
                         <ul>
-                            <li>
-                                A description of what occurred (including source and destination IP addresses, timelines of activity, passwords cracked, access obtained, damage done, etc.)
-                            </li>
-                            <li>A discussion of what was affected</li>
-                            <li>A remediation plan</li>
+                            <li>What happened: source and destination IPs, timeline, passwords cracked, access gained, and damage done.</li>
+                            <li>What was affected.</li>
+                            <li>Your remediation plan.</li>
                         </ul>
                         <p class="mb-0">
-                            <strong>Important:</strong> A thorough incident report that correctly identifies and addresses a successful Red Team attack may reduce the Red Team penalty for that event. No partial points will be given for incomplete or vague incident reports.
+                            A complete report that correctly identifies and addresses a successful attack may reduce the penalty. Incomplete or vague reports earn no partial points.
                         </p>
                     </div>
                 </c-fieldset>

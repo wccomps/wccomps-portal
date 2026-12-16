@@ -1,14 +1,10 @@
 {# Before you close out, shown while Finish or Close Out is next; the page's competitionAdmin script runs its check #}
 {% load cotton %}
-<c-module class="mt-20" id="{{ panel.section }}">
-    <c-slot name="title">
-        Before you close out
-    </c-slot>
+<c-module class="mt-20" id="{{ panel.section }}" title="Before you close out">
     {% if can_close_out %}
         {% if not panel.stage.event %}
             <p>
-                The scores are recorded at a new event in season <strong>{{ active_season.name }}</strong>,
-                with the current school list.
+                Record scores for the current school list at a new event in <strong>{{ active_season.name }}</strong>.
             </p>
             <c-form_field label="Event name" id="close_out_name">
                 <input type="text"
@@ -60,7 +56,7 @@
         </template>
         <template x-if="hasCloseOutWarnings">
             <div>
-                <p class="help">Optional review</p>
+                <h3>Optional review</h3>
                 <ul class="mt-10 ml-20">
                     <template x-for="(warning, index) in closeOutWarnings" :key="index">
                         <li class="mb-8">
@@ -88,7 +84,7 @@
         </template>
         <c-button_row>
             <template x-if="closeOutCanRefresh">
-                <c-button @click="checkCloseOut">Refresh Close Out Preview</c-button>
+                <c-button variant="secondary" @click="checkCloseOut">Refresh Close Out Preview</c-button>
             </template>
             <c-button variant="danger" @click="closeOutEvent" ::disabled="closeOutBlocked">
                 Close Out Event

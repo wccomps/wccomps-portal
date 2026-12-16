@@ -29,7 +29,7 @@
         {% for event, status_word, status_badge in events %}
             <tr>
                 <td>
-                    <a href="{% url 'registration_event_detail' event_id=event.id %}">{{ event.name }}</a>
+                    <c-link href="{% url 'registration_event_detail' event_id=event.id %}">{{ event.name }}</c-link>
                 </td>
                 <td>{{ event.get_event_type_display }}</td>
                 <td>{{ event.date|date:"M d, Y" }}</td>
@@ -41,8 +41,6 @@
                     </c-badge>
                 </td>
                 <td class="field-actions">
-                    <c-link href="{% url 'registration_event_detail' event_id=event.id %}"
-                            variant="secondary">View</c-link>
                     <c-link href="{% url 'registration_event_edit' event_id=event.id %}"
                             variant="secondary">Edit</c-link>
                     <c-link href="{% url 'registration_event_delete' event_id=event.id %}"
@@ -56,10 +54,7 @@
                         <c-no_matches items="events"
                                       href="{% url 'registration_event_list' season_id=season.id %}" />
                     {% else %}
-                        <c-empty_state title="No events in this season yet">
-                            <c-link href="{% url 'registration_event_create' season_id=season.id %}"
-                                    variant="add">Create Event</c-link>
-                        </c-empty_state>
+                        <c-empty_state title="No events in this season yet" />
                     {% endif %}
                 </td>
             </tr>

@@ -31,8 +31,6 @@
     --neutral-bg: #f5f5f5;
     --neutral-fg: #616161;
 
-    /* The nav panel inside the header, darker than it in both themes: Django's light --primary (#79aec8) under
-       white links reads at 2.4:1 */
     --nav-bg: #264b5d;
 }
 
@@ -70,62 +68,65 @@ html[data-theme="dark"] {
 
 /* Navigation - dark mode compatible */
 nav[role="navigation"] {
-    background: var(--body-bg, #fff);
-    padding: 10px 15px;
-    border-bottom: 1px solid var(--hairline-color, #ddd);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 20px;
+    border-bottom: 1px solid var(--hairline-color);
 }
 
-.nav-item {
-    display: inline-block;
-    margin-right: 10px;
-    padding: 8px 12px;
+#content .nav-item {
+    padding: 10px 0;
+    white-space: nowrap;
     text-decoration: none;
-    color: var(--link-fg, #447e9b);
 }
 
-.nav-item:hover {
-    color: var(--link-hover-color, #036);
+#content .nav-item:hover,
+#content .nav-item:focus-visible {
+    text-decoration: underline;
 }
 
-.nav-item--current {
-    font-weight: bold;
-    color: var(--body-fg, #333);
-}
-
-.nav-item--separator {
-    margin-left: 10px;
-    padding-left: 20px;
-    border-left: 1px solid var(--hairline-color, #ddd);
+#content .nav-item--current {
+    font-weight: 600;
+    color: var(--body-fg);
+    border-bottom: 2px solid currentColor;
 }
 
 @media (max-width: 767px) {
     nav[role="navigation"] {
+        flex-wrap: nowrap;
         overflow-x: auto;
-        white-space: nowrap;
-        -webkit-overflow-scrolling: touch;
-    }
-
-    .nav-item {
-        white-space: nowrap;
     }
 }
 
 #content {
-    margin-left: 0;
+    max-width: 1200px;
+    margin: 0 auto;
     padding-top: 0;
 }
 
 #content h1 {
     font-size: 24px;
+    font-weight: 600;
     line-height: 1.3;
+    overflow-wrap: anywhere;
 }
 
 /* At 18px the title's text needs more than Django's 8px beside it; 12px matches the changelist cells' padding */
 .module h2,
+fieldset.module > details > summary,
 .module caption {
     font-size: 18px;
     line-height: 1.4;
     padding: 8px 12px;
+}
+
+/* Keep the admin's own module headings paired with its header links. */
+body:not([class*="app-"], .dashboard) .module h2,
+fieldset.module > details > summary {
+    background: none;
+    color: var(--body-fg);
+    font-weight: 600;
+    border-bottom: 1px solid var(--hairline-color);
 }
 
 /* Prose stays within about 75 characters a line (60ch: a 0, which ch measures, is wider than most letters) and doesn't
@@ -148,65 +149,18 @@ small {
     font-size: max(0.75rem, 0.85em);
 }
 
-/* Portal pages put their breadcrumb bar inside #content, hence no top padding above. Django admin pages
-   (body.app-<label>, body.dashboard) draw it above #content, so they keep Django's top padding; without it
-   the heading and the Add button sit against the breadcrumb bar. */
+/* Django admin puts its breadcrumb bar outside #content. */
 body[class*="app-"] #content,
 body.dashboard #content {
     padding-top: 20px;
 }
 
-/* The bar spans #content's side padding, which Django narrows from 40px to 20px at 1024px and 15px at 767px */
-#content > .breadcrumbs {
-    --gutter: 40px;
-    margin-left: calc(-1 * var(--gutter));
-    margin-right: calc(-1 * var(--gutter));
-    padding-left: var(--gutter);
-    padding-right: var(--gutter);
-}
-
-@media (max-width: 1024px) {
-    #content > .breadcrumbs {
-        --gutter: 20px;
-    }
-}
-
-@media (max-width: 767px) {
-    #content > .breadcrumbs {
-        --gutter: 15px;
-    }
-}
-
-/* Filter bar layout - organized horizontal layout */
 .toolbar {
-    background: var(--darkened-bg, #f8f8f8);
-    padding: 15px;
-    border-bottom: 1px solid var(--hairline-color, #ddd);
-    margin-bottom: 20px;
     display: flex;
-    gap: 10px;
-    align-items: center;
-    flex-wrap: wrap;
-}
-
-.toolbar form > div > div {
-    display: flex;
-    gap: 12px;
-    flex-wrap: wrap;
     align-items: flex-end;
-}
-
-.toolbar form > div > div > div {
-    display: flex;
-    flex-direction: column;
-    min-width: 140px;
-}
-
-.toolbar label {
-    font-weight: 600;
-    margin-bottom: 4px;
-    font-size: 12px;
-    color: var(--body-fg, #333);
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 10px 0;
 }
 
 .toolbar input[type="text"],
@@ -218,13 +172,16 @@ body.dashboard #content {
 
 /* Action links styled as buttons */
 a.button,
+a.btn-secondary {
+    display: inline-block;
+    text-decoration: none !important;
+}
+a.button,
 a.button:link,
 a.button:visited {
-    display: inline-block;
     text-align: center;
     vertical-align: middle;
     box-sizing: border-box;
-    text-decoration: none !important;
     padding: 10px 15px;
     font-size: 0.8125rem;
     font-family: var(--font-family-primary);
@@ -235,7 +192,6 @@ a.button:visited {
 a.button:hover,
 a.button:focus,
 a.button:active {
-    text-decoration: none !important;
     color: var(--button-fg);
 }
 
@@ -285,8 +241,7 @@ a.button.danger:active {
 
 /* ============================================
    UTILITIES
-   Single-purpose classes any page may use, and the few small blocks several pages share (code-block,
-   status-bar). test_template_vocabulary reads the classes between the BEGIN and END markers as the shared
+   Single-purpose classes any page may use. test_template_vocabulary reads the BEGIN and END markers as the shared
    vocabulary; a class defined anywhere else in this file belongs to a component or to one page.
    ============================================ */
 /* BEGIN UTILITIES */
@@ -294,7 +249,6 @@ a.button.danger:active {
 /* Text colors */
 .text-dark { color: var(--body-fg, #333); }
 .text-muted { color: var(--body-quiet-color, #666); }
-.text-success { color: var(--success-fg); }
 .text-danger { color: var(--error-fg, #dc3545); }
 .text-warning { color: var(--warning-fg); }
 
@@ -312,13 +266,11 @@ a.button.danger:active {
 
 /* Font weight */
 .font-semibold { font-weight: 600; }
-.font-bold { font-weight: 700; }
 .font-mono { font-family: monospace; }
 
 /* Display */
 .d-none { display: none !important; }
 .d-inline { display: inline; }
-.d-inline-block { display: inline-block; }
 .d-block { display: block; }
 .d-flex { display: flex; }
 .list-none { list-style: none; padding-left: 0; }
@@ -346,7 +298,6 @@ a.button.danger:active {
 
 /* Margins */
 .m-0 { margin: 0; }
-.mt-0 { margin-top: 0; }
 .mt-5 { margin-top: 5px; }
 .mt-10 { margin-top: 10px; }
 .mt-15 { margin-top: 15px; }
@@ -378,8 +329,6 @@ a.button.danger:active {
 
 /* Borders */
 .border { border: 1px solid var(--hairline-color, #ddd); }
-.border-warning { border: 2px solid var(--warning-alert-border); }
-.border-success { border: 2px solid var(--success-fg); }
 .rounded { border-radius: 4px; }
 .whitespace-pre-wrap { white-space: pre-wrap; }
 /* A table row flagged as a problem */
@@ -417,17 +366,7 @@ a.button.danger:active {
     margin: 10px 0;
     overflow-x: auto;
 }
-.status-bar {
-    padding: 10px;
-    margin: 0 0 10px 0;
-    border-radius: 4px;
-    background: var(--darkened-bg, #f8f8f8);
-    border: 1px solid var(--hairline-color, #ddd);
-}
 /* END UTILITIES */
-
-/* Filter toolbar actions (c-filter_toolbar) */
-.filter-actions { padding-top: 22px; }
 
 /* Toast placement (c-toast) */
 .toast-position { position: fixed; bottom: 16px; right: 16px; z-index: 50; }
@@ -436,7 +375,6 @@ a.button.danger:active {
 .btn-secondary,
 a.btn-secondary:link,
 a.btn-secondary:visited {
-    display: inline-block;
     box-sizing: border-box;
     min-width: 80px;
     padding: 7px 15px;
@@ -450,9 +388,12 @@ a.btn-secondary:visited {
     color: var(--body-fg, #333);
     border-radius: 4px;
     cursor: pointer;
-    text-decoration: none;
 }
-.btn-secondary:hover,
+.btn-secondary:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+.btn-secondary:enabled:hover,
 .btn-secondary:focus,
 .btn-secondary:focus-visible,
 a.btn-secondary:hover,
@@ -460,7 +401,6 @@ a.btn-secondary:focus,
 a.btn-secondary:focus-visible {
     background: var(--darkened-bg, #f8f8f8);
     color: var(--body-fg, #333);
-    text-decoration: none;
 }
 
 /* Toggle button: pressed reads without colour; text stays 4.5:1 or more in both themes */
@@ -521,13 +461,14 @@ a.btn-secondary:focus-visible {
     margin: 0 0 6px 17px;
     padding: 0;
 }
-.vTextField,
-.vLargeTextField {
-    max-width: 100%;
+.form-row > div > input:is([type="text"], [type="email"], [type="tel"]) {
+    width: min(100%, 36ch);
     box-sizing: border-box;
 }
 /* A select is as wide as its longest option and a textarea as its cols: each stays inside its column, on a phone
    the page. The id outranks responsive.css's later phone rule, textarea { max-width: none; } */
+.vTextField,
+.vLargeTextField,
 #content select,
 #content textarea {
     max-width: 100%;
@@ -554,19 +495,13 @@ p.help {
 /* Action box patterns */
 .action-box {
     margin-top: 20px;
-    padding: 20px;
-    border-radius: 6px;
-    border: 2px solid var(--hairline-color, #dee2e6);
-    background: var(--darkened-bg, #f8f9fa);
+    padding: 12px;
+    border-top: 1px solid var(--hairline-color);
 }
 
 /* Allow wide content (tables) to scroll horizontally within modules */
 .module {
     overflow: visible;
-}
-.module > .module {
-    border: none;
-    box-shadow: none;
 }
 .results {
     overflow-x: auto;
@@ -594,10 +529,6 @@ p.help {
     min-width: 0;
     max-width: 100%;
     padding: 4px 8px !important;
-}
-#scorecard-delivery-status .badge {
-    text-transform: none;
-    letter-spacing: normal;
 }
 #email_preview [data-scorecard-add] {
     padding: 2px 0;
@@ -632,7 +563,7 @@ p.help {
 
 .action-box-warning {
     background: var(--warning-alert-bg);
-    border-color: var(--warning-alert-border);
+    border: 1px solid var(--warning-alert-border);
 }
 .action-box h3, .action-box h4 {
     margin-top: 0;
@@ -667,26 +598,11 @@ p.help {
 }
 
 
-/* Info box (highlighted content block) */
-.info-box {
-    border: 1px solid var(--hairline-color, #ddd);
-    border-radius: 4px;
-    padding: 15px;
-    background: var(--darkened-bg, #f8f8f8);
-}
-.info-box-primary {
-    background-color: var(--darkened-bg, #e8f4f8);
-    border: 1px solid var(--primary, #417690);
-}
-
-
-
-
-
 /* Detail list - definition list styling */
 .detail-list {
     display: grid;
-    grid-template-columns: max-content 1fr;
+    grid-template-columns: fit-content(45%) minmax(0, 1fr);
+    overflow-wrap: anywhere;
     margin: 0;
 }
 .detail-list dt,
@@ -698,22 +614,16 @@ p.help {
     font-weight: 600;
     color: var(--body-quiet-color, #666);
 }
-.detail-list dt:nth-of-type(odd),
-.detail-list dd:nth-of-type(odd) {
-    background: var(--darkened-bg, #f8f8f8);
-}
 
 /* ============================================
    BADGE COMPONENT STYLES
    ============================================ */
 .badge {
     display: inline-block;
-    padding: 4px 10px;
+    padding: 3px 8px;
     font-weight: 600;
     font-size: 12px;
     border-radius: 3px;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
 }
 .badge--info {
     background: var(--info-bg);
@@ -768,8 +678,6 @@ p.help {
 .alert--info {
     background: var(--info-bg);
     color: var(--info-fg);
-    border: 1px solid var(--info-fg);
-    border-radius: 4px;
     padding: 10px 15px;
 }
 .alert--default {
@@ -887,91 +795,34 @@ fieldset:has([required]) > legend.required::after,
 }
 
 /* ============================================
-   COLLAPSIBLE FIELDSET
-   ============================================ */
-.fieldset-toggle {
-    user-select: none;
-}
-.fieldset-toggle-btn {
-    background: none;
-    border: none;
-    font: inherit;
-    color: inherit;
-    cursor: pointer;
-    padding: 0;
-    width: 100%;
-    text-align: left;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-.fieldset-toggle-btn:hover {
-    opacity: 0.8;
-}
-.fieldset-toggle-icon {
-    font-size: 10px;
-    transition: transform 0.2s ease;
-    display: inline-block;
-}
-.fieldset-toggle-icon--open {
-    transform: rotate(90deg);
-}
-@media (prefers-reduced-motion: reduce) {
-    .fieldset-toggle-icon {
-        transition: none;
-    }
-}
-
-/* ============================================
    BREADCRUMBS
    ============================================ */
-.breadcrumbs {
-    padding: 8px 15px;
-    font-size: 12px;
-    color: var(--body-quiet-color, #666);
-    background: var(--darkened-bg, #f8f8f8);
-    border-bottom: 1px solid var(--hairline-color, #ddd);
+#content .breadcrumbs {
+    padding: 20px 0 10px;
+    line-height: 1.5;
 }
 #content .breadcrumbs h1 {
     display: inline;
     margin: 0;
-    padding: 0;
-    font: inherit;
-    color: inherit;
+    color: var(--body-fg);
 }
-.breadcrumbs a {
-    color: var(--link-fg, #447e9b);
-    text-decoration: none;
-}
-.breadcrumbs a:hover {
-    text-decoration: underline;
-}
-.breadcrumbs .bc-separator {
+.bc-separator {
     margin: 0 6px;
-    color: var(--body-quiet-color, #999);
+    color: var(--body-quiet-color);
 }
 
-/* ============================================
-   PORTAL CHROME (admin/base_site.html): the nav bar, the new-ticket toast and the page frame every page shares
-   ============================================ */
-#content {
-    max-width: 1200px;
-    margin: 0 auto;
+#header {
+    background: var(--nav-bg);
+    gap: 12px;
 }
 
-/* Beside the nav, the site name keeps its width: the nav takes more rows instead */
 #branding {
     flex: none;
 }
 
 .primary-navigation {
-    background: var(--nav-bg);
-    padding: 10px 20px;
-    border-bottom: 1px solid var(--primary-dark, #2e5266);
-    display: flex;
-    flex-wrap: wrap;
-    row-gap: 6px;
-    align-items: center;
+    flex: 1;
+    min-width: 0;
 }
 
 .nav-user {
@@ -980,29 +831,27 @@ fieldset:has([required]) > legend.required::after,
     margin-right: 10px;
 }
 
-.primary-navigation a {
-    color: var(--header-link-color, #fff);
-    text-decoration: none;
-    padding: 8px 15px;
-    margin-right: 5px;
+.primary-navigation a,
+.nav-logout button {
+    color: var(--header-link-color);
+    background: none;
+    border: 0;
+    padding: 8px 10px;
     border-radius: 4px;
+    font: inherit;
     font-size: 13px;
     font-weight: 500;
-    display: inline-block;
-    transition: background-color 0.2s;
-}
-
-/* The header's color, so the current section reads as cut out of the darker panel */
-.primary-navigation a:hover {
-    background-color: var(--header-bg, #417690);
+    cursor: pointer;
 }
 
 .primary-navigation a.current {
-    background-color: var(--header-bg, #417690);
+    background: var(--header-bg);
     font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 4px;
 }
 
-.primary-navigation a:focus {
+.primary-navigation :focus-visible {
     outline: 2px solid var(--header-link-color, #fff);
     outline-offset: 2px;
 }
@@ -1066,27 +915,8 @@ fieldset:has([required]) > legend.required::after,
     margin: 0;
 }
 
-.nav-logout button {
-    background: transparent;
-    border: 0;
-    color: var(--header-link-color, #fff);
-    padding: 8px 15px;
-    margin-right: 5px;
-    border-radius: 4px;
-    font: inherit;
-    font-size: 13px;
-    font-weight: 500;
-    cursor: pointer;
-    transition: background-color 0.2s;
-}
-
 .nav-logout button:hover {
-    background-color: var(--header-bg, #417690);
-}
-
-.nav-logout button:focus {
-    outline: 2px solid var(--header-link-color, #fff);
-    outline-offset: 2px;
+    text-decoration: underline;
 }
 
 /* Mobile layout */
@@ -1103,9 +933,7 @@ fieldset:has([required]) > legend.required::after,
     }
 
     .primary-navigation {
-        padding: 0;
-        background: transparent;
-        border-bottom: none;
+        flex: none;
     }
 
     .nav-toggle {
@@ -1205,12 +1033,6 @@ th[aria-sort="descending"] > .text > a::after {
     cursor: pointer;
 }
 
-.button:hover,
-input[type="submit"]:hover,
-button[type="submit"]:hover {
-    opacity: 0.85;
-}
-
 /* Make admin filters more readable */
 #changelist-filter li {
     padding: 8px 10px;
@@ -1232,41 +1054,20 @@ ol.breadcrumbs li {
     color: var(--button-fg, #fff);
 }
 
-/* Dark mode toggle - uses Django admin's built-in dark mode CSS */
-.dark-mode-toggle {
-    background: transparent;
-    color: var(--header-link-color, #fff);
-    border: 1px solid rgba(255, 255, 255, 0.3);
-    border-radius: 4px;
-    padding: 6px 10px;
-    min-width: 36px;
-    min-height: 36px;
-    margin-right: 15px;
-    cursor: pointer;
-    font-size: 14px;
-    line-height: 1;
-}
-
-.dark-mode-toggle:hover {
-    background: var(--header-bg, #417690);
-}
-
+.dark-mode-toggle,
 .audio-toggle {
     background: transparent;
-    color: var(--header-link-color, #fff);
-    border: 1px solid rgba(255, 255, 255, 0.3);
+    color: var(--header-link-color);
+    border: none;
     border-radius: 4px;
-    padding: 6px 10px;
-    min-width: 36px;
-    min-height: 36px;
+    padding: 9px;
     margin-right: 8px;
     cursor: pointer;
-    font-size: 14px;
-    line-height: 1;
 }
 
+.dark-mode-toggle:hover,
 .audio-toggle:hover {
-    background: var(--header-bg, #417690);
+    background: var(--header-bg);
 }
 
 /* Ticket notification badge: Django's light --error-fg in both themes, since dark mode's (#e35f5f, made for

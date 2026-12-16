@@ -4,6 +4,6 @@
 <c-vars title="" description="" />
 <div {{ attrs }} class="text-center p-20 text-muted">
     <div class="text-xl font-semibold text-dark mb-8">{{ title }}</div>
-    {% if description %}<div class="text-md text-muted mb-20 max-w-400">{{ description }}</div>{% endif %}
-    {% if slot %}<div class="mt-20">{{ slot }}</div>{% endif %}
+    {% if description %}<div class="text-md max-w-400">{{ description }}</div>{% endif %}
+    {% if slot %}<div class="mt-10">{{ slot }}</div>{% endif %}
 </div>

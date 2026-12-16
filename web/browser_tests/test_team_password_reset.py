@@ -33,6 +33,8 @@ def test_reset_password_shows_the_new_password_without_reloading(live_server, pw
             with page.expect_response(lambda r: r.url.endswith("/action/")):
                 page.get_by_role("button", name="Reset Password").click()
             page.get_by_text("New-Pass-9!").wait_for()
+            expect(page.get_by_text("It was not saved to a school record.")).to_be_visible()
+            expect(page.get_by_text("It was saved to the school's record for packet resends.")).to_be_hidden()
             page.clock.run_for(6000)
             assert page.get_by_text("New-Pass-9!").is_visible(), (
                 "the password must stay up (Reset Team reloads after 3s)"
@@ -60,13 +62,17 @@ def test_reset_team_keeps_the_password_up_and_hides_the_unlinked_members(live_se
         page.clock.install()
         with patch(
             "core.admin_views.teams.reset_team",
-            return_value=TeamReset(Changed("Team-Pass-7!", sessions_found=0, followup=SignedOut(1)), True),
+            return_value=TeamReset(
+                Changed("Team-Pass-7!", sessions_found=0, followup=SignedOut(1), password_stored=True), True
+            ),
         ):
             page.goto(live_server.url + reverse("admin_team_detail", args=[8]))
             assert page.get_by_text("memberdiscord").is_visible()
             with page.expect_response(lambda r: r.url.endswith("/action/")):
                 page.get_by_role("button", name="Reset Team").click()
             page.get_by_text("Team-Pass-7!").wait_for()
+            expect(page.get_by_text("It was saved to the school's record for packet resends.")).to_be_visible()
+            expect(page.get_by_text("It was not saved to a school record.")).to_be_hidden()
             page.clock.run_for(6000)
             assert page.get_by_text("Team-Pass-7!").is_visible(), (
                 "Reset Team used to reload after 3s, wiping the password"
@@ -163,7 +169,7 @@ def test_competition_reset_passwords_keeps_the_csv_and_its_download(live_server,
             ),
         ):
             page.goto(live_server.url + reverse("admin_competition"))
-            page.get_by_role("button", name="Advanced: reset team passwords").click()
+            page.locator("summary", has_text="Advanced: reset team passwords").click()
             page.get_by_label("Team Numbers").fill("3")
             with page.expect_response(lambda r: r.url.endswith("/action/")):
                 page.get_by_role("button", name="Reset Passwords").click()
@@ -202,7 +208,7 @@ def test_competition_reset_passwords_partial_failure_keeps_the_error_and_the_csv
             ),
         ):
             page.goto(live_server.url + reverse("admin_competition"))
-            page.get_by_role("button", name="Advanced: reset team passwords").click()
+            page.locator("summary", has_text="Advanced: reset team passwords").click()
             page.get_by_label("Team Numbers").fill("3-4")
             with page.expect_response(lambda r: r.url.endswith("/action/")):
                 page.get_by_role("button", name="Reset Passwords").click()

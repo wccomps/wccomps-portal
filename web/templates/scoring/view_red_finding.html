@@ -15,7 +15,7 @@
                 </c-badge>
             {% else %}
                 <c-badge variant="warning">
-                    Pending Review
+                    Pending Review by Gold Team
                 </c-badge>
             {% endif %}
         </c-slot>
@@ -86,7 +86,7 @@
         <c-fieldset heading="Scoring Outcomes">
             {% if finding.outcomes_display %}
                 <div class="d-flex gap-10 flex-wrap p-10">
-                    {% for outcome in finding.outcomes_display %}<c-badge variant="warning">{{ outcome }}</c-badge>{% endfor %}
+                    {% for outcome in finding.outcomes_display %}<c-badge>{{ outcome }}</c-badge>{% endfor %}
                 </div>
                 <p class="mt-10">
                     <strong>Points per team:</strong> <span class="score-negative">-{{ finding.points_per_team }}</span>
@@ -97,9 +97,7 @@
         </c-fieldset>
         {% if finding.notes %}
             <c-fieldset heading="Notes">
-                <c-info_box>
-                    {{ finding.notes|linebreaks }}
-                </c-info_box>
+                <div class="px-10">{{ finding.notes|linebreaks }}</div>
             </c-fieldset>
         {% endif %}
         <c-fieldset heading="Evidence">
@@ -121,12 +119,11 @@
                     {% endfor %}
                 </c-image_grid>
             {% else %}
-                <c-empty_state title="No evidence"
-                               description="No evidence files were attached to this finding" />
+                <p class="text-muted px-10">No files attached.</p>
             {% endif %}
         </c-fieldset>
         {% if finding.is_approved %}
-            <c-fieldset heading="Approval Status">
+            <c-fieldset heading="Approval">
                 <c-detail_grid>
                     <c-detail_row label="Approved By">
                         {{ finding.approved_by.username }}
@@ -136,10 +133,6 @@
                     </c-detail_row>
                 </c-detail_grid>
             </c-fieldset>
-        {% else %}
-            <c-alert variant="info">
-                This finding is pending Gold Team review.
-            </c-alert>
         {% endif %}
         <c-button_row class="mt-20 justify-end">
             {% if is_red_team and finding.submitted_by == user and not finding.is_approved %}

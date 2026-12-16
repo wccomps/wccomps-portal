@@ -236,7 +236,8 @@ def test_advanced_offers_leftovers_with_their_counts(admin_client):
 
     assert page.count('@click="clearLeftovers"') == 1
     assert "1 ServiceScore" in page
-    assert "It is not archived" in page
+    assert "permanently deletes unrecorded live data" in page
+    assert "To keep scores, use Close Out Event" in page
 
 
 @pytest.mark.django_db(transaction=True)  # close_out_event must be the outermost transaction

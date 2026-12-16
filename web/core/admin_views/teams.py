@@ -120,6 +120,7 @@ def admin_team_action(request: HttpRequest, team_number: int) -> HttpResponse:
                         "success": reset.complete,
                         "message": f"Team reset: {reset.describe()}",
                         "password": password,
+                        "password_stored": reset.password_stored,
                         "members_unlinked": reset.members_unlinked,
                     }
                 )
@@ -146,6 +147,7 @@ def admin_team_action(request: HttpRequest, team_number: int) -> HttpResponse:
                         "success": reset.complete,
                         "message": f"New password set in Authentik; {reset.describe()}",
                         "password": password,
+                        "password_stored": reset.password_stored,
                         "members_unlinked": reset.members_unlinked,
                     }
                 )

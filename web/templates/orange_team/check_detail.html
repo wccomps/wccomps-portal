@@ -15,9 +15,8 @@
     </c-page_header>
     <c-module>
         <c-slot name="toolbar">
-            <c-link href="{% url 'orange_team:check_edit' orange_check.pk %}"
-                    variant="change">Edit</c-link>
-            <c-link href="{% url 'orange_team:check_assign' orange_check.pk %}">Assign</c-link>
+            <c-link href="{% url 'orange_team:check_assign' orange_check.pk %}" variant="primary">Assign</c-link>
+            <c-link href="{% url 'orange_team:check_edit' orange_check.pk %}">Edit</c-link>
             <c-form action="{% url 'orange_team:check_duplicate' orange_check.pk %}"
                     class="d-inline">
                 {% csrf_token %}
@@ -34,22 +33,19 @@
                 </c-button>
             </c-form>
         </c-slot>
-        <c-fieldset heading="Details">
-            <p>
-                <strong>Description:</strong> <span class="whitespace-pre-wrap">{{ orange_check.description|default:"No description" }}</span>
-            </p>
+        <div class="px-10">
+            {% if orange_check.description %}
+                <p class="whitespace-pre-wrap">{{ orange_check.description }}</p>
+            {% endif %}
             {% if orange_check.scheduled_at %}
                 <p>
                     <strong>Scheduled At:</strong> {{ orange_check.scheduled_at|date:"M d, Y H:i" }}
                 </p>
             {% endif %}
-            <p>
-                <strong>Created by:</strong> {{ orange_check.created_by.username|default:"Unknown" }}
+            <p class="text-muted">
+                Created {{ orange_check.created_at|date:"M d, Y H:i" }} by {{ orange_check.created_by.username|default:"Unknown" }}
             </p>
-            <p>
-                <strong>Created:</strong> {{ orange_check.created_at|date:"M d, Y H:i" }}
-            </p>
-        </c-fieldset>
+        </div>
         <c-fieldset heading="Rubric Criteria">
             {% if orange_check.criteria.all %}
                 <c-table id="criteria-list" aria_label="Rubric criteria">

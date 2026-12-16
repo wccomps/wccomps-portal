@@ -5,63 +5,37 @@
 {% endblock title %}
 {% block admin_content %}
     <c-page_header title="Scoring setup" />
-    <c-module>
-        <h2>Scoring Formula</h2>
-        <p>
-            <strong>Weighted Scoring:</strong>
-        </p>
-        <code class="code-block">Total = scaled_service + scaled_inject + scaled_orange + SLA + adjustments + red + recovery</code>
-        <p class="text-muted text-sm mt-5">
-            Each category's raw score is scaled based on its weight and raw maximum so categories contribute their target proportion of the total.
-            SLA violations, point adjustments, red team deductions, and incident recovery points are added directly (not scaled).
-        </p>
-        <c-form>
-            {% csrf_token %}
-            <c-form_errors :form="form" />
-            <c-fieldset heading="Category Weights">
-                <p class="text-muted mb-10">Percentage of total score for each category. Must sum to 100.</p>
-                <div class="max-points-grid">
-                    {{ form.service_weight.as_field_group }}
-                    {{ form.inject_weight.as_field_group }}
-                    {{ form.orange_weight.as_field_group }}
-                </div>
-            </c-fieldset>
-            <c-fieldset heading="Raw Maximums">
-                <p class="text-muted mb-10">
-                    New scoring templates start with default service and inject maxima.
-                    Each keeps its saved value until a sync stores a replacement.
-                    Orange uses the sum of the checks. Before grading, verify the inject maximum.
-                    To refresh it, select <strong>Sync Now</strong> under
-                    <strong>Scoring engine (Quotient)</strong> in Competition setup.
-                </p>
-                <div class="max-points-grid">
-                    <c-form_field label="Service Max">
-                        <span>{{ template.service_max }}</span>
-                    </c-form_field>
-                    <c-form_field label="Inject Max">
-                        <span>{{ template.inject_max }}</span>
-                    </c-form_field>
-                    <c-form_field label="Orange Check Max">
-                        <span>{{ template.orange_max }}</span>
-                    </c-form_field>
-                </div>
-            </c-fieldset>
-            <c-button_row class="mt-20 justify-end">
-                <c-button type="submit" variant="primary">
-                    Save Scoring Setup
-                </c-button>
-            </c-button_row>
-        </c-form>
-    </c-module>
-    <c-module>
-        <h2>Quotient Sync</h2>
-        <c-button_row>
-            <c-form action="{% url 'scoring:sync_scores' %}" class="m-0">
-                {% csrf_token %}
-                <c-button type="submit" variant="default">
-                    Sync Service Scores
-                </c-button>
-            </c-form>
+    <c-form>
+        {% csrf_token %}
+        <c-form_errors :form="form" />
+        <c-fieldset heading="Category Weights">
+            <p class="text-muted mb-10">Weights must add up to 100%.</p>
+            <div class="max-points-grid">
+                {{ form.service_weight.as_field_group }}
+                {{ form.inject_weight.as_field_group }}
+                {{ form.orange_weight.as_field_group }}
+            </div>
+        </c-fieldset>
+        <c-button_row class="mt-10">
+            <c-button type="submit" variant="primary">Save Scoring Setup</c-button>
         </c-button_row>
-    </c-module>
+    </c-form>
+    <section class="mt-20">
+        <h2>Raw Maximums</h2>
+        <p>Service: {{ template.service_max }} · Injects: {{ template.inject_max }} · Orange checks: {{ template.orange_max }}</p>
+        <p>
+            Service and inject maximums start at defaults. Each maximum stays in use until a sync saves a replacement.
+            Before grading, verify the inject maximum. To refresh it, use <strong>Sync Now</strong> under
+            <strong>Scoring engine (Quotient)</strong> in Competition setup.
+        </p>
+        <details>
+            <summary>How scores are calculated</summary>
+            <p>Service, inject and orange check scores are scaled by their weights and raw maximums. The orange maximum is the sum of all check maximums.</p>
+            <p>SLA penalties, point adjustments, red team deductions and incident recovery points apply directly to the total.</p>
+        </details>
+        <c-form action="{% url 'scoring:sync_scores' %}" class="mt-10">
+            {% csrf_token %}
+            <c-button type="submit" variant="secondary">Sync Service Scores</c-button>
+        </c-form>
+    </section>
 {% endblock admin_content %}

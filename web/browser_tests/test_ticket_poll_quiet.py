@@ -30,7 +30,7 @@ def test_the_comment_poll_swaps_only_when_a_comment_arrives(live_server, pw_brow
     try:
         page.clock.install()
         page.goto(f"{live_server.url}/tickets/{ticket.ticket_number}/", wait_until="networkidle")
-        page.get_by_role("button", name="Comments").click()  # collapsed while the ticket has none
+        page.locator("summary", has_text="Comments").click()
         region = page.locator(COMMENTS)
         assert region.get_attribute("aria-live") == "polite"
         region.evaluate(WATCH)

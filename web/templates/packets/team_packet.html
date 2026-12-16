@@ -6,11 +6,59 @@
 {% block content %}
     <div id="content-main">
         <c-page_header title="Your Packets" />
+        {% with packets=packets|default:"" %}
+            {% if distributions or packets %}
+                <c-table aria_label="Packets">
+                    <c-slot name="headers">
+                        <tr>
+                            <c-table_header sortable="false">
+                                Title
+                            </c-table_header>
+                            <c-table_header sortable="false">
+                                File
+                            </c-table_header>
+                            <c-table_header sortable="false">
+                                Distributed
+                            </c-table_header>
+                            {% if not is_gold_view %}
+                                <c-table_header sortable="false">
+                                    Downloaded
+                                </c-table_header>
+                            {% endif %}
+                        </tr>
+                    </c-slot>
+                    {% for entry in distributions|default:packets %}
+                        {% with packet=entry.packet|default:entry %}
+                            <tr>
+                                <th scope="row">
+                                    {{ packet.title }}
+                                    {% if packet.notes %}<div class="text-sm">{{ packet.notes }}</div>{% endif %}
+                                </th>
+                                <td>
+                                    <c-link href="{% url 'download_packet' packet.id %}">Download {{ packet.filename }}</c-link>
+                                    <span class="text-muted text-sm">({{ packet.file_size|filesizeformat }})</span>
+                                </td>
+                                <td>{{ packet.actual_distribution_time|date:"Y-m-d H:i" }}</td>
+                                {% if not is_gold_view %}
+                                    <td>
+                                        {% if entry.downloaded_at %}
+                                            {{ entry.download_count }} download{{ entry.download_count|pluralize }}
+                                            <div class="text-sm">Last: {{ entry.last_downloaded_at|date:"Y-m-d H:i" }}</div>
+                                        {% else %}
+                                            <span class="text-muted">Not yet</span>
+                                        {% endif %}
+                                    </td>
+                                {% endif %}
+                            </tr>
+                        {% endwith %}
+                    {% endfor %}
+                </c-table>
+            {% else %}
+                <p class="text-muted">No packets available yet.</p>
+            {% endif %}
+        {% endwith %}
         {% if competition_start_time or competition_end_time %}
-            <c-module class="mb-20">
-                <c-slot name="title">
-                    Competition Schedule
-                </c-slot>
+            <c-module title="Competition Schedule">
                 <c-detail_grid>
                     {% if competition_start_time %}
                         <c-detail_row label="Starts">
@@ -29,112 +77,6 @@
                 </c-detail_grid>
             </c-module>
         {% endif %}
-        <c-module>
-            {% if is_gold_view %}
-                {% if packets %}
-                    <c-table aria_label="Packets">
-                        <c-slot name="headers">
-                            <tr>
-                                <c-table_header sortable="false">
-                                    Title
-                                </c-table_header>
-                                <c-table_header sortable="false">
-                                    File
-                                </c-table_header>
-                                <c-table_header sortable="false">
-                                    Distributed
-                                </c-table_header>
-                                <c-table_header sortable="false">
-                                    Actions
-                                </c-table_header>
-                            </tr>
-                        </c-slot>
-                        {% for packet in packets %}
-                            <tr>
-                                <td>
-                                    <strong>{{ packet.title }}</strong>
-                                    {% if packet.notes %}
-                                        <br>
-                                        <small>{{ packet.notes }}</small>
-                                    {% endif %}
-                                </td>
-                                <td>
-                                    {{ packet.filename }}
-                                    <br>
-                                    <small>{{ packet.file_size|filesizeformat }}</small>
-                                </td>
-                                <td>{{ packet.actual_distribution_time|date:"Y-m-d H:i" }}</td>
-                                <td>
-                                    <c-link href="{% url 'download_packet' packet.id %}"
-                                            variant="default">Download</c-link>
-                                </td>
-                            </tr>
-                        {% endfor %}
-                    </c-table>
-                {% else %}
-                    <c-empty_state title="No packets available"
-                                   description="No packets have been distributed yet" />
-                {% endif %}
-            {% elif distributions %}
-                <c-table aria_label="Packets">
-                    <c-slot name="headers">
-                        <tr>
-                            <c-table_header sortable="false">
-                                Title
-                            </c-table_header>
-                            <c-table_header sortable="false">
-                                File
-                            </c-table_header>
-                            <c-table_header sortable="false">
-                                Distributed
-                            </c-table_header>
-                            <c-table_header sortable="false">
-                                Downloaded
-                            </c-table_header>
-                            <c-table_header sortable="false">
-                                Actions
-                            </c-table_header>
-                        </tr>
-                    </c-slot>
-                    {% for dist in distributions %}
-                        <tr>
-                            <td>
-                                <strong>{{ dist.packet.title }}</strong>
-                                {% if dist.packet.notes %}
-                                    <br>
-                                    <small>{{ dist.packet.notes }}</small>
-                                {% endif %}
-                            </td>
-                            <td>
-                                {{ dist.packet.filename }}
-                                <br>
-                                <small>{{ dist.packet.file_size|filesizeformat }}</small>
-                            </td>
-                            <td>{{ dist.packet.actual_distribution_time|date:"Y-m-d H:i" }}</td>
-                            <td>
-                                {% if dist.downloaded_at %}
-                                    <c-badge variant="success">
-                                        Downloaded
-                                    </c-badge>
-                                    {{ dist.download_count }} time(s)
-                                    <br>
-                                    <small>Last: {{ dist.last_downloaded_at|date:"Y-m-d H:i" }}</small>
-                                {% else %}
-                                    <span class="text-muted">Not yet</span>
-                                {% endif %}
-                            </td>
-                            <td>
-                                <c-link href="{% url 'download_packet' dist.packet.id %}"
-                                        variant="default">Download</c-link>
-                            </td>
-                        </tr>
-                    {% endfor %}
-                </c-table>
-            {% else %}
-                <c-empty_state title="No packets available"
-                               description="Packets will appear here when distributed" />
-            {% endif %}
-        </c-module>
     </div>
     <script src="{% static 'js/competition.js' %}"></script>
 {% endblock content %}

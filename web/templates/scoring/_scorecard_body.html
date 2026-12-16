@@ -1,39 +1,31 @@
 {% load cotton %}
-<c-module>
-    <c-slot name="toolbar">
-        {% if pdf_url %}<c-link href="{{ pdf_url }}" variant="default">Download PDF</c-link>{% endif %}
-        {% if email_url %}<c-link href="{{ email_url }}" variant="default">Email Scorecard</c-link>{% endif %}
-    </c-slot>
-    <div class="neighbors">
-        {% if stats.neighbors %}
-            {% for n in stats.neighbors %}
-                {% if n.rank < score.rank %}
-                    <span>#{{ n.rank }}: {{ n.total_score|floatformat:0 }} <span class="score-positive">(+{{ n.gap|floatformat:0 }} ahead)</span></span>
-                {% endif %}
-            {% endfor %}
+<div class="neighbors">
+    <span class="neighbor-current">
+        {% if score.rank %}#{{ score.rank }} of {{ stats.team_count }}:{% endif %}
+        {{ score.total_score|floatformat:0 }} (you)
+    </span>
+    {% for n in stats.neighbors %}
+        {% if n.rank < score.rank %}
+            <span>#{{ n.rank }}: {{ n.total_score|floatformat:0 }} <span class="score-positive">(+{{ n.gap|floatformat:0 }} ahead)</span></span>
+        {% elif n.rank > score.rank %}
+            <span>#{{ n.rank }}: {{ n.total_score|floatformat:0 }} <span class="score-negative">({{ n.gap|floatformat:0 }} behind)</span></span>
         {% endif %}
-        <span class="neighbor-current">
-            {% if score.rank %}#{{ score.rank }} of {{ stats.team_count }}:{% endif %}
-            {{ score.total_score|floatformat:0 }} (you)
-        </span>
-        {% if stats.neighbors %}
-            {% for n in stats.neighbors %}
-                {% if n.rank > score.rank %}
-                    <span>#{{ n.rank }}: {{ n.total_score|floatformat:0 }} <span class="score-negative">({{ n.gap|floatformat:0 }} behind)</span></span>
-                {% endif %}
-            {% endfor %}
-        {% endif %}
+    {% endfor %}
+</div>
+{% if stats.insights %}
+    <div class="scorecard-insights">
+        <ul>
+            {% for insight in stats.insights %}<li>{{ insight }}</li>{% endfor %}
+        </ul>
     </div>
-    {% if stats.insights %}
-        <div class="scorecard-insights">
-            <ul>
-                {% for insight in stats.insights %}<li>{{ insight }}</li>{% endfor %}
-            </ul>
-        </div>
-    {% endif %}
-</c-module>
-<c-module>
-    <h2>Category Breakdown</h2>
+{% endif %}
+{% if pdf_url or email_url %}
+    <c-button_row class="mt-10 mb-10 flex-wrap">
+        {% if pdf_url %}<a href="{{ pdf_url }}">Download PDF</a>{% endif %}
+        {% if email_url %}<a href="{{ email_url }}">Email Scorecard</a>{% endif %}
+    </c-button_row>
+{% endif %}
+<c-module title="Category Breakdown">
     <c-table id="category_breakdown" aria_label="Category breakdown">
         <c-slot name="headers">
             <tr>

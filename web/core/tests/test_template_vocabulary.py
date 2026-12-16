@@ -69,7 +69,6 @@ SHARED_COMPONENTS = {
     "form_errors.html",
     "form_field.html",
     "image_grid.html",
-    "info_box.html",
     "link.html",
     "messages.html",
     "module.html",
@@ -95,7 +94,6 @@ RAW_MARKUP = [
     ("div", "module", "<c-module>"),
     ("div", "submit-row", "<c-button_row>"),
     ("div", "action-box", "<c-action_box>"),
-    ("div", "info-box", "<c-info_box>"),
     ("div", "alert", "<c-alert>"),
     ("div", "progress-bar", "<c-progress_bar>"),
     ("div", "form-row", "<c-form_field>"),
@@ -397,8 +395,7 @@ def page_uses() -> dict[str, set[str]]:
 
 @cache
 def component_uses() -> dict[str, set[str]]:
-    """Class -> the shared components that render it, in their markup or through the getters their :class
-    bindings read (fieldset's iconClass)."""
+    """Class -> the shared components that render it in markup or through :class bindings."""
     found: dict[str, set[str]] = {}
     for path in shared_component_paths():
         add(found, template_name(path), written_classes(path) | bound_classes(path))
@@ -547,6 +544,7 @@ STANDALONE_HEADER_EXCEPTIONS = {
     "link_confirm.html": "Discord link token flow page outside the section hierarchy",
     "link_error.html": "Discord link token flow page outside the section hierarchy",
     "link_success.html": "Discord link token flow page outside the section hierarchy",
+    "registration/register.html": "Public registration has no parent in the signed-in navigation",
 }
 URL_TAG_NAME_RE = re.compile(r"""{%\s*url\s+["']([^"']+)["']""")
 VAR_PLACEHOLDER_RE = re.compile(r"{{.*?}}")
@@ -594,7 +592,6 @@ FIELDSET_PADDED_TAGS = {
     "c-empty_state",
     "c-form_field",
     "c-image_grid",
-    "c-info_box",
     "c-progress_bar",
     "c-slot",
     "c-table",
@@ -618,7 +615,6 @@ FIELDSET_PADDED_CLASSES = {
     "p-20",
     "playbook-steps",
     "px-10",
-    "status-bar",
 }
 
 

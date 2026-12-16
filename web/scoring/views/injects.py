@@ -10,6 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare
 from django.views.decorators.http import require_http_methods
+from django.views.decorators.vary import vary_on_headers
 from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 from registration.models import Event
 
@@ -44,25 +45,16 @@ def _edit_feedback(score: InjectScore, form: Form, field: str, user: User) -> bo
 
 
 @require_permission("white_team", "gold_team", error_message="Only White/Gold Team members can access inject grading")
+@vary_on_headers("HX-Request", "HX-History-Restore-Request")
 def inject_grading(request: HttpRequest) -> HttpResponse:
     """Inject grading interface - select inject, grade all teams."""
     from quotient.client import QuotientClient
 
-    client = QuotientClient()
-    injects = client.get_injects()
-
-    if injects is None:
-        return render(request, "scoring/inject_grading.html", {"quotient_available": False, "no_injects": False})
-
-    if len(injects) == 0:
-        return render(request, "scoring/inject_grading.html", {"quotient_available": True, "no_injects": True})
-
-    inject_choices = [(str(i.inject_id), i.title) for i in injects]
-    inject_lookup = {str(i.inject_id): i for i in injects}
-
+    injects = QuotientClient().get_injects()
+    inject_lookup = {str(i.inject_id): i for i in injects or ()}
     selected_inject_id = request.GET.get("inject")
 
-    if request.method == "POST":
+    if request.method == "POST" and injects:
         with transaction.atomic():
             if not try_school_list_read_lock():
                 messages.error(request, SCHOOL_LIST_BUSY)
@@ -164,17 +156,16 @@ def inject_grading(request: HttpRequest) -> HttpResponse:
             )
 
     context = {
-        "quotient_available": True,
-        "inject_choices": inject_choices,
+        "quotient_available": injects is not None,
+        "inject_choices": inject_lookup.items(),
         "selected_inject": selected_inject,
         "selected_inject_id": selected_inject_id,
         "team_data": team_data,
         "school_binding": binding,
     }
 
-    if request.headers.get("HX-Request"):
+    if request.headers.get("HX-Request") == "true" and not request.headers.get("HX-History-Restore-Request"):
         return render(request, "scoring/partials/inject_grading_content.html", context)
-
     return render(request, "scoring/inject_grading.html", context)
 
 

@@ -29,7 +29,7 @@ def test_vendored_scripts_carry_integrity(admin_user):
 
     html = client.get(reverse("ticket_list")).content.decode()
 
-    for name in ("alpinejs-csp", "alpinejs-collapse", "htmx"):
+    for name in ("alpinejs-csp", "htmx"):
         tag = re.search(rf'<script[^>]*src="[^"]*vendor/{name}[^"]*"[^>]*>', html)
         assert tag and 'integrity="sha384-' in tag.group(0), name
 

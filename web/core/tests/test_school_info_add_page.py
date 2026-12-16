@@ -126,18 +126,21 @@ def test_other_roles_get_403(user_fixture, request, event, teams):
     assert not SchoolInfo.objects.exists()
 
 
-def test_the_form_keeps_typed_values_on_an_error(client, event, teams):
+def test_the_form_links_to_the_invalid_field_and_keeps_typed_values(client, event, teams):
     response = _add(client, contact_email="not-an-email", secondary_email="b@example.edu", notes="keep me")
 
     page = response.content.decode()
     assert response.status_code == 200
+    assert '<a href="#id_contact_email">Contact Email</a>' in page
+    assert 'id="id_contact_email_error">Enter a valid email address.</p>' in page
     assert 'value="Example University"' in page
+    assert 'value="not-an-email"' in page
     assert 'value="b@example.edu"' in page
     assert "keep me" in page
     assert not SchoolInfo.objects.exists()
 
 
-def test_the_button_shows_only_while_an_event_is_open(client, teams):
+def test_the_link_shows_only_while_an_event_is_open(client, teams):
     assert reverse("school_info_add") not in client.get(reverse("school_info")).content.decode()
 
     season = Season.objects.create(year=2026, name="2026", is_active=True)

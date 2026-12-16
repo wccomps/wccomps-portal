@@ -9,22 +9,15 @@
                        parent_url="{% url 'admin_competition' %}"
                        parent_label="Competition">
             <p class="mt-10">
-                Check these before each event. Close Out clears the schedule, the start message and the scoring
-                engine's box list, so set those again for each event; people per team and the apps carry over. Set
-                category weights on <a href="{% url 'scoring:scoring_config' %}">Scoring setup</a> and orange check
-                rubrics under <a href="{% url 'orange_team:check_list' %}">Orange Team</a>. The readiness check below
-                says if something is missing.
+                Close Out clears the schedule, start message and cached scoring engine box list. Team access carries
+                over. Set category weights in <a href="{% url 'scoring:scoring_config' %}">Scoring setup</a>
+                and check rubrics in <a href="{% url 'orange_team:check_list' %}">Orange Team</a>.
             </p>
         </c-page_header>
-        <c-module class="mt-20" id="{{ sections.SCHEDULE }}">
-            <c-slot name="title">
-                Schedule
-            </c-slot>
+        <c-module class="mt-20" id="{{ sections.SCHEDULE }}" title="Schedule">
             <p class="help">
-                Optional: the bot starts and stops the competition at these times. You can also start or stop by
-                hand on the Competition page. Starting by hand clears the scheduled start. Stopping by hand keeps a
-                scheduled stop that is still to come, so a competition stopped and started again still stops on
-                schedule, and cancels a start time that has passed. To cancel either, clear it.
+                Scheduling is optional. Starting manually clears the scheduled start. Stopping manually clears a
+                past start time but keeps a future stop time, even if you start again.
             </p>
             <c-detail_grid>
                 <c-detail_row label="Starts">
@@ -38,7 +31,7 @@
                         Not set
                     {% endif %}
                     {% if config.competition_start_time or config.timer_series_enable %}
-                        <c-button variant="danger"
+                        <c-button variant="secondary"
                                   @click="clearStartTime"
                                   ::disabled="loading"
                                   data-confirm="Clear the scheduled start and cancel any remaining start retries?">
@@ -51,7 +44,7 @@
                         <span x-data="formatTime"
                               data-iso="{{ config.competition_end_time|date:'c' }}"
                               x-text="formatted"></span>
-                        <c-button variant="danger"
+                        <c-button variant="secondary"
                                   @click="clearEndTime"
                                   ::disabled="loading"
                                   data-confirm="Clear the end time? The bot will no longer stop the competition on schedule.">
@@ -64,50 +57,46 @@
             </c-detail_grid>
             <form @submit.prevent="setSchedule">
                 <div class="grid-2">
-                    <div>
-                        <c-form_field label="Start Time" id="start_datetime">
-                            <div class="d-flex flex-wrap gap-10">
-                                <input type="datetime-local"
-                                       name="start_datetime"
-                                       id="start_datetime"
-                                       :value="startDatetime"
-                                       @input="setField"
-                                       data-field="startDatetime"
-                                       class="vTextField flex-1">
-                                <select name="start_timezone"
-                                        id="start_timezone"
-                                        aria-label="Start time zone"
-                                        :value="startTimezone"
-                                        @change="setField"
-                                        data-field="startTimezone"
-                                        class="vTextField">
-                                    {% for value, label in timezone_choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
-                                </select>
-                            </div>
-                        </c-form_field>
-                    </div>
-                    <div>
-                        <c-form_field label="End Time" id="end_datetime">
-                            <div class="d-flex flex-wrap gap-10">
-                                <input type="datetime-local"
-                                       name="end_datetime"
-                                       id="end_datetime"
-                                       :value="endDatetime"
-                                       @input="setField"
-                                       data-field="endDatetime"
-                                       class="vTextField flex-1">
-                                <select name="end_timezone"
-                                        id="end_timezone"
-                                        aria-label="End time zone"
-                                        :value="endTimezone"
-                                        @change="setField"
-                                        data-field="endTimezone"
-                                        class="vTextField">
-                                    {% for value, label in timezone_choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
-                                </select>
-                            </div>
-                        </c-form_field>
-                    </div>
+                    <c-form_field label="Start Time" id="start_datetime">
+                        <div class="d-flex flex-wrap gap-10">
+                            <input type="datetime-local"
+                                   name="start_datetime"
+                                   id="start_datetime"
+                                   :value="startDatetime"
+                                   @input="setField"
+                                   data-field="startDatetime"
+                                   class="vTextField flex-1">
+                            <select name="start_timezone"
+                                    id="start_timezone"
+                                    aria-label="Start time zone"
+                                    :value="startTimezone"
+                                    @change="setField"
+                                    data-field="startTimezone"
+                                    class="vTextField">
+                                {% for value, label in timezone_choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                            </select>
+                        </div>
+                    </c-form_field>
+                    <c-form_field label="End Time" id="end_datetime">
+                        <div class="d-flex flex-wrap gap-10">
+                            <input type="datetime-local"
+                                   name="end_datetime"
+                                   id="end_datetime"
+                                   :value="endDatetime"
+                                   @input="setField"
+                                   data-field="endDatetime"
+                                   class="vTextField flex-1">
+                            <select name="end_timezone"
+                                    id="end_timezone"
+                                    aria-label="End time zone"
+                                    :value="endTimezone"
+                                    @change="setField"
+                                    data-field="endTimezone"
+                                    class="vTextField">
+                                {% for value, label in timezone_choices %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                            </select>
+                        </div>
+                    </c-form_field>
                 </div>
                 <c-button_row class="mt-10 justify-end">
                     <c-button type="submit" variant="primary" ::disabled="loading">
@@ -116,14 +105,11 @@
                 </c-button_row>
             </form>
         </c-module>
-        <c-module class="mt-20" id="{{ sections.START_MESSAGE }}">
-            <c-slot name="title">
-                Start message
-            </c-slot>
+        <c-module class="mt-20" id="{{ sections.START_MESSAGE }}" title="Start message">
             <form @submit.prevent="setStartMessage">
                 <c-form_field label="Message"
                               id="start_message"
-                              help_text="Posted to every active team's private chat channel when the competition starts, by schedule or by hand. Use it for the default VM credentials. Leave it empty to send nothing. Close Out Event clears it.">
+                              help_text="Sent to every active team's private chat channel at the start. Use it for default VM credentials, or leave it blank to send nothing.">
                     <textarea name="start_message"
                               id="start_message"
                               :value="startMessage"
@@ -140,15 +126,8 @@
                 </c-button_row>
             </form>
         </c-module>
-        <c-module class="mt-20" id="{{ sections.TEAM_ACCESS }}">
-            <c-slot name="title">
-                Team access
-            </c-slot>
-            <p class="help">
-                People per team is how many Discord accounts can link to one team. The competition apps are the sign-in
-                apps in Authentik (the portal's login system) that Start opens to the blue teams and Stop closes, also
-                called the controlled apps. Add one by its short name in Authentik (its slug).
-            </p>
+        <c-module class="mt-20" id="{{ sections.TEAM_ACCESS }}" title="Team access">
+            <p class="help">People per team limits how many Discord accounts can link to each team.</p>
             <form @submit.prevent="setMaxMembers"
                   class="d-flex gap-10 items-end flex-wrap p-10">
                 <c-filter_field label="People per team" id="max_members">
@@ -166,6 +145,7 @@
                     Update
                 </c-button>
             </form>
+            <p class="help">Start opens these Authentik apps to blue teams; Stop closes them. Add an app by its slug.</p>
             <template x-if="hasApps">
                 <c-table id="apps_list" class="w-full mt-15" aria_label="Competition apps">
                     <c-slot name="headers">
@@ -182,7 +162,7 @@
                         <tr>
                             <td x-text="row.app"></td>
                             <td>
-                                <c-button variant="danger"
+                                <c-button variant="secondary"
                                           @click="removeApp"
                                           ::data-app="row.app"
                                           ::data-confirm="row.question">
@@ -194,8 +174,7 @@
                 </c-table>
             </template>
             <template x-if="noApps">
-                <c-empty_state title="No competition apps"
-                               description="Add the apps Start opens to the blue teams." />
+                <c-empty_state title="No competition apps" />
             </template>
             <form @submit.prevent="addApp"
                   class="d-flex gap-10 items-end flex-wrap mt-10 p-10">
@@ -219,15 +198,8 @@
                 </c-button>
             </form>
         </c-module>
-        <c-module class="mt-20" id="{{ sections.SCORING_ENGINE }}">
-            <c-slot name="title">
-                Scoring engine (Quotient)
-            </c-slot>
-            <p class="help">
-                Quotient is the scoring engine: it checks each team's services on its boxes (servers). The portal keeps
-                a copy of that list. Start queues a sync for the worker, which also syncs it on its own while Quotient
-                is up.
-            </p>
+        <c-module class="mt-20" id="{{ sections.SCORING_ENGINE }}" title="Scoring engine (Quotient)">
+            <p class="help">Start queues a sync of Quotient's box list. The worker also refreshes it while Quotient is available.</p>
             {% if quotient_metadata %}
                 <c-detail_grid>
                     <c-detail_row label="Last synced">
@@ -246,13 +218,8 @@
                 </c-button>
             </c-button_row>
         </c-module>
-        <c-module class="mt-20" id="{{ sections.READINESS }}">
-            <c-slot name="title">
-                Readiness check
-            </c-slot>
-            <p class="help">
-                Checks Discord, the team accounts and their apps, the school list, packets, the start message and the scoring engine, and warns about data left from before. The Competition page also shows it when Start is the next step.
-            </p>
+        <c-module class="mt-20" id="{{ sections.READINESS }}" title="Readiness check">
+            <p class="help">Check Discord, team accounts and apps, schools, packets, the start message, the scoring engine and leftover data.</p>
             {% include "admin/includes/readiness_check.html" %}
         </c-module>
         <c-toast />

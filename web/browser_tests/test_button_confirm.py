@@ -52,9 +52,10 @@ def test_recreate_from_either_page_queues_the_confirmed_teams(team_page, live_se
     if bulk:
         Team.objects.create(team_number=9, team_name="Team 09")
         page.goto(live_server.url + reverse("admin_teams"))
+        page.get_by_text("Bulk actions", exact=True).click()
         page.get_by_label("Team Numbers").fill("8-9")
         page.get_by_label("Action", exact=True).select_option(label="Recreate Discord Channels")
-        button = page.get_by_role("button", name="Execute")
+        button = page.get_by_role("button", name="Apply to teams")
     else:
         button = page.get_by_role("button", name="Recreate Discord Channels")
 
@@ -92,10 +93,11 @@ def test_bulk_deactivation_and_detail_activation_update_the_selected_teams(team_
     Team.objects.create(team_number=10, team_name="Team 10")
     page.on("dialog", lambda dialog: dialog.accept())
     page.goto(live_server.url + reverse("admin_teams"))
+    page.get_by_text("Bulk actions", exact=True).click()
     page.get_by_label("Team Numbers").fill("8-9")
     page.get_by_label("Action", exact=True).select_option(label="Deactivate")
     with page.expect_response(lambda r: r.url.endswith("/teams/bulk/")) as result:
-        page.get_by_role("button", name="Execute").click()
+        page.get_by_role("button", name="Apply to teams").click()
     assert result.value.ok
     assert list(Team.objects.filter(is_active=True).values_list("team_number", flat=True)) == [10]
     team_link = page.get_by_role("link", name="8", exact=True)
@@ -109,8 +111,12 @@ def test_bulk_deactivation_and_detail_activation_update_the_selected_teams(team_
     assert list(Team.objects.filter(is_active=True).values_list("team_number", flat=True)) == [8, 10]
 
 
-def test_a_question_answered_yes_posts(team_page):
+@pytest.mark.parametrize("discord_configured", [True, False])
+def test_reset_team_confirmation_warns_about_discord_deletion_when_enabled(team_page, settings, discord_configured):
     page, posts = team_page
+    if not discord_configured:
+        settings.DISCORD_BOT_TOKEN = ""
+        page.reload()
     questions: list[str] = []
 
     def accept(dialog):
@@ -126,10 +132,10 @@ def test_a_question_answered_yes_posts(team_page):
         page.expect_response(lambda r: r.url.endswith("/action/")),
     ):
         page.get_by_role("button", name="Reset Team").click()
-    assert questions == [
-        "Reset this team? This unlinks all members, generates a new Authentik password and ends the team "
-        "account's Authentik and portal sessions. It cannot be undone."
-    ]
+    (question,) = questions
+    assert question.startswith("Reset this team?")
+    assert ("replaces the team's Discord role and channels" in question) == discord_configured
+    assert ("Existing messages and ticket threads will be lost" in question) == discord_configured
     assert len(posts) == 1
 
 

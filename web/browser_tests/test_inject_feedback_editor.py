@@ -108,6 +108,7 @@ def test_a_discarded_edit_is_not_saved_later(page, score):
     expect(editor).to_be_hidden()
     assert editor.input_value() == "Good work"
 
+    page.get_by_role("button", name="Good work").click()
     with page.expect_navigation():
         page.get_by_role("button", name="Save", exact=True).click()
     score.refresh_from_db()

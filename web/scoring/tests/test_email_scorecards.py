@@ -391,15 +391,15 @@ def test_repeated_delivery_page_and_status_gets_do_not_queue_or_resume_mail(clie
     event, _ = roster
     landing_url = reverse("scoring:email_scorecards")
     event_url = _event_url(event)
-    status_url = reverse("scoring:scorecard_delivery_status", args=[event.pk])
     reviewed = _bulk_fields(client.get(event_url).content)
     tasks = QueuedTask.objects.filter(task_type=SendScorecardTeam.task_type)
 
     for _ in range(2):
         assert client.get(landing_url).status_code == 200
-        assert client.get(event_url, reviewed).status_code == 200
-        assert b"<html" in client.get(status_url).content
-        assert client.get(status_url, headers={"HX-Request": "true"}).status_code == 200
+        page = client.get(event_url, reviewed)
+        assert page.status_code == 200
+        assert b"<html" in page.content
+        assert client.get(event_url, headers={"HX-Request": "true"}).status_code == 200
     assert not ScorecardAttempt.objects.exists()
     assert not tasks.exists()
 
@@ -413,7 +413,7 @@ def test_repeated_delivery_page_and_status_gets_do_not_queue_or_resume_mail(clie
     for _ in range(2):
         assert client.get(landing_url).status_code == 200
         assert client.get(event_url).status_code == 200
-        assert b"Resume Delivery" in client.get(status_url, headers={"HX-Request": "true"}).content
+        assert b"Resume Delivery" in client.get(event_url, headers={"HX-Request": "true"}).content
     paused = ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.PAUSED)
     assert dict(paused.values_list("pk", "task_id")) == original
     assert ScorecardAttempt.objects.count() == len(original)
@@ -427,7 +427,7 @@ def test_paused_dispatch_polls_overview_and_marks_only_sending_team_in_progress(
     ScorecardAttempt.objects.update(status=ScorecardAttempt.Status.PAUSED)
     ScorecardAttempt.objects.filter(address=first.contact_email).update(status=ScorecardAttempt.Status.SENDING)
 
-    overview_url = reverse("scoring:scorecard_delivery_status", args=[event.pk])
+    overview_url = _event_url(event)
     overview = client.get(overview_url, headers={"HX-Request": "true"})
     assert b"<html" not in overview.content
     assert f'hx-get="{overview_url}"'.encode() in overview.content
@@ -448,10 +448,10 @@ def test_settled_pause_requires_conflicting_address_cancellation_and_never_reque
     unknown = ScorecardAttempt.objects.get(address="coach@example.org")
     unknown.status = ScorecardAttempt.Status.UNKNOWN
     unknown.save(update_fields=["status"])
-    status_url = reverse("scoring:scorecard_delivery_status", args=[event.pk])
+    event_url = _event_url(event)
     resume_url = reverse("scoring:resume_scorecard_delivery")
     resume_data = {"event_id": event.pk, "revision": 1, "confirm": "1"}
-    status = client.get(status_url, headers={"HX-Request": "true"})
+    status = client.get(event_url, headers={"HX-Request": "true"})
     assert b"Resume Delivery" in status.content
     assert b"hx-trigger" not in status.content
     assert b"Wait for in-progress submissions" not in status.content
@@ -460,11 +460,11 @@ def test_settled_pause_requires_conflicting_address_cancellation_and_never_reque
     SchoolInfo.objects.filter(pk=second.pk).update(contact_email=info.contact_email)
     client.post(resume_url, resume_data)
     assert not ScorecardAttempt.objects.filter(status=ScorecardAttempt.Status.QUEUED).exists()
-    status = client.get(status_url, headers={"HX-Request": "true"})
+    status = client.get(event_url, headers={"HX-Request": "true"})
     assert b"Cancel paused attempts with a school contact conflict" in status.content
 
     attempt = ScorecardAttempt.objects.get(address=info.contact_email)
-    row = _team_row(client.get(_event_url(event)).content, info)
+    row = _team_row(client.get(event_url).content, info)
     assert b"Address conflict" in row
     assert b"Cancel Paused Delivery to coach@example.edu" in row
     cancel_data = _action_fields(row, "cancel_paused", label=b"Cancel Paused Delivery to coach@example.edu")
@@ -645,7 +645,7 @@ def test_status_and_mutations_require_gold(client, roster):
     client.force_login(role_user("red_team"))
     assert client.get(_team_url(event, info)).status_code == 403
     assert client.get(reverse("scoring:email_scorecard", args=[info.team.team_number])).status_code == 403
-    assert client.get(reverse("scoring:scorecard_delivery_status", args=[event.pk])).status_code == 403
+    assert client.get(_event_url(event), headers={"HX-Request": "true"}).status_code == 403
     assert _team_post(client, event, info, {"action": "send_team"}).status_code == 403
     resume_url = reverse("scoring:resume_scorecard_delivery")
     assert client.post(resume_url, {"event_id": event.pk, "revision": 1, "confirm": "1"}).status_code == 403
