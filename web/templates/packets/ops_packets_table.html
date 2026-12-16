@@ -30,8 +30,14 @@
                     </c-badge>
                 </td>
                 <td>
-                    <small>{{ packet.sent_count }} sent, {{ packet.downloaded_count }} downloaded
-                        {% if packet.failed_count %}, <span class="text-danger">{{ packet.failed_count }} failed</span>{% endif %}
+                    <small>
+                        {{ packet.total_distributions }} teams, {{ packet.downloaded_count }} downloaded
+                        {% if packet.send_via_email %}
+                            · {{ packet.ever_accepted_count }} accepted at least once
+                            {% if packet.pending_count %}· <span class="text-warning">{{ packet.pending_count }} pending</span>{% endif %}
+                            {% if packet.failed_count %}· <span class="text-danger">{{ packet.failed_count }} latest failed</span>{% endif %}
+                            {% if packet.unconfirmed_count %}· <span class="text-warning">{{ packet.unconfirmed_count }} unconfirmed</span>{% endif %}
+                        {% endif %}
                     </small>
                 </td>
                 <td>

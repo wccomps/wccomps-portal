@@ -410,7 +410,7 @@ IMPORT_MODES = {
         description=(
             "Keeps the school list and gives the file's new schools the lowest free team numbers, in random order, "
             "activating those teams. "
-            "Schools already on the list keep their numbers and are skipped, so it works after packets went out."
+            "Schools already on the list keep their numbers and are skipped, so it works after packet release."
         ),
         problem=add_problem,
         validate=validate_csv_additions,

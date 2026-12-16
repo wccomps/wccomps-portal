@@ -21,12 +21,23 @@ def test_resend_posts_the_rows_emails(live_server, pw_browser):
     page.route("**/resend/**", lambda route: route.abort())
     try:
         page.goto(f"{live_server.url}{reverse('packet_detail', kwargs={'packet_id': data['packet'].pk})}")
-        page.get_by_label("Primary email for Team 1").fill("ops@example.edu")
-        page.get_by_label("Secondary email for Team 1").fill("second@example.edu")
+        row = page.get_by_role("row").filter(has_text="Team 1")
+        row.get_by_label("Primary email for Team 1").fill("ops@example.edu")
+        row.get_by_label("Secondary email for Team 1").fill("second@example.edu")
+        review_token = row.locator("input[name=review_token]").input_value()
+        resend = row.get_by_role("button", name="Resend", exact=True)
+        questions = []
+        page.once("dialog", lambda dialog: (questions.append(dialog.message), dialog.dismiss()))
+        resend.click()
+        assert len(questions) == 1 and "This can send a duplicate." in questions[0]
+        assert resend.is_enabled()
+
+        page.once("dialog", lambda dialog: dialog.accept())
         with page.expect_request(lambda r: "/resend/" in r.url and r.method == "POST") as posted:
-            page.get_by_role("button", name="Resend").first.click()
+            resend.click()
         fields = parse_qs(posted.value.post_data or "")
         assert fields["primary_email"] == ["ops@example.edu"]
         assert fields["secondary_email"] == ["second@example.edu"]
+        assert fields["review_token"] == [review_token]
     finally:
         context.close()

@@ -4,7 +4,7 @@ from typing import NamedTuple
 
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models.base import ModelBase
 from django.utils import timezone
@@ -169,14 +169,6 @@ class Team(models.Model):
 
     def is_held_by(self, groups: Iterable[str]) -> bool:
         return self.is_active and self.authentik_group in groups
-
-    @property
-    def school_emails(self) -> list[str]:
-        """Contact emails for this team from SchoolInfo, or empty list if none."""
-        try:
-            return self.school_info.emails
-        except ObjectDoesNotExist:
-            return []
 
 
 class Seat(NamedTuple):

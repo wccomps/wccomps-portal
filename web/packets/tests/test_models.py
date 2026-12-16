@@ -11,6 +11,7 @@ from django.utils import timezone
 from team.models import Team
 
 from ..models import Packet, PacketDistribution
+from ..services import begin_distribution
 
 
 @pytest.fixture
@@ -43,36 +44,20 @@ class TestPacket:
         assert packet.send_via_email is True
         assert packet.web_access_enabled is True
 
-    def test_is_ready_for_distribution(self, packet):
-        """Test packet readiness check."""
-        # Draft packet is ready
-        assert packet.is_ready_for_distribution() is True
+    def test_releasing_from_a_stale_row_keeps_web_access_turned_off_since(self, packet, current_event, team):
+        from registration.models import School
 
-        # Distributing packet is not ready
-        packet.status = "distributing"
-        packet.save()
-        assert packet.is_ready_for_distribution() is False
+        from team.models import SchoolInfo
 
-        # Completed packet is not ready
-        packet.status = "completed"
-        packet.save()
-        assert packet.is_ready_for_distribution() is False
-
-    def test_mark_as_distributing(self, packet):
-        """Test marking packet as distributing."""
-        packet.mark_as_distributing()
-        assert packet.status == "distributing"
-        assert packet.actual_distribution_time is not None
-
-    def test_a_status_written_from_a_stale_row_keeps_web_access_turned_off_since(self, packet):
+        SchoolInfo.objects.create(team=team, school=School.for_name("Example School"), contact_email="a@example.edu")
         Packet.objects.filter(pk=packet.pk).update(web_access_enabled=False)
 
-        packet.mark_as_distributing()
-        packet.complete_if_done()
+        begin_distribution(packet)
 
         packet.refresh_from_db()
-        assert packet.status == "completed"
+        assert packet.get_status_display() == "Released"
         assert packet.web_access_enabled is False
+        assert packet.distributions.get().web_access_enabled is False
 
 
 @pytest.mark.django_db
@@ -157,7 +142,11 @@ def counted_packet(packet):
     for number, (status, downloaded) in enumerate(rows, start=1):
         team = Team.objects.create(team_number=number, team_name=f"Team {number:02d}", is_active=True)
         PacketDistribution.objects.create(
-            packet=packet, team=team, email_status=status, downloaded_at=timezone.now() if downloaded else None
+            packet=packet,
+            team=team,
+            email_status=status,
+            email_sent_at=timezone.now() if status == "sent" else None,
+            downloaded_at=timezone.now() if downloaded else None,
         )
     packet.status = "completed"
     packet.save()
@@ -173,7 +162,7 @@ class TestDistributionStats:
         content = client.get(reverse("packet_detail", args=[counted_packet.id])).content.decode()
 
         spans = {text.strip() for text in re.findall(r">([^<>]*)</span>", content)}
-        assert {"6 teams", "2 sent", "1 pending", "3 failed", "4 downloaded"} <= spans
+        assert {"6 teams", "2 accepted at least once", "1 pending", "3 latest failed", "4 downloaded"} <= spans
 
     def test_the_packet_history_shows_each_count(self, counted_packet, gold_team_user):
         client = Client()
@@ -181,5 +170,7 @@ class TestDistributionStats:
 
         content = " ".join(client.get(reverse("packets_list")).content.decode().split())
 
-        assert "2 sent, 4 downloaded" in content
-        assert "3 failed" in content
+        assert "6 teams, 4 downloaded" in content
+        assert "2 accepted at least once" in content
+        assert "1 pending" in content
+        assert "3 latest failed" in content

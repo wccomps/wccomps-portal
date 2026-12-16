@@ -59,9 +59,8 @@ def seed_table_data(viewer: User) -> dict:
     OrangeCheckIn.objects.create(user=member)
     OrangeFollowUp.objects.create(user=viewer, assignment=assignment, remind_at=now)
 
-    # The packets list shows the draft/distributing packet on its own and the rest as history
     packet = data["packet"]
-    packet.status = "distributing"
+    packet.status = "completed"
     packet.web_access_enabled = True
     # Teams see only the open event's packets
     season = Season.objects.create(name="2026", year=2026, is_active=True)

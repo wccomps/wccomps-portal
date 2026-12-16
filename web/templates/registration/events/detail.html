@@ -76,7 +76,7 @@
             {% if event.is_active and event.roster_is_locked %}
                 <p>Team numbers are locked for this event. Stopping the competition does not unlock them.</p>
             {% elif packets_sent %}
-                <p>Packets were sent. Teams can no longer be unassigned here.</p>
+                <p>Packets were released. Teams can no longer be unassigned here.</p>
             {% endif %}
             {% if assignable_count > 0 %}
                 <c-form action="{% url 'registration_assign_teams' event_id=event.id %}"

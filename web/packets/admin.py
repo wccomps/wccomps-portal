@@ -10,7 +10,7 @@ from django_stubs_ext import WithAnnotations
 
 from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 
-from .models import DistributionStats, Packet, PacketDistribution, PacketQuerySet
+from .models import DistributionStats, Packet, PacketDistribution, PacketQuerySet, email_accepted
 
 
 class PacketDistributionInline(InspectionOnly[Packet], PortalTabularInline[PacketDistribution, Packet]):
@@ -38,7 +38,7 @@ class PacketAdmin(PortalModelAdmin[Packet]):
     ]
     list_filter = ["status", "send_via_email", "web_access_enabled", "created_at"]
     search_fields = ["title", "filename", "uploaded_by", "notes"]
-    # Sending sets event and status (set here, they would skip the open event checks); StoredFile sets the file columns
+    # Release sets event and status under the roster lock; StoredFile sets the file columns.
     readonly_fields = [
         "event",
         "status",
@@ -103,7 +103,7 @@ class PacketAdmin(PortalModelAdmin[Packet]):
             obj.save(update_fields=[*form.changed_data, "updated_at"])
 
     def has_delete_permission(self, request: HttpRequest, obj: Packet | None = None) -> bool:
-        """Only drafts: a sent packet reached the teams, and the school list guards count it as sent."""
+        """Keep released packets because the school-list guards depend on their release record."""
         return super().has_delete_permission(request, obj) and (obj is None or obj.status == "draft")
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[Packet]:
@@ -125,14 +125,19 @@ class PacketAdmin(PortalModelAdmin[Packet]):
         return format_html(
             '<table style="width: 100%;"><tr>'
             "<td><strong>Total:</strong> {}</td>"
-            "<td><strong>Sent:</strong> {}</td>"
+            "<td><strong>Accepted (ever):</strong> {}</td>"
             "</tr><tr>"
-            "<td><strong>Failed:</strong> {}</td>"
+            "<td><strong>Latest failed:</strong> {}</td>"
+            "<td><strong>Unconfirmed:</strong> {}</td>"
+            "</tr><tr>"
+            "<td><strong>Pending:</strong> {}</td>"
             "<td><strong>Downloaded:</strong> {}</td>"
             "</tr></table>",
             obj.total_distributions,
-            obj.sent_count,
+            obj.ever_accepted_count,
             obj.failed_count,
+            obj.unconfirmed_count,
+            obj.pending_count,
             obj.downloaded_count,
         )
 
@@ -155,22 +160,36 @@ class PacketAdmin(PortalModelAdmin[Packet]):
                 "Downloaded",
                 "Download Count",
                 "Last Downloaded",
+                "Email Accepted (ever)",
             ]
         )
 
         for packet in queryset:
-            for dist in packet.distributions.select_related("team").order_by("team__team_number"):
+            distributions = packet.distributions.annotate(accepted=email_accepted()).order_by("team__team_number")
+            rows = distributions.values_list(
+                "team__team_number",
+                "team__team_name",
+                "email_status",
+                "email_sent_to",
+                "email_sent_at",
+                "downloaded_at",
+                "download_count",
+                "last_downloaded_at",
+                "accepted",
+            )
+            for number, name, status, address, sent, downloaded, count, last, accepted in rows:
                 writer.writerow(
                     [
                         packet.title,
-                        dist.team.team_number,
-                        dist.team.team_name,
-                        dist.email_status,
-                        dist.email_sent_to,
-                        dist.email_sent_at.isoformat() if dist.email_sent_at else "",
-                        "Yes" if dist.downloaded_at else "No",
-                        dist.download_count,
-                        dist.last_downloaded_at.isoformat() if dist.last_downloaded_at else "",
+                        number,
+                        name,
+                        status,
+                        address,
+                        sent.isoformat() if sent else "",
+                        "Yes" if downloaded else "No",
+                        count,
+                        last.isoformat() if last else "",
+                        "Yes" if accepted else "No",
                     ]
                 )
 

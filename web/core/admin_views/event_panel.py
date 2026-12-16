@@ -89,11 +89,11 @@ def _import_detail(facts: EventFacts) -> str:
 def _packets_detail(facts: EventFacts) -> str:
     lines = []
     if facts.draft_packets:
-        lines.append(f"{_plural(facts.draft_packets, 'draft packet is', 'draft packets are')} not sent.")
+        lines.append(f"{_plural(facts.draft_packets, 'draft packet is', 'draft packets are')} not released.")
     if facts.teams_to_check:
         teams = _plural(facts.teams_to_check, "team", "teams")
         lines.append(
-            f"Check Distribution Status for {teams}. Use Send to New Teams for missing records. "
+            f"Check Distribution Status for {teams}. Use Complete Distribution for missing records and safe retries. "
             "Check unconfirmed sends with the relay before resending."
         )
     return " ".join(lines)

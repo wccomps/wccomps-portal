@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
 from django.utils.formats import sanitize_separators
+from packets.models import RELEASED_STATUS
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +25,7 @@ BADGE_STATUSES: dict[str, tuple[str, str, dict[str, str]]] = {
     "packet": (
         "packets.Packet",
         "status",
-        {"draft": "warning", "distributing": "warning", "completed": "success", "cancelled": "neutral"},
+        {"draft": "warning", RELEASED_STATUS: "success", "cancelled": "neutral"},
     ),
     "registration": (
         "registration.TeamRegistration",
@@ -38,7 +39,7 @@ BADGE_STATUSES: dict[str, tuple[str, str, dict[str, str]]] = {
     "packet_email": (
         "packets.PacketDistribution",
         "email_status",
-        {"pending": "neutral", "sent": "success", "failed": "danger"},
+        {"pending": "neutral", "sent": "success", "failed": "danger", "unconfirmed": "warning"},
     ),
     "scorecard_attempt": (
         "scoring.ScorecardAttempt",

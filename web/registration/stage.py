@@ -63,7 +63,7 @@ class ActionText:
 ACTIONS: dict[Action, ActionText] = {
     Action.IMPORT: ActionText("Open the next event from Seasons to set up its roster.", "Open an event"),
     Action.SEND_PACKETS: ActionText(
-        "Send the packets for {event}: upload one on the Packets page and press Distribute.", "Send packets"
+        "Release a packet for {event}: upload one on the Packets page and press Distribute.", "Release packets"
     ),
     Action.START: ActionText(
         "Run the Readiness Check, then start the competition when it is time.", "Check readiness and start"
@@ -171,8 +171,7 @@ def freeze_roster(event: Event) -> str:
 
 @dataclass(frozen=True)
 class EventStage:
-    """The stage, the open event, whether the competition runs, whether there is any live data (scores, tickets,
-    Discord links, ...), whether any event was closed out before, and whether a packet went out for the open event."""
+    """Live event progress. Packet release does not imply email acceptance or download."""
 
     stage: Stage
     event: Event | None

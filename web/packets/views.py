@@ -7,7 +7,6 @@ from django.contrib.auth.models import User
 from django.core.exceptions import BadRequest, PermissionDenied
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from core.auth_utils import get_user_team, require_permission
@@ -16,7 +15,14 @@ from team.models import Team
 
 from .forms import PacketActionForm, PacketResendForm, PacketUploadForm
 from .models import Packet, PacketDistribution
-from .services import PacketDistributionService, PacketEmailOutcomeError, PacketNotSentError
+from .services import (
+    PacketDistributionService,
+    PacketEmailOutcomeError,
+    PacketNotSentError,
+    cancel_draft,
+    packet_resend_token,
+    resend_refusal,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -78,16 +84,11 @@ def packets_list(request: HttpRequest) -> HttpResponse:
 
     filters, filtered = list_filters(request, {"status": "", "search": ""})
 
-    active_packet = (
-        Packet.objects.with_distribution_stats()
-        .filter(status__in=("draft", "distributing"))
-        .order_by("-created_at")
-        .first()
-    )
+    draft_packet = Packet.objects.filter(status="draft").first()
 
     history_qs = Packet.objects.with_distribution_stats()
-    if active_packet is not None:
-        history_qs = history_qs.exclude(pk=active_packet.pk)
+    if draft_packet is not None:
+        history_qs = history_qs.exclude(pk=draft_packet.pk)
 
     if filters["status"]:
         history_qs = history_qs.filter(status=filters["status"])
@@ -99,12 +100,12 @@ def packets_list(request: HttpRequest) -> HttpResponse:
     sort_by = requested_sort(request, ("title", "status", "created_at"), "-created_at")
 
     context: dict[str, object] = {
-        "active_packet": active_packet,
+        "draft_packet": draft_packet,
         "history": stable_order(history_qs, sort_by),
         "filters": filters,
         "filtered": filtered,
         "sort_by": sort_by,
-        "status_choices": Packet.STATUS_CHOICES,
+        "status_choices": Packet.STATUS_CHOICES.items(),
     }
 
     if request.headers.get("HX-Request"):
@@ -131,7 +132,7 @@ def upload_packet(request: HttpRequest) -> HttpResponse:
 
         messages.success(
             request,
-            f"Packet '{title}' uploaded successfully. Use 'Distribute' to send to all teams.",
+            f"Packet '{title}' uploaded. Use 'Distribute' to release it to active teams on the school list.",
         )
         return redirect("packet_detail", packet_id=packet.pk)
 
@@ -143,12 +144,19 @@ def upload_packet(request: HttpRequest) -> HttpResponse:
 def packet_detail(request: HttpRequest, packet_id: int) -> HttpResponse:
     packet = get_object_or_404(Packet.objects.with_distribution_stats(), id=packet_id)
 
-    distributions = packet.distributions.select_related("team", "team__school_info").order_by("team__team_number")
+    refusal = resend_refusal(packet) if packet.is_released else None
+    distributions = packet.distributions.select_related("team", "team__school_info")
+    rows = []
+    for dist in distributions.iterator():
+        school = getattr(dist.team, "school_info", None)
+        token = packet_resend_token(packet, dist.team, school) if school is not None and not refusal else None
+        rows.append((dist, token))
     teams = Team.objects.filter(is_active=True).order_by("team_number")
 
     context = {
         "packet": packet,
-        "distributions": distributions,
+        "distribution_rows": rows,
+        "resend_refusal": refusal,
         "teams": teams,
     }
 
@@ -158,7 +166,6 @@ def packet_detail(request: HttpRequest, packet_id: int) -> HttpResponse:
 @require_POST
 @require_permission("gold_team")
 def packet_action(request: HttpRequest, packet_id: int) -> HttpResponseBase:
-    """Dispatch packet actions (distribute, resend_failed, resend_pending, send_new_teams, cancel, test_email)."""
     packet = get_object_or_404(Packet, id=packet_id)
 
     form = PacketActionForm(request.POST)
@@ -174,22 +181,16 @@ def packet_action(request: HttpRequest, packet_id: int) -> HttpResponseBase:
 
     bulk_actions = {
         "distribute": service.stream_distribute_packet(packet),
-        "resend_failed": service.stream_resend(packet, "failed"),
-        "resend_pending": service.stream_resend(packet, "pending"),
-        "send_new_teams": service.stream_send_to_new_teams(packet),
+        "complete_distribution": service.stream_complete_distribution(packet),
     }
     if stream := bulk_actions.get(action):
         return StreamingHttpResponse(run_detached(stream), content_type="application/x-ndjson")
 
     if action == "cancel":
-        # A sent packet reached the teams; cancelling it would let the school list be cleared under it
-        cancelled = Packet.objects.filter(pk=packet.pk, status="draft").update(
-            status="cancelled", updated_at=timezone.now()
-        )
         line = (
             ndjson_done("Packet cancelled")
-            if cancelled
-            else ndjson_done("Only a draft packet can be cancelled; this one has already been sent.", success=False)
+            if cancel_draft(packet)
+            else ndjson_done("Only a draft packet can be cancelled.", success=False)
         )
         return StreamingHttpResponse(iter([line]), content_type="application/x-ndjson")
 
@@ -227,14 +228,25 @@ def packet_resend_team(request: HttpRequest, packet_id: int, team_id: int) -> Ht
 
     form = PacketResendForm(request.POST)
     if not form.is_valid():
-        messages.error(request, f"Valid primary email is required for Team {team.team_number}.")
+        message = (
+            "Reload the packet page before resending."
+            if "review_token" in form.errors
+            else f"Check the email addresses for Team {team.team_number}."
+        )
+        messages.error(request, message)
         return redirect("packet_detail", packet_id=packet_id)
 
     primary_email = form.cleaned_data["primary_email"]
     secondary_email = form.cleaned_data.get("secondary_email", "")
 
     recipients = ", ".join(filter(None, [primary_email, secondary_email]))
-    if error := PacketDistributionService().resend_to_team(packet, team, primary_email, secondary_email):
+    if error := PacketDistributionService().resend_to_team(
+        packet,
+        team,
+        primary_email,
+        secondary_email,
+        review_token=form.cleaned_data["review_token"],
+    ):
         messages.error(request, error)
     else:
         messages.success(request, f"Email resent to Team {team.team_number} ({recipients}).")

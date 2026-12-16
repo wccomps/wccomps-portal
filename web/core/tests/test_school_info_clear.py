@@ -72,14 +72,14 @@ def test_clear_is_refused_once_packets_went_out_for_the_open_event(client):
         mime_type="application/pdf",
         file_size=1,
         uploaded_by="gold",
-        status="distributing",
+        status="completed",
         event=event,
     )
 
     response = client.post(reverse("school_info_clear"))
 
     assert (
-        f"Packets have already been sent for {event}. Change individual schools on School Info only for slots "
+        f"Packets have already been released for {event}. Change individual schools on School Info only for slots "
         "without grading work, scores, tickets or incident reports."
     ) in html.unescape(response.content.decode())
     assert SchoolInfo.objects.count() == 1

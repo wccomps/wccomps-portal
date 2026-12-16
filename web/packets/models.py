@@ -12,8 +12,11 @@ if TYPE_CHECKING:
     from team.models import Team
 
 
-# A packet whose distribution has started went out to teams
-SENT_STATUSES = ("distributing", "completed")
+RELEASED_STATUS = "completed"
+
+
+def email_accepted(prefix: str = "") -> Q:
+    return Q(**{f"{prefix}email_sent_at__isnull": False}) | Q(**{f"{prefix}legacy_email_accepted": True})
 
 
 class DistributionStats(TypedDict):
@@ -21,31 +24,29 @@ class DistributionStats(TypedDict):
 
     total_distributions: int
     pending_count: int
-    retryable_pending: int
-    sent_count: int
+    ever_accepted_count: int
     failed_count: int
+    unconfirmed_count: int
     downloaded_count: int
 
 
 class PacketQuerySet(models.QuerySet["Packet"]):
     def sent(self) -> PacketQuerySet:
-        """Packets whose distribution has started."""
-        return self.filter(status__in=SENT_STATUSES)
+        """Packets released for distribution, regardless of email outcome."""
+        return self.filter(status=RELEASED_STATUS)
 
     def downloadable(self) -> PacketQuerySet:
-        """Sent packets that teams may download from the portal."""
+        """Released packets with web access enabled."""
         return self.sent().filter(web_access_enabled=True)
 
     def with_distribution_stats(self) -> PacketQuerySet:
         """Annotate packets with distribution counts in a single query."""
         return self.annotate(
             total_distributions=Count("distributions"),
-            pending_count=Count("distributions", filter=Q(distributions__email_status="pending")),
-            retryable_pending=Count(
-                "distributions", filter=Q(distributions__email_status="pending", distributions__email_error_message="")
-            ),
-            sent_count=Count("distributions", filter=Q(distributions__email_status="sent")),
+            pending_count=Count("distributions", filter=Q(send_via_email=True, distributions__email_status="pending")),
+            ever_accepted_count=Count("distributions", filter=email_accepted("distributions__")),
             failed_count=Count("distributions", filter=Q(distributions__email_status="failed")),
+            unconfirmed_count=Count("distributions", filter=Q(distributions__email_status="unconfirmed")),
             downloaded_count=Count("distributions", filter=Q(distributions__downloaded_at__isnull=False)),
         )
 
@@ -65,23 +66,22 @@ class PacketManager(StoredFileManager["Packet"]):
 
 
 def packets_sent(event: Event | None) -> bool:
-    """Whether any packet went out for the event; sent packets reached its teams under their schools."""
+    """Whether a packet was released for this event, regardless of email outcome."""
     return event is not None and Packet.objects.sent().filter(event=event).exists()
 
 
 class Packet(StoredFile):
-    """Pre-competition information packet to be distributed to all teams."""
+    """Pre-competition information packet for active teams on the school list."""
 
     objects: ClassVar[PacketManager] = PacketManager()
     DEFAULT_NAME = "unnamed"
     MAX_SIZE = 25 * 1024 * 1024
 
-    STATUS_CHOICES = [
-        ("draft", "Draft"),
-        ("distributing", "Distributing"),
-        ("completed", "Completed"),
-        ("cancelled", "Cancelled"),
-    ]
+    STATUS_CHOICES: ClassVar[dict[str, str]] = {
+        "draft": "Draft",
+        RELEASED_STATUS: "Released",
+        "cancelled": "Cancelled",
+    }
 
     event = models.ForeignKey(
         "registration.Event",
@@ -89,7 +89,7 @@ class Packet(StoredFile):
         null=True,
         blank=True,
         related_name="packets",
-        help_text="Set to the open event when the packet is sent",
+        help_text="Set to the open event when the packet is released",
     )
     title = models.CharField(max_length=255, help_text="Packet title/description")
     file_size = models.IntegerField(help_text="File size in bytes")
@@ -99,7 +99,7 @@ class Packet(StoredFile):
     actual_distribution_time = models.DateTimeField(
         null=True,
         blank=True,
-        help_text="When distribution actually started",
+        help_text="When the packet was released",
     )
 
     send_via_email = models.BooleanField(default=True, help_text="Send packet via email to team contacts")
@@ -123,37 +123,16 @@ class Packet(StoredFile):
         return super().with_file(data, name, file_size=len(data), **fields)
 
     def __str__(self) -> str:
-        return f"{self.title} ({self.status})"
-
-    def is_ready_for_distribution(self) -> bool:
-        return self.status == "draft"
+        return f"{self.title} ({self.get_status_display()})"
 
     @property
-    def is_sent(self) -> bool:
-        """Whether its distribution has started."""
-        return self.status in SENT_STATUSES
-
-    def mark_as_distributing(self) -> None:
-        self.status = "distributing"
-        self.actual_distribution_time = timezone.now()
-        self.save(update_fields=["status", "actual_distribution_time", "updated_at"])
-
-    def complete_if_done(self) -> None:
-        """Mark a distributing packet completed once every team's email has gone out.
-
-        Each send calls this, so the last one completes the packet whether or not anyone is watching.
-        """
-        if (
-            self.send_via_email
-            and self.distributions.exclude(email_status__in=PacketDistribution.DONE_STATUSES).exists()
-        ):
-            return
-        Packet.objects.filter(pk=self.pk, status="distributing").update(status="completed", updated_at=timezone.now())
+    def is_released(self) -> bool:
+        return self.status == RELEASED_STATUS
 
 
 class PacketDistributionQuerySet(models.QuerySet["PacketDistribution"]):
     def visible_to(self, team: Team | None) -> PacketDistributionQuerySet:
-        """The team's web-enabled packets sent for the open event (team numbers are reshuffled between events)."""
+        """The team's web-enabled packets for the open event (team numbers are reshuffled between events)."""
         event = Event.objects.open()
         if event is None:
             return self.none()
@@ -165,10 +144,10 @@ class PacketDistributionQuerySet(models.QuerySet["PacketDistribution"]):
 class PacketDistribution(models.Model):
     STATUS_CHOICES = [
         ("pending", "Pending"),
-        ("sent", "Sent"),
+        ("sent", "Accepted"),
         ("failed", "Failed"),
+        ("unconfirmed", "Check delivery"),
     ]
-    DONE_STATUSES = ("sent",)
 
     packet = models.ForeignKey(Packet, on_delete=models.CASCADE, related_name="distributions")
     team = models.ForeignKey("team.Team", on_delete=models.CASCADE)
@@ -178,7 +157,9 @@ class PacketDistribution(models.Model):
     email_status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="pending", db_index=True)
     email_sent_to = models.EmailField(blank=True, help_text="Email address where packet was sent")
     email_sent_at = models.DateTimeField(null=True, blank=True)
+    legacy_email_accepted = models.BooleanField(db_default=False, default=False, editable=False)
     email_error_message = models.TextField(blank=True)
+    email_attempts = models.PositiveIntegerField(db_default=0, default=0, editable=False)
 
     web_access_enabled = models.BooleanField(default=True)
     downloaded_at = models.DateTimeField(null=True, blank=True, help_text="First time packet was downloaded")
@@ -207,15 +188,7 @@ class PacketDistribution(models.Model):
         self.email_sent_to = email
         self.email_sent_at = timezone.now()
         self.email_error_message = ""
-        self.save(
-            update_fields=[
-                "email_status",
-                "email_sent_to",
-                "email_sent_at",
-                "email_error_message",
-                "updated_at",
-            ]
-        )
+        self.save(update_fields=["email_status", "email_sent_to", "email_sent_at", "email_error_message", "updated_at"])
 
     def mark_as_failed(self, error_message: str) -> None:
         self.email_status = "failed"

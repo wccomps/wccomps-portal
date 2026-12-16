@@ -28,67 +28,56 @@
                 Emails include credentials only for teams with one account. Distribution reuses an existing password or sets one if needed.
             </p>
         {% endif %}
-        <c-button_row class="flex-wrap">
-            {% if packet.status == "draft" %}
-                <c-button variant="primary"
-                          @click="runStreamAction"
-                          data-action="distribute"
-                          data-confirm="Distribute this packet to every team using the selected methods?"
-                          ::disabled="loading">
-                    Distribute
-                </c-button>
-                <c-button variant="secondary"
-                          @click="runStreamAction"
-                          data-action="cancel"
-                          data-confirm="Cancel this packet distribution?"
-                          ::disabled="loading">
-                    Cancel
-                </c-button>
-            {% endif %}
-            {% if packet.send_via_email and packet.retryable_pending and packet.is_sent %}
-                <c-button variant="default"
-                          @click="runStreamAction"
-                          data-action="resend_pending"
-                          data-confirm="Retry eligible pending emails? This skips emails marked for a delivery check."
-                          ::disabled="loading">
-                    Retry Pending
-                </c-button>
-            {% endif %}
-            {% if packet.failed_count > 0 %}
-                <c-button variant="default"
-                          @click="runStreamAction"
-                          data-action="resend_failed"
-                          data-confirm="Resend to all failed teams?"
-                          ::disabled="loading">
-                    Resend Failed
-                </c-button>
-            {% endif %}
-            {% if packet.is_sent %}
-                <c-button variant="secondary"
-                          @click="runStreamAction"
-                          data-action="send_new_teams"
-                          data-confirm="Distribute only to teams without a distribution record for this packet?"
-                          ::disabled="loading"
-                          title="Send only to teams without a distribution for this packet">
-                    Send to New Teams
-                </c-button>
-            {% endif %}
-        </c-button_row>
+        {% if resend_refusal %}
+            <p>{{ resend_refusal }}</p>
+        {% elif packet.status == "draft" or packet.is_released %}
+            <c-button_row class="flex-wrap">
+                {% if packet.status == "draft" %}
+                    <c-button variant="primary"
+                              @click="runStreamAction"
+                              data-action="distribute"
+                              data-confirm="Release this packet to active teams on the school list using the selected methods?"
+                              ::disabled="loading">
+                        Distribute
+                    </c-button>
+                    <c-button variant="secondary"
+                              @click="runStreamAction"
+                              data-action="cancel"
+                              data-confirm="Cancel this draft packet?"
+                              ::disabled="loading">
+                        Cancel
+                    </c-button>
+                {% else %}
+                    <c-button variant="primary"
+                              @click="runStreamAction"
+                              data-action="complete_distribution"
+                              data-confirm="Add missing active teams from the school list? If email is enabled, send only emails never attempted or known not to have been accepted."
+                              ::disabled="loading">
+                        Complete Distribution
+                    </c-button>
+                {% endif %}
+            </c-button_row>
+        {% endif %}
         <c-progress_bar class="mt-10 mb-10" />
         <c-toast />
         <c-module title="Distribution Status">
             <p class="d-flex gap-10 flex-wrap">
                 <span>{{ packet.total_distributions }} teams</span>
-                <span>{{ packet.sent_count }} sent</span>
-                {% if packet.pending_count and packet.is_sent %}
-                    <span class="text-warning">{{ packet.pending_count }} pending</span>
-                {% endif %}
-                {% if packet.failed_count > 0 %}
-                    <span class="text-danger">{{ packet.failed_count }} failed</span>
+                {% if packet.send_via_email %}
+                    <span>{{ packet.ever_accepted_count }} accepted at least once</span>
+                    {% if packet.pending_count %}<span class="text-warning">{{ packet.pending_count }} pending</span>{% endif %}
+                    {% if packet.failed_count %}<span class="text-danger">{{ packet.failed_count }} latest failed</span>{% endif %}
+                    {% if packet.unconfirmed_count %}<span class="text-warning">{{ packet.unconfirmed_count }} unconfirmed</span>{% endif %}
                 {% endif %}
                 <span>{{ packet.downloaded_count }} downloaded</span>
             </p>
-            {% if distributions %}
+            {% if packet.is_released and packet.send_via_email and not resend_refusal %}
+                <p class="text-muted">
+                    Complete Distribution skips accepted and unconfirmed emails. Check unconfirmed sends with the relay
+                    before resending to an individual team.
+                </p>
+            {% endif %}
+            {% if distribution_rows %}
                 <c-table aria_label="Distribution status by team">
                     <c-slot name="headers">
                         <tr>
@@ -96,7 +85,7 @@
                                 Team
                             </c-table_header>
                             <c-table_header sortable="false">
-                                Status
+                                Latest email status
                             </c-table_header>
                             <c-table_header sortable="false">
                                 Primary Email
@@ -105,7 +94,7 @@
                                 Secondary Email
                             </c-table_header>
                             <c-table_header sortable="false">
-                                Sent
+                                Last accepted
                             </c-table_header>
                             <c-table_header sortable="false">
                                 Downloaded
@@ -115,51 +104,70 @@
                             </c-table_header>
                         </tr>
                     </c-slot>
-                    {% for dist in distributions %}
+                    {% for dist, review_token in distribution_rows %}
                         <tr>
-                                <td>Team {{ dist.team.team_number }}</td>
-                                <td>
+                            <td>Team {{ dist.team.team_number }}</td>
+                            <td>
+                                {% if not packet.send_via_email and dist.email_status == "pending" %}
+                                    <c-badge variant="neutral">
+                                        Web only
+                                    </c-badge>
+                                {% else %}
                                     <c-badge variant="{{ dist.email_status|badge_variant:'packet_email' }}">
                                         {{ dist.get_email_status_display }}
                                     </c-badge>
-                                    {% if dist.email_status == "pending" and dist.email_error_message %}
-                                        <div>{{ dist.email_error_message }}</div>
-                                    {% endif %}
-                                </td>
-                                <td>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if review_token %}
                                     <input type="email"
                                            form="resend-{{ dist.team.id }}"
                                            name="primary_email"
-                                           value="{{ dist.team.school_info.contact_email|default:'' }}"
+                                           value="{{ dist.team.school_info.contact_email }}"
                                            aria-label="Primary email for Team {{ dist.team.team_number }}"
                                            required>
-                                </td>
-                                <td>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if review_token %}
                                     <input type="email"
                                            form="resend-{{ dist.team.id }}"
                                            name="secondary_email"
-                                           value="{{ dist.team.school_info.secondary_email|default:'' }}"
+                                           value="{{ dist.team.school_info.secondary_email }}"
                                            aria-label="Secondary email for Team {{ dist.team.team_number }}">
-                                </td>
-                                <td>{{ dist.email_sent_at|date:"Y-m-d H:i" }}</td>
-                                <td>
-                                    {% if dist.downloaded_at %}
-                                        <c-badge variant="success">
-                                            {{ dist.download_count }}x
-                                        </c-badge>
-                                    {% endif %}
-                                </td>
-                                <td>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if dist.email_sent_at %}
+                                    {{ dist.email_sent_at|date:"Y-m-d H:i" }}
+                                {% elif dist.legacy_email_accepted %}
+                                    Time not recorded
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if dist.downloaded_at %}
+                                    <c-badge variant="success">
+                                        {{ dist.download_count }}x
+                                    </c-badge>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if review_token %}
                                     {# The row's email inputs join this form with form=: a form can't wrap table cells #}
                                     <c-form id="resend-{{ dist.team.id }}"
                                             action="{% url 'packet_resend_team' packet.id dist.team.id %}"
+                                            data-confirm="Save these school contacts and resend the packet to Team {{ dist.team.team_number }}? The addresses stay saved if sending fails. This can send a duplicate."
                                             class="m-0">
                                         {% csrf_token %}
+                                        <input type="hidden" name="review_token" value="{{ review_token }}">
                                         <c-button type="submit" variant="default">
                                             Resend
                                         </c-button>
                                     </c-form>
-                                </td>
+                                {% elif not resend_refusal %}
+                                    No school on file
+                                {% endif %}
+                            </td>
                         </tr>
                     {% endfor %}
                 </c-table>
@@ -167,7 +175,9 @@
                 <p class="text-muted">No distribution records yet.</p>
             {% endif %}
         </c-module>
-        <c-fieldset heading="Test Email" collapsible="true" collapsed="{% if packet.status == 'draft' %}false{% else %}true{% endif %}">
+        <c-fieldset heading="Test Email"
+                    collapsible="true"
+                    collapsed="{% if packet.status == 'draft' %}false{% else %}true{% endif %}">
             <div class="d-flex gap-10 items-end flex-wrap p-10">
                 <c-form_field label="Team" id="test-team">
                     <select id="test-team" x-ref="testTeam" class="vTextField">
@@ -195,7 +205,7 @@
                     {{ packet.created_at }}
                 </c-detail_row>
                 {% if packet.actual_distribution_time %}
-                    <c-detail_row label="Distributed">
+                    <c-detail_row label="Released">
                         {{ packet.actual_distribution_time }}
                     </c-detail_row>
                 {% endif %}

@@ -447,7 +447,7 @@ def test_unassign_is_refused_once_a_packet_went_out_for_the_open_event(gold_team
         reverse("registration_unassign_team", args=[EventTeamAssignment.objects.get().pk]), _shown(), follow=True
     )
 
-    assert f"Packets have already been sent for {event}" in response.content.decode()
+    assert f"Packets have already been released for {event}" in response.content.decode()
     assert EventTeamAssignment.objects.exists()
     assert SchoolInfo.objects.exists()
 
@@ -593,7 +593,7 @@ def test_event_detail_notes_sent_packets_once_for_the_event(gold_team_user, even
 
     content = _client(gold_team_user).get(reverse("registration_event_detail", args=[event.pk])).content.decode()
 
-    assert content.count("Packets were sent") == 1
+    assert content.count("Packets were released") == 1
 
 
 def test_event_detail_offers_no_unassign_for_an_earlier_event(gold_team_user, event):
