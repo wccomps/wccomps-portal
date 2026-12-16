@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import Literal, TypedDict, cast
 
 from django.db.models import CharField, DecimalField, F, OuterRef, QuerySet, Subquery, TextField, Value
+from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Cast, Coalesce, Concat
 from orange_team.models import OrangeAssignment, OrangeCheck
 
@@ -31,7 +32,7 @@ def orange_score_rows(
 ) -> QuerySet[OrangeTeamScore, OrangeScoreRow]:
     """Project separately stored scores and published assignments into one read-only list."""
     checks = OrangeCheck.objects.with_max_score().filter(pk=OuterRef("orange_check_id"))
-    details = {
+    details: dict[str, F | BaseExpression] = {
         "check_title": F("orange_check__title"),
         "max_points": Subquery(checks.values(maximum=F("annotated_max_score"))),
         "team_number": F("team__team_number"),

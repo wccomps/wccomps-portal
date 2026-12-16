@@ -1,6 +1,7 @@
+from collections.abc import Callable
 from contextlib import suppress
 from functools import wraps
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 from django import forms
 from django.conf import settings
@@ -16,9 +17,6 @@ from django.forms.models import BaseInlineFormSet
 from django.forms.utils import pretty_name
 from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from django.urls import reverse
-
-if TYPE_CHECKING:
-    from django.contrib.admin.sites import _ViewType
 
 from .auth_utils import uses_django_admin
 from .models import (
@@ -53,8 +51,8 @@ class AuthentikAdminSite(admin.AdminSite):
         self._refuse(request)
         return super().login(request, extra_context)
 
-    # The stubs bound _ViewType by Callable[..., HttpResponseBase], whose ... mypy counts as explicit Any
-    def admin_view(self, view: _ViewType, cacheable: bool = False) -> _ViewType:  # type: ignore[explicit-any]
+    # Django preserves each view's signature; mypy counts the callable's ellipsis as explicit Any.
+    def admin_view[V: Callable[..., HttpResponseBase]](self, view: V, cacheable: bool = False) -> V:  # type: ignore[explicit-any]
         inner = super().admin_view(view, cacheable)
 
         @wraps(inner)
@@ -67,7 +65,7 @@ class AuthentikAdminSite(admin.AdminSite):
                 raise DisallowedModelAdminToField("An empty _to_field cannot be referenced.")
             return inner(request, *args, **kwargs)
 
-        return cast("_ViewType", refusing)  # type: ignore[explicit-any]
+        return cast(V, refusing)  # type: ignore[explicit-any]
 
 
 class PortalModelAdmin[ModelT: Model](admin.ModelAdmin[ModelT]):
