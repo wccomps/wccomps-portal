@@ -162,9 +162,7 @@ def test_competition_reset_passwords_partial_failure_keeps_the_error_and_the_csv
         page.clock.install()
         with (
             patch("core.authentik_utils.AuthentikManager"),
-            patch(
-                "core.authentik_utils._reset_credentials", side_effect=lambda _m, n, _actor, **_kw: results[n]
-            ),
+            patch("core.authentik_utils._reset_credentials", side_effect=lambda _m, n, _actor, **_kw: results[n]),
         ):
             page.goto(live_server.url + reverse("admin_competition"))
             page.locator("summary", has_text="Advanced: reset team passwords").click()

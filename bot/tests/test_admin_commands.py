@@ -136,9 +136,7 @@ class TestAdminCommands:
         callback = AdminCompetitionCog.admin_reset_blueteam_passwords.callback
         with (
             patch("core.authentik_utils.AuthentikManager"),
-            patch(
-                "core.authentik_utils._reset_credentials", side_effect=lambda _m, n, _actor, **_kw: results[n]
-            ),
+            patch("core.authentik_utils._reset_credentials", side_effect=lambda _m, n, _actor, **_kw: results[n]),
             patch_globals(callback, {"settings": MagicMock(AUTHENTIK_TOKEN="t")}),
         ):
             cog = AdminCompetitionCog(mock_bot)
@@ -262,9 +260,7 @@ class TestAdminCommands:
             patch("core.authentik_utils.AuthentikManager"),
             patch(
                 "core.authentik_utils._reset_credentials",
-                side_effect=lambda _m, n, _actor, **_kw: Changed(
-                    f"pw-{n}", sessions_found=0, followup=SignedOut(0)
-                ),
+                side_effect=lambda _m, n, _actor, **_kw: Changed(f"pw-{n}", sessions_found=0, followup=SignedOut(0)),
             ),
             patch_globals(callback, {"settings": MagicMock(AUTHENTIK_TOKEN="t")}),
             pytest.raises(discord.HTTPException),
