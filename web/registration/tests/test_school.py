@@ -483,7 +483,7 @@ def test_event_detail_offers_no_unassign_once_packets_went_out(gold_team_user, e
 
     assert UNASSIGN.search(before)
     assert not UNASSIGN.search(after)
-    assert "Packets were released" in after
+    assert "Teams can no longer be unassigned" in after
 
 
 def test_unassign_is_refused_when_the_school_changed_since_the_page_was_opened(gold_team_user, event):

@@ -54,46 +54,34 @@
                                aria-label="Select all tickets" />
                     </th>
                 {% endif %}
+                <c-table_header sortable="false">
+                    Ticket
+                </c-table_header>
+                <c-table_header sortable="false">
+                    Title
+                </c-table_header>
                 {% if is_ops %}
-                    <c-table_header sortable="false">
-                        Ticket
-                    </c-table_header>
-                    <c-table_header sortable="false">
-                        Title
-                    </c-table_header>
                     <c-table_header sort_field="team__team_number" current_sort="{{ sort_by }}">
                         Team
                     </c-table_header>
-                    <c-table_header sort_field="category" current_sort="{{ sort_by }}">
-                        Category
-                    </c-table_header>
-                    <c-table_header sort_field="status" current_sort="{{ sort_by }}">
-                        Status
-                    </c-table_header>
+                {% endif %}
+                <c-table_header sort_field="category" current_sort="{{ sort_by }}">
+                    Category
+                </c-table_header>
+                <c-table_header sort_field="status" current_sort="{{ sort_by }}">
+                    Status
+                </c-table_header>
+                {% if is_ops %}
                     <c-table_header sort_field="assigned_to__username" current_sort="{{ sort_by }}">
                         Assigned
                     </c-table_header>
-                    <c-table_header sort_field="created_at" current_sort="{{ sort_by }}">
-                        Created
-                    </c-table_header>
+                {% endif %}
+                <c-table_header sort_field="created_at" current_sort="{{ sort_by }}">
+                    Created
+                </c-table_header>
+                {% if is_ops %}
                     <c-table_header sortable="false">
                         Actions
-                    </c-table_header>
-                {% else %}
-                    <c-table_header sortable="false">
-                        Ticket
-                    </c-table_header>
-                    <c-table_header sortable="false">
-                        Title
-                    </c-table_header>
-                    <c-table_header sort_field="category" current_sort="{{ sort_by }}">
-                        Category
-                    </c-table_header>
-                    <c-table_header sort_field="status" current_sort="{{ sort_by }}">
-                        Status
-                    </c-table_header>
-                    <c-table_header sort_field="created_at" current_sort="{{ sort_by }}">
-                        Created
                     </c-table_header>
                 {% endif %}
             </tr>
@@ -111,14 +99,8 @@
                     </td>
                 {% endif %}
                 <th scope="row">
-                    {% if is_ops %}
-                        <a href="{% url 'ticket_detail' ticket_number=item.ticket.ticket_number %}">
-                            {{ item.ticket.ticket_number }}
-                        </a>
-                        {% if item.is_stale %}<c-badge variant="danger">STALE</c-badge>{% endif %}
-                    {% else %}
-                        <c-link href="{% url 'ticket_detail' ticket_number=item.ticket.ticket_number %}">{{ item.ticket.ticket_number }}</c-link>
-                    {% endif %}
+                    <c-link href="{% url 'ticket_detail' ticket_number=item.ticket.ticket_number %}">{{ item.ticket.ticket_number }}</c-link>
+                    {% if is_ops and item.is_stale %}<c-badge variant="danger">Stale</c-badge>{% endif %}
                     {% if item.ticket.comment_count > 0 or item.ticket.attachment_count > 0 %}
                         <div class="text-xs text-muted">
                             {% if item.ticket.comment_count > 0 %}
@@ -155,7 +137,7 @@
                             <c-form action="{% url 'ticket_claim' item.ticket.ticket_number %}"
                                     class="d-inline">
                                 {% csrf_token %}
-                                <c-button type="submit" variant="primary">
+                                <c-button type="submit">
                                     Claim
                                 </c-button>
                             </c-form>
@@ -164,7 +146,7 @@
                                 <c-form action="{% url 'ticket_resolve' item.ticket.ticket_number %}"
                                         class="d-inline">
                                     {% csrf_token %}
-                                    <c-button type="submit" variant="primary">
+                                    <c-button type="submit">
                                         Resolve
                                     </c-button>
                                 </c-form>
@@ -184,14 +166,9 @@
             <tr>
                 <td colspan="{% if is_ops %}9{% else %}5{% endif %}">
                     {% if filtered %}
-                        <c-no_matches items="tickets" href="{% url 'ticket_list' %}">
-                            or <c-link href="{% url 'create_ticket' %}" variant="add">create a new ticket</c-link>
-                        </c-no_matches>
+                        <c-no_matches items="tickets" href="{% url 'ticket_list' %}" />
                     {% else %}
-                        <c-empty_state title="No tickets yet"
-                                       description="Either everything is working perfectly, or nobody knows how to ask for help.">
-                            <c-link href="{% url 'create_ticket' %}" variant="add">Create your first ticket</c-link>
-                        </c-empty_state>
+                        <c-empty_state title="No tickets yet" />
                     {% endif %}
                 </td>
             </tr>

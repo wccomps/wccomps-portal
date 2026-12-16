@@ -4,8 +4,7 @@
 {% endblock title %}
 {% block scoring_content %}
     {% load cotton %}
-    <c-page_header title="Submit Finding"
-                   subtitle="Document successful attacks for scoring" />
+    <c-page_header title="Submit Finding" />
     <c-module>
         <c-form enctype="multipart/form-data" id="findingForm">
             {% csrf_token %}
@@ -35,7 +34,7 @@
                     {% endif %}
                 </div>
             </c-fieldset>
-            <c-fieldset heading="Target Information">
+            <c-fieldset heading="Targets">
                 {{ form.affected_boxes.as_field_group }}
                 <div id="selectedIps" class="text-muted px-10 mb-15 d-none" aria-live="polite">
                     Target IPs: <span id="ipList"></span>
@@ -47,15 +46,13 @@
                     <span id="selectedCount">0</span> teams selected
                 </p>
             </c-fieldset>
-            <c-fieldset heading="Attack Characteristics">
+            <c-fieldset heading="Attack Characteristics and Access">
                 {{ form.universally_attempted.as_field_group }}
                 {{ form.persistence_established.as_field_group }}
-            </c-fieldset>
-            <c-fieldset heading="Outcomes: Access Level">
                 {{ form.access_level.as_field_group }}
                 {{ form.privilege_escalation.as_field_group }}
             </c-fieldset>
-            <c-fieldset heading="Outcomes: Data Recovery">
+            <c-fieldset heading="Data Recovery">
                 {{ form.credentials_recovered.as_field_group }}
                 {{ form.sensitive_files_recovered.as_field_group }}
                 {{ form.credit_cards_recovered.as_field_group }}
@@ -81,16 +78,13 @@
                 </c-form_field>
                 <div id="screenshotPreview" class="grid-4 mb-15 px-10" aria-live="polite"></div>
             </c-fieldset>
-            <c-fieldset heading="Additional Information">
-                {{ form.notes.as_field_group }}
-            </c-fieldset>
+            {{ form.notes.as_field_group }}
             <c-fieldset heading="Submission Guidelines" collapsible="true" collapsed="true">
                 <div class="p-10 text-muted">
                     <ul class="mb-0">
-                        <li>Provide detailed technical information about the vulnerability or attack</li>
-                        <li>Include all relevant IP addresses in your evidence (screenshots, logs, PDFs, etc.)</li>
-                        <li>Select all teams that were successfully compromised</li>
-                        <li>Gold Team will review and assign point values</li>
+                        <li>Describe the vulnerability or attack and include relevant IP addresses in the evidence.</li>
+                        <li>Select every team you successfully compromised.</li>
+                        <li>Gold Team reviews the finding and assigns points.</li>
                     </ul>
                 </div>
             </c-fieldset>
@@ -122,7 +116,6 @@
                                name="name"
                                placeholder="e.g., Rotation Pool A"
                                required>
-                        <div class="help-text">A memorable name for this pool of IPs</div>
                     </div>
                     <div class="mb-15">
                         <label class="font-semibold text-sm d-block mb-5" for="poolIps">IP Addresses</label>
@@ -130,7 +123,6 @@
                                   id="poolIps"
                                   name="ip_addresses"
                                   rows="8"
-                                  placeholder="Enter IP addresses, one per line or comma-separated: 10.0.0.1 10.0.0.2 10.0.0.3"
                                   required></textarea>
                         <div class="help-text">
                             Enter one IP per line or comma-separated. <span id="ipCount">0</span> IPs entered.

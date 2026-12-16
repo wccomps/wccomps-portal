@@ -21,16 +21,17 @@
     {% if overview.event %}
         {% include "scoring/_scorecard_dispatch_status.html" %}
     {% else %}
-        <p>Open an event before queuing scorecard mail.</p>
+        <p>Open an event to send scorecards.</p>
     {% endif %}
     {% if past_events %}
-        <c-fieldset heading="Past Events">
+        <section class="mt-20">
+            <h2>Past Events</h2>
             <ul>
                 {% for event in past_events %}
                     <li><a href="{% url 'scoring:event_scorecard_delivery' event.pk %}">{{ event.name }} ({{ event.date }})</a></li>
                 {% endfor %}
             </ul>
-        </c-fieldset>
+        </section>
     {% endif %}
     <script src="{% static 'js/scorecard-delivery.js' %}" defer></script>
 {% endblock content %}

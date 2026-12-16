@@ -66,8 +66,6 @@
                                 </c-form>
                             {% elif row.assignment %}
                                 {{ row.assignment.user.username }}
-                            {% else %}
-                                <span class="text-muted">Unassigned</span>
                             {% endif %}
                         </td>
                         <td>
@@ -86,7 +84,7 @@
                 {% endfor %}
             </c-table>
             <p class="text-muted mt-10">
-                Scored teams are locked to the volunteer who scored them; reassigning affects only {{ reassignable }} teams.
+                Only {{ reassignable }} teams can be reassigned.
             </p>
         {% else %}
             <c-empty_state title="No active teams"

@@ -101,6 +101,7 @@ def test_reset_team_credentials_records_the_password_and_the_sessions_outcome(sc
     assert reset.sessions_found == 2
     manager.end_sessions.assert_called_once_with([uuid.UUID(int=2)])
     school_info.refresh_from_db()
+    assert reset.password_stored
     assert school_info.password == reset.password
 
 
@@ -412,6 +413,7 @@ def test_team_page_password_reset_answers_with_the_new_password_and_the_outcome(
             "signed the team account out of the portal"
         ),
         "password": "New-Pass-9!",
+        "password_stored": False,
         "members_unlinked": True,
     }
     assert DiscordLink.objects.filter(discord_id=4343, is_active=True).exists()
@@ -840,6 +842,7 @@ def test_the_stored_password_survives_a_later_failure(school_info, manager):
 
     assert isinstance(reset, Changed)
     school_info.refresh_from_db()
+    assert reset.password_stored
     assert school_info.password == reset.password
     assert "could not sign the team account out of the portal or end its Discord links: disk full" in reset.describe()
 
@@ -862,6 +865,7 @@ def test_a_failed_store_with_no_message_is_named_by_its_error(school_info, manag
 
     assert isinstance(reset, Changed)
     assert reset.store_error == "DatabaseError"
+    assert not reset.password_stored
 
 
 def test_a_failed_reset_record_is_said(manager):

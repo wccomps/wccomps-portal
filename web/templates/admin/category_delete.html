@@ -9,9 +9,9 @@
                    parent_label="Categories" />
     <c-module>
         <c-alert variant="warning">
-            Are you sure you want to delete the category "{{ category.display_name }}"?
+            Delete "{{ category.display_name }}"?
             {% if ticket_count %}
-                This category has {{ ticket_count }} ticket(s). Deleting it will set their category to null.
+                Deleting this category removes it from {{ ticket_count }} ticket{{ ticket_count|pluralize }}. The tickets stay.
             {% endif %}
         </c-alert>
         <c-form>

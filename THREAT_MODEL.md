@@ -54,12 +54,16 @@ during an event.
    Manual Orange adjustments use Portal approval; admin retains historical classification (`web/scoring/admin.py`).
    School scorecard mail also contains private scores, approved feedback, Gold's advisory and recipient addresses.
    Mail records (`web/scoring/models.py` `ScorecardPayload`, `ScorecardRecipient`, `ScorecardAttempt`) remain in
-   PostgreSQL after Close Out; protect database backups as school records. The event delivery page and its status
-   fragment require Gold and disable caching. Event-qualified links check the event, team and school; team-only
+   PostgreSQL after Close Out; protect database backups as school records. The event delivery URL requires Gold
+   and disables caching. `HX-Request` selects the status fragment instead of the page, never a different access
+   check (`web/scoring/views/export.py` `email_scorecards`). Event-qualified links check the event, team and school; team-only
    links resolve the current assignment (`web/scoring/views/export.py`). Changes require Gold and a CSRF-protected POST.
    Under the roster lock, `queue_unsent` checks the roster token; `delivery_action` checks event, team, school and row token
    (`web/scoring/dispatch.py`). `_settle_attempt` requires confirmation of the recipient's own latest attempt.
    Gold can cancel a paused attempt while mail is paused or reconcile an unknown outcome once. Neither sends mail.
+   Finish and Close Out use only per-address attempts and verified delivery receipts, not audit totals
+   (`web/scoring/dispatch_coverage.py`). Missing per-address history is a warning, not proof of failure or a
+   barrier to archiving (`web/registration/close_out_checks.py`).
    `resume_dispatch` checks the dispatch revision and can resume paused attempts even after Close Out;
    it neither creates new scorecards nor replays unknown outcomes.
    Dispatch tokens detect stale state; they do not encrypt stored mail.

@@ -75,16 +75,15 @@
                 <td>{{ finding.affected_boxes_display }}</td>
                 <td>{{ finding.affected_service }}</td>
                 <td>
-                    <c-badge>
-                        {{ finding.affected_teams.all|length }} teams
-                    </c-badge>
-                    <div class="text-sm text-muted">
-                        {% for team in finding.affected_teams.all|slice:":3" %}
-                            Team {{ team.team_number }}
-                            {% if not forloop.last %},{% endif %}
-                        {% endfor %}
-                        {% if finding.affected_teams.all|length > 3 %}...{% endif %}
-                    </div>
+                    {% with teams=finding.affected_teams.all %}
+                        {{ teams|length }} team{{ teams|length|pluralize }}
+                        <div class="text-sm text-muted">
+                            {% for team in teams|slice:":3" %}
+                                Team {{ team.team_number }}{% if not forloop.last %},{% endif %}
+                            {% endfor %}
+                            {% if teams|length > 3 %}…{% endif %}
+                        </div>
+                    {% endwith %}
                 </td>
                 <td>
                     {{ finding.created_at|timesince }} ago
@@ -92,9 +91,7 @@
                 </td>
                 <td>
                     {% if finding.screenshots.all %}
-                        <c-badge variant="success">
-                            {{ finding.screenshots.all|length }} files
-                        </c-badge>
+                        {{ finding.screenshots.all|length }} files
                     {% else %}
                         <span class="text-muted">No evidence</span>
                     {% endif %}
@@ -141,7 +138,7 @@
                     {% if filtered %}
                         <c-no_matches items="findings" href="{{ request.path }}" />
                     {% elif filters.status == "pending" %}
-                        No pending findings. All red team findings have been approved.
+                        No pending findings.
                     {% else %}
                         No findings yet.
                     {% endif %}

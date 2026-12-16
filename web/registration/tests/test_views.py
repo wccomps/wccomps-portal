@@ -287,12 +287,16 @@ class AdminRejectViewTestCase(TestCase):
         # Rendered with the request, so the form carries its CSRF token and can be submitted
         self.assertContains(response, 'name="csrfmiddlewaretoken"')
 
-    def test_reject_requires_reason(self):
-        """Test reject action requires a reason."""
+    def test_reject_without_a_reason_links_to_the_field_error_and_leaves_the_registration_pending(self):
         self.client.force_login(self.gold_user)
         response = self.client.post(reverse("registration_reject", args=[self.registration.id]), {"reason": ""})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual([str(m) for m in response.context["messages"]], ["Please provide a reason for rejection."])
+        self.assertContains(response, '<a href="#id_reason">Rejection Reason</a>', html=True)
+        self.assertContains(response, 'aria-describedby="id_reason_error"')
+        self.assertContains(
+            response,
+            '<p class="errornote" id="id_reason_error">Please provide a reason for rejection.</p>',
+            html=True,
+        )
         self.assertContains(response, "Test School")
         self.assertContains(response, "test@example.com")
         self.registration.refresh_from_db()

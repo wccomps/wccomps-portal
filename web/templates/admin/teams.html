@@ -1,16 +1,13 @@
 {% extends "admin/ops_base.html" %}
 {% load cotton %}
 {% block title %}
-    Team Management - {{ SITE_NAME }}
+    Teams - {{ SITE_NAME }}
 {% endblock title %}
 {% block admin_content %}
     <div x-data="teamsAdmin">
-        <c-page_header title="Team Management" />
+        <c-page_header title="Teams" />
         {% if request.GET.rebuild %}
-            <c-module>
-                <c-slot name="title">
-                    Discord rebuilds
-                </c-slot>
+            <c-module title="Discord rebuilds">
                 <ul>
                     {% for task in rebuilds %}
                         <li>
@@ -21,13 +18,11 @@
                         <li>No matching rebuild records.</li>
                     {% endfor %}
                 </ul>
-                <a href="{{ request.get_full_path }}">Refresh status</a>
+                <c-link href="{{ request.get_full_path }}">Refresh status</c-link>
             </c-module>
         {% endif %}
-        <c-module>
-            <c-slot name="title">
-                Bulk Actions
-            </c-slot>
+        <details>
+            <summary>Bulk actions</summary>
             <form @submit.prevent="bulkAction"
                   :data-confirm="bulkQuestion"
                   class="d-flex gap-10 items-end flex-wrap p-10">
@@ -56,10 +51,10 @@
                     </select>
                 </c-filter_field>
                 <c-button type="submit" variant="default" ::disabled="loading">
-                    Execute
+                    Apply to teams
                 </c-button>
             </form>
-        </c-module>
+        </details>
         <c-module class="mt-5" filtered="true">
             <c-filter_toolbar form_id="teams-filter"
                               hx_get="{% url 'admin_teams' %}"

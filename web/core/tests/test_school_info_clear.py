@@ -57,9 +57,8 @@ def test_clear_with_no_open_event_keeps_every_assignment(client):
 def test_the_confirm_page_says_what_is_kept_and_removed(client):
     content = client.get(reverse("school_info_clear")).content.decode()
 
-    assert (
-        "Schools and their past-event history are kept; the open event's team assignments are removed with the list."
-    ) in content
+    assert "Schools and their past-event history are kept" in content
+    assert "removes team assignments for the open event" in content
 
 
 def test_clear_is_refused_once_packets_went_out_for_the_open_event(client):

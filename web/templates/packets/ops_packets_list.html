@@ -5,26 +5,19 @@
 {% endblock title %}
 {% block admin_content %}
     <c-page_header title="{% page_title 'packets_list' %}" />
-    <c-module>
-        <c-slot name="toolbar">
-            <c-link href="{% url 'upload_packet' %}" variant="add">Upload New Packet</c-link>
-        </c-slot>
-    </c-module>
-    <c-fieldset heading="Draft Packet">
-        {% if draft_packet %}
-            <div class="status-bar d-flex items-center gap-10 flex-wrap">
+    <c-link href="{% url 'upload_packet' %}" variant="primary">Upload New Packet</c-link>
+    {% if draft_packet %}
+        <c-module title="Draft Packet">
+            <div class="d-flex items-center gap-10 flex-wrap">
+                <c-link href="{% url 'packet_detail' draft_packet.id %}">{{ draft_packet.title }}</c-link>
                 <c-badge variant="{{ draft_packet.status|badge_variant:'packet' }}">
                     {{ draft_packet.get_status_display }}
                 </c-badge>
-                <c-link href="{% url 'packet_detail' draft_packet.id %}">{{ draft_packet.title }}</c-link>
                 <span class="text-muted">{{ draft_packet.filename }} ({{ draft_packet.file_size|filesizeformat }})</span>
             </div>
             {% if draft_packet.notes %}<p class="text-muted text-sm mt-10">{{ draft_packet.notes }}</p>{% endif %}
-        {% else %}
-            <c-empty_state title="No draft packet"
-                           description="Upload a packet to distribute to teams" />
-        {% endif %}
-    </c-fieldset>
+        </c-module>
+    {% endif %}
     <c-module title="History" filtered="true">
         <c-filter_toolbar form_id="packets-history-filter"
                           hx_get="{% url 'packets_list' %}"

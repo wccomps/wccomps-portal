@@ -7,21 +7,17 @@
     <c-page_header title="Remove School Information for Team {{ school_info.team.team_number }}"
                    parent_url="{% url 'school_info' %}"
                    parent_label="Schools" />
-    <c-module>
-        {% if error %}<c-alert variant="error">{{ error }}</c-alert>{% endif %}
-        <c-alert variant="warning">
-            Remove {{ school_info.school_name }} from Team {{ school_info.team.team_number }}? The team leaves the school list and the open event; the school and its past-event history are kept.
-        </c-alert>
-        <c-form>
-            {% csrf_token %}
-            <input type="hidden" name="school" value="{{ school_info.school_id }}">
-            <c-button_row class="mt-20 justify-end">
-                <c-link href="{% url 'school_info_edit' school_info.team.team_number %}"
-                        variant="cancel">Cancel</c-link>
-                <c-button type="submit" variant="danger">
-                    Remove
-                </c-button>
-            </c-button_row>
-        </c-form>
-    </c-module>
+    {% if error %}<c-alert variant="error">{{ error }}</c-alert>{% endif %}
+    <c-alert variant="warning">
+        Remove {{ school_info.school_name }} from Team {{ school_info.team.team_number }}? This removes the team from the school list and the open event, but keeps the school and its past-event history.
+    </c-alert>
+    <c-form>
+        {% csrf_token %}
+        <input type="hidden" name="school" value="{{ school_info.school_id }}">
+        <c-button_row class="mt-20 justify-end">
+            <c-link href="{% url 'school_info_edit' school_info.team.team_number %}"
+                    variant="cancel">Cancel</c-link>
+            <c-button type="submit" variant="danger">Remove</c-button>
+        </c-button_row>
+    </c-form>
 {% endblock admin_content %}

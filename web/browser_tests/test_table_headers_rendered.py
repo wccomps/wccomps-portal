@@ -107,13 +107,8 @@ def test_table_headers_line_up_on_every_page(live_server, pw_browser):
             for name, url in urls:
                 page.goto(live_server.url + url, wait_until="networkidle")
                 # Collapsed sections (e.g. ticket history) hide their tables until opened
-                for toggle in page.query_selector_all('.fieldset-toggle-btn[aria-expanded="false"]'):
+                for toggle in page.query_selector_all("fieldset > details:not([open]) > summary"):
                     toggle.click()
-                # x-collapse animates an opened section's height, ending at auto
-                page.wait_for_function(
-                    "() => [...document.querySelectorAll('[x-collapse]')]"
-                    ".every(el => ['', 'auto'].includes(el.style.height))"
-                )
                 tables = page.evaluate(MEASURE)
                 if any(t["rows"] for t in tables):
                     measured.add(name)

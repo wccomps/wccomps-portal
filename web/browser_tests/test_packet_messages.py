@@ -32,7 +32,7 @@ def test_failed_test_email_shows_a_red_message_that_stays(live_server, pw_browse
             patch("packets.services.EmailMultiAlternatives.send", side_effect=SMTPAuthenticationError(535, b"private")),
         ):
             page.goto(live_server.url + reverse("packet_detail", args=[packet.id]))
-            page.locator("#test-email").fill("gold@example.com")
+            page.get_by_label("Email:", exact=True).fill("gold@example.com")
             with page.expect_response(lambda r: f"/packets/{packet.id}/action/" in r.url):
                 page.get_by_role("button", name="Send Test").click()
 
@@ -65,7 +65,8 @@ def test_complete_distribution_updates_the_real_table_without_resending_unconfir
             PacketDistribution.objects.create(packet=packet, team=team, email_status="unconfirmed")
     context = create_session_context(pw_browser, live_server, gold_team_user)
     page = context.new_page()
-    page.on("dialog", lambda dialog: dialog.accept())
+    questions = []
+    page.once("dialog", lambda dialog: (questions.append(dialog.message), dialog.accept()))
     action = live_server.url + reverse("packet_action", args=[packet.pk])
     try:
         with (
@@ -74,15 +75,19 @@ def test_complete_distribution_updates_the_real_table_without_resending_unconfir
         ):
             page.goto(live_server.url + reverse("packet_detail", args=[packet.pk]))
             page.get_by_text("Released", exact=True).wait_for()
-            assert page.get_by_role("button", name="Resend", exact=True).count() == 1
+            distributions = page.get_by_role("table", name="Distribution status by team")
+            assert distributions.get_by_role("button", name="Resend", exact=True).count() == 1
             with page.expect_response(lambda response: response.url == action):
                 page.get_by_role("button", name="Complete Distribution").click()
+            assert len(questions) == 1 and "known not to have been accepted" in questions[0]
             page.get_by_role("alert").filter(has_text="Emails sent: 1; errors: 0").wait_for()
-            row = page.get_by_role("row").filter(has_text="Team 2")
+            row = distributions.get_by_role("row").filter(has_text="Team 2")
             row.get_by_text("Accepted", exact=True).wait_for()
             assert row.get_by_role("button", name="Resend", exact=True).is_visible()
-            old_row = page.get_by_role("row").filter(has_text="Team 1")
+            old_row = distributions.get_by_role("row").filter(has_text="Team 1")
             assert old_row.get_by_text("Check delivery", exact=True).is_visible()
+            assert page.get_by_text("1 accepted at least once", exact=True).is_visible()
+            assert page.get_by_text("1 unconfirmed", exact=True).is_visible()
 
         submit.assert_called_once()
         assert submit.call_args.args[0].to == ["team2@example.edu"]

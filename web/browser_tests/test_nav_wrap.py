@@ -34,11 +34,9 @@ LAYOUT = """() => {
 }"""
 
 
-@pytest.mark.parametrize(("width", "beside"), [(1600, True), (1280, True), (1100, True), (800, False)])
-def test_an_admins_nav_stays_on_the_page_at_desktop_widths(live_server, pw_browser, width, beside):
-    """An admin sees every section link, the most any role does. From 1100 up the nav sits beside the name and the
-    tools beside the first row of links: another row holds more links, never the tools alone. At 800 the links keep
-    their width and the tools go below them."""
+@pytest.mark.parametrize("width", [1600, 1280, 1100, 800])
+def test_an_admins_nav_stays_on_the_page_at_desktop_widths(live_server, pw_browser, width):
+    """An admin sees every section link. On narrower screens the tools can wrap as a group."""
     context = create_session_context(pw_browser, live_server, role_user("admin"))
     page = context.new_page()
     try:
@@ -51,7 +49,8 @@ def test_an_admins_nav_stays_on_the_page_at_desktop_widths(live_server, pw_brows
         assert layout["tools"] == 4
         assert layout["toolRows"] == 1
         assert layout["nameLines"] == 1
-        assert layout["toolsBesideFirstRow"] == beside
+        if width >= 1100:
+            assert layout["toolsBesideFirstRow"]
     finally:
         context.close()
 

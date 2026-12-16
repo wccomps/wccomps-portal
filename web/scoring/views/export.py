@@ -108,9 +108,12 @@ def _has_delivery_row(event_id: int, team_number: int, school_id: int) -> bool:
 @require_permission("gold_team")
 @require_GET
 @never_cache
+@vary_on_headers("HX-Request")
 def email_scorecards(request: HttpRequest, event_id: int | None = None) -> HttpResponse:
     overview = _overview_for_event(event_id)
     context = _dispatch_context(overview)
+    if event_id is not None and request.headers.get("HX-Request") == "true":
+        return render(request, "scoring/_scorecard_dispatch_status.html", context)
     if event_id is None:
         attempts = ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=OuterRef("pk"))
         earlier = legacy_delivered_recipients().filter(delivery__dispatch__event_id=OuterRef("pk"))
@@ -135,20 +138,6 @@ def email_scorecard(
     if school_id is None or not _has_delivery_row(event_id, team_number, school_id):
         raise Http404("No school delivery history for this team assignment.")
     return _delivery_redirect(event_id, team_number, school_id)
-
-
-@require_permission("gold_team")
-@require_GET
-@never_cache
-@vary_on_headers("HX-Request")
-def scorecard_delivery_status(request: HttpRequest, event_id: int) -> HttpResponse:
-    overview = _overview_for_event(event_id)
-    template = (
-        "scoring/_scorecard_dispatch_status.html"
-        if request.headers.get("HX-Request") == "true"
-        else "scoring/email_scorecards_confirm.html"
-    )
-    return render(request, template, _dispatch_context(overview))
 
 
 def _delivery_redirect(

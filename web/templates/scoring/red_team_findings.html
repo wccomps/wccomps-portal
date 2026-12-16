@@ -21,8 +21,8 @@
             {% if pending_findings or reviewing and is_red_team %}
                 <c-slot name="actions">
                     {% if is_red_team %}
-                        <c-link href="{% url 'scoring:submit_red_score' %}" variant="secondary">Submit Finding</c-link>
-                        <c-link href="{% url 'scoring:ip_pool_list' %}" variant="secondary">IP Pools</c-link>
+                        <c-link href="{% url 'scoring:submit_red_score' %}">Submit Finding</c-link>
+                        <c-link href="{% url 'scoring:ip_pool_list' %}">IP Pools</c-link>
                     {% endif %}
                     {% if pending_findings %}
                         <c-button type="submit" form="bulk-approve-form" variant="primary">
@@ -62,7 +62,6 @@
                        name="search"
                        id="id_search"
                        value="{{ filters.search }}"
-                       placeholder="Search..."
                        aria-label="Search findings">
             </c-filter_field>
         </c-filter_toolbar>

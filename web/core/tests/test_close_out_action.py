@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 from django.test import Client
 from django.urls import reverse
+from django.utils.html import strip_tags
 from registration.models import Event, EventResult, EventRosterLockedError, Season
 from registration.services import SchoolChange, set_team_school
 from registration.tests.shown import close_reviewed_event
@@ -314,14 +315,14 @@ def test_the_page_hides_close_out_while_the_competition_runs(client):
 
 
 def test_with_no_event_open_the_page_asks_for_the_event_and_names_the_season(client):
-    _season()
+    season = _season()
     _team_with_school()
 
     page = _page(client)
 
     assert BUTTON in page
     assert 'id="close_out_name"' in page
-    assert "new event in season <strong>2026</strong>" in page
+    assert f"new event in {season.name}" in strip_tags(page)
 
 
 def test_after_closing_out_the_page_points_at_the_next_import(client):
@@ -361,13 +362,13 @@ def test_the_check_lists_unfinished_work_with_links_and_no_problem(client):
     assert preview["warnings"] == [
         {"text": "3 inject grades are not approved.", "url": reverse("scoring:inject_grades_review")},
         {
-            "text": "No bulk scorecard send is recorded for this event.",
+            "text": "No per-address scorecard history is available for this event.",
             "url": reverse("scoring:email_scorecards"),
         },
     ]
 
 
-def test_missing_bulk_record_does_not_override_the_roster_refusal(client):
+def test_missing_delivery_history_does_not_override_the_roster_refusal(client):
     _open_event()
     _team_with_school()
     team = Team.objects.create(team_number=2, team_name="Unmapped slot", is_active=False)
@@ -377,7 +378,7 @@ def test_missing_bulk_record_does_not_override_the_roster_refusal(client):
     assert "reconcile the inactive scored slots" in preview["problem"]
     assert not preview["preview"]
     assert {warning["text"] for warning in preview["warnings"]} == {
-        "No bulk scorecard send is recorded for this event."
+        "No per-address scorecard history is available for this event."
     }
 
 
@@ -408,10 +409,10 @@ def test_the_page_load_does_not_build_scorecards(client):
     _open_event()
     _team_with_school()
 
-    with patch("registration.close_out_checks.scorecards_fingerprint") as fingerprint:
+    with patch("registration.services.build_scorecard_context") as build_card:
         page = _page(client)
 
-    fingerprint.assert_not_called()
+    build_card.assert_not_called()
     assert BUTTON in page
     assert "Couldn&#x27;t preview Close Out" in page
 

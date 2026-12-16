@@ -39,27 +39,15 @@
                     {% endif %}
                     <div>{{ team.team_name }}</div>
                 </th>
-                <td>
-                    {% if team.school_info %}
-                        {{ team.school_info.school_name }}
-                    {% else %}
-                        Not set
-                    {% endif %}
-                </td>
-                <td>
-                    {% if team.school_info %}
-                        {{ team.school_info.contact_email }}
-                    {% else %}
-                        Not set
-                    {% endif %}
-                </td>
-                <td>
-                    {% if team.school_info %}
-                        {{ team.school_info.secondary_email }}
-                    {% else %}
-                        Not set
-                    {% endif %}
-                </td>
+                {% if team.school_info %}
+                    <td>{{ team.school_info.school_name }}</td>
+                    <td>{{ team.school_info.contact_email }}</td>
+                    <td>{{ team.school_info.secondary_email }}</td>
+                {% else %}
+                    <td>Not set</td>
+                    <td></td>
+                    <td></td>
+                {% endif %}
                 <td>
                     {% if team.school_info %}
                         {{ team.school_info.updated_at|timesince }} ago
@@ -74,11 +62,11 @@
                     {% if filtered %}
                         <c-no_matches items="teams" href="{% url 'school_info' %}" />
                     {% else %}
-                        <c-empty_state title="No teams" description="No teams have been configured yet." />
+                        <c-empty_state title="No teams configured" />
                     {% endif %}
                 </td>
             </tr>
         {% endfor %}
     </c-table>
-    <p class="paginator">{{ teams|length }} team(s)</p>
+    <p class="paginator">{{ teams|length }} team{{ teams|length|pluralize }}</p>
 </div>

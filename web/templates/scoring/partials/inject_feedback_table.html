@@ -87,7 +87,11 @@
                         {% endif %}
                     </td>
                     <td>
-                        <c-button type="submit" form="save-{{ score.id }}">
+                        <c-button type="submit"
+                                  form="save-{{ score.id }}"
+                                  variant="secondary"
+                                  x-show="editing"
+                                  x-cloak>
                             Save
                         </c-button>
                         {% if not score.feedback_approved %}
@@ -108,7 +112,7 @@
                             <c-no_matches items="feedback items" href="{% url 'scoring:review_inject_feedback' %}" />
                         {% else %}
                             <c-empty_state title="No feedback to review"
-                                           description="No approved inject scores have comments yet" />
+                                           description="Feedback on approved grades appears here." />
                         {% endif %}
                     </td>
                 </tr>

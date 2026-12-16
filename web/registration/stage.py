@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cached_property
-from typing import ClassVar
 
 from django.db import OperationalError, connection, transaction
 from django.db.models import Exists, Model, OuterRef, Q, QuerySet
@@ -12,37 +11,11 @@ from packets.models import packets_sent
 from scoring.models import IncidentReport, InjectScore, OrangeTeamScore, RedTeamScore, ServiceDetail, ServiceScore
 
 from core.competition_utils import live_competition_data_exists
-from core.models import AuditLog, CompetitionConfig
+from core.models import CompetitionConfig
 from team.models import Team
 from ticketing.models import Ticket
 
 from .models import Event, EventArchive
-
-# The audit actions Close Out Event and Clear leftover data record: no live data from before either is left
-EVENT_CLOSED_OUT = "event_closed_out"
-LEFTOVER_DATA_CLEARED = "leftover_data_cleared"
-
-
-@dataclass(frozen=True)
-class ScorecardsEmailed:
-    """An Email Scorecards send as its audit entry: the open event's id (None with none open), the teams emailed and
-    failed, and the standings fingerprint."""
-
-    ACTION: ClassVar = "scorecards_emailed"
-
-    event: int | None
-    teams: int
-    failed: int
-    scorecards_hash: str
-
-    @classmethod
-    def sends(cls, event: Event | None) -> QuerySet[AuditLog]:
-        return AuditLog.objects.filter(action=cls.ACTION, details__event=event.pk if event else None)
-
-    @classmethod
-    def latest(cls, event: Event | None) -> ScorecardsEmailed | None:
-        entry = cls.sends(event).order_by("-created_at", "-pk").first()
-        return None if entry is None else cls(**entry.details)
 
 
 class Stage(StrEnum):
@@ -211,22 +184,13 @@ class EventStage:
     archive_problem: str = ""
 
     @cached_property
-    def scorecard_mail_recorded(self) -> bool:
-        """Fall back to a bulk audit entry when there is no per-address history."""
-        if not self.played:
+    def scorecard_coverage_complete(self) -> bool:
+        if not self.played or self.event is None:
             return False
-        event = self.event
-        if event is not None:
-            from scoring.dispatch_coverage import dispatch_coverage
+        from scoring.dispatch_coverage import dispatch_coverage
 
-            if (coverage := dispatch_coverage(event)) is not None:
-                return coverage.complete
-        sends = ScorecardsEmailed.sends(event)
-        if event is None:
-            cleared = AuditLog.objects.filter(action__in=(EVENT_CLOSED_OUT, LEFTOVER_DATA_CLEARED))
-            if (last := cleared.order_by("-created_at").first()) is not None:
-                sends = sends.filter(created_at__gt=last.created_at)
-        return sends.exists()
+        coverage = dispatch_coverage(self.event)
+        return coverage is not None and coverage.complete
 
     @property
     def played(self) -> bool:
@@ -251,7 +215,7 @@ class EventStage:
             case Action.STOP:
                 return not self.running and self.played
             case Action.FINISH:
-                return self.scorecard_mail_recorded
+                return self.scorecard_coverage_complete
             case Action.CLOSE_OUT | Action.CANCEL | Action.CLEAR:
                 return False
 

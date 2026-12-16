@@ -6,14 +6,8 @@
 {% block content %}
     <div id="content-main">
         <c-page_header title="{{ error_title }}" />
-        <c-module>
-            <c-alert variant="error">
-                <p class="m-0">{{ error_message }}</p>
-            </c-alert>
-            <c-button_row class="mt-20">
-                {% url 'oauth_login' as login_url %}
-                <c-link href="{{ retry_url|default:login_url }}" variant="primary">Try again</c-link>
-            </c-button_row>
-        </c-module>
+        <c-alert variant="error">{{ error_message }}</c-alert>
+        {% url 'oauth_login' as login_url %}
+        <c-link href="{{ retry_url|default:login_url }}" variant="primary">Try again</c-link>
     </div>
 {% endblock content %}

@@ -45,22 +45,58 @@ class TestInjectGradingHtmx:
         )
         assert response.status_code == 200
         content = response.content.decode()
-        # Partial should contain the content wrapper
-        assert 'id="inject-grading-content"' in content
-        # Partial should NOT contain full page elements
+        assert content.lstrip().startswith('<div id="inject-grading-content">')
+        assert 'name="points_team_1"' in content
         assert "<title>" not in content
-        assert "c-module" not in content
 
-    def test_regular_request_returns_full_page(self, gold_team_user, mock_quotient_injects, teams_for_grading):
-        """Regular request returns full page with navigation."""
+    @pytest.mark.parametrize("history_restore", [False, True])
+    def test_navigation_returns_full_page(self, gold_team_user, mock_quotient_injects, history_restore):
         client = Client()
         client.force_login(gold_team_user)
-        response = client.get(reverse("scoring:inject_grading"))
+        headers = {"HX-Request": "true", "HX-History-Restore-Request": "true"} if history_restore else {}
+        response = client.get(reverse("scoring:inject_grading"), headers=headers)
+        assert response.status_code == 200
+        assert b"<title>" in response.content
+        assert b'id="inject-select"' in response.content
+
+    @pytest.mark.parametrize(
+        ("selection", "message"),
+        [("2", "Inject no longer available"), ("", None)],
+        ids=["removed-inject", "cleared-selection"],
+    )
+    def test_missing_selection_does_not_show_the_grading_form(
+        self, gold_team_user, mock_quotient_injects, selection, message
+    ):
+        client = Client()
+        client.force_login(gold_team_user)
+        response = client.get(reverse("scoring:inject_grading"), {"inject": selection}, headers={"HX-Request": "true"})
+        assert response.status_code == 200
+        content = response.content.decode().strip()
+        assert content.startswith('<div id="inject-grading-content">')
+        if message is None:
+            assert not content.removeprefix('<div id="inject-grading-content">').removesuffix("</div>").strip()
+        else:
+            assert message in content
+            assert "Save Grades" not in content
+
+    @pytest.mark.parametrize(("injects", "message"), [(None, "Quotient Unavailable"), ([], "No injects")])
+    @pytest.mark.parametrize("htmx", [False, True])
+    def test_unavailable_catalog_preserves_response_shape(
+        self, gold_team_user, mock_quotient_injects, injects, message, htmx
+    ):
+        mock_quotient_injects.get_injects.return_value = injects
+        client = Client()
+        client.force_login(gold_team_user)
+        headers = {"HX-Request": "true"} if htmx else {}
+        response = client.get(reverse("scoring:inject_grading"), {"inject": "1"}, headers=headers)
         assert response.status_code == 200
         content = response.content.decode()
-        # Full page should contain page title and navigation
-        assert "<title>" in content
-        assert "Inject Grading" in content
+        assert message in content
+        assert 'id="inject-grading-content"' in content
+        assert 'id="inject-select"' not in content
+        if htmx:
+            assert content.lstrip().startswith('<div id="inject-grading-content">')
+        assert ("<title>" in content) is not htmx
 
 
 class TestRedTeamFindingsHtmx:
