@@ -197,10 +197,9 @@ def test_resending_to_one_team_for_an_earlier_event_is_refused(gold_team_user, c
             "primary_email": "a@example.edu",
             "review_token": "stale-token",
         },
-        follow=True,
     )
 
-    assert "earlier event" in response.content.decode()
+    assert any("earlier event" in str(message) for message in response.wsgi_request._messages)
     assert PacketDistribution.objects.get(packet=packet).email_status == "failed"
 
 

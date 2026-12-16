@@ -37,12 +37,12 @@ logger = logging.getLogger(__name__)
 NOT_A_DRAFT = "Only a draft packet can be distributed"
 NO_OPEN_EVENT = f"No event is open. {ACTIONS[Action.IMPORT].instruction} Then release the packet."
 EARLIER_EVENT_PACKET = (
-    "This packet belongs to an earlier event and team numbers may have changed. Upload it again as a new "
+    "This packet belongs to an earlier event and team numbers may have changed: upload it again as a new "
     "packet for the open event."
 )
 NO_EVENT_OPEN = (
     "No event is open, so team numbers may have changed since this packet was released. "
-    "Upload the packet again once the next school list is imported."
+    "Upload the packet again once the next event is open and its roster is ready."
 )
 UNRECORDED_EVENT_PACKET = (
     "This packet was released before events were recorded and team numbers may have changed since: "
