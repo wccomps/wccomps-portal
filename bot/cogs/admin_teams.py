@@ -12,11 +12,8 @@ from discord.ext import commands
 from bot.discord_manager import delete_team_infrastructure
 from bot.permissions import permission_check
 from bot.utils import find_team, log_to_ops_channel, send_lines
-from core.authentik_utils import Changed, Refused, reset_team
 from core.models import AuditLog
 from core.services.linking import ADMIN_UNLINK, TEAM_REMOVED, unlink_discord_links, unlink_teams
-from core.team_accounts import SEVERAL_ACCOUNTS
-from core.utils import run_blocking
 from team.models import MAX_TEAMS, DiscordLink, Team
 
 logger = logging.getLogger(__name__)
@@ -163,58 +160,6 @@ class AdminTeamsCog(commands.Cog):
             f"• Removed {', '.join(removed_items) if removed_items else 'nothing'}",
             ephemeral=True,
         )
-
-    @teams_group.command(
-        name="reset",
-        description=(
-            "[ADMIN] Team reset: unlink users, new password, end Authentik and portal sessions, recreate channels"
-        ),
-    )
-    @app_commands.describe(
-        team_number=f"Team number (1-{MAX_TEAMS})",
-        recreate_channels="Whether to recreate Discord channels and role (default: True)",
-    )
-    @app_commands.check(permission_check("admin"))
-    async def admin_reset_team(
-        self,
-        interaction: discord.Interaction,
-        team_number: int,
-        recreate_channels: bool = True,
-    ) -> None:
-        team = await find_team(team_number)
-        if isinstance(team, str):
-            await interaction.response.send_message(team, ephemeral=True)
-            return
-
-        await interaction.response.defer(ephemeral=True)
-
-        if not interaction.guild:
-            await interaction.followup.send("This command must be used in a guild", ephemeral=True)
-            return
-
-        credentials, recreation_queued = await run_blocking(
-            reset_team, team_number, actor=str(interaction.user), recreate_channels=recreate_channels
-        )
-        if credentials == Refused(SEVERAL_ACCOUNTS):
-            await interaction.followup.send(f"Error: {SEVERAL_ACCOUNTS}", ephemeral=True)
-            return
-        if not recreate_channels:
-            channels = "the channels were kept"
-        elif recreation_queued:
-            channels = "the role and channels are being recreated"
-        else:
-            channels = (
-                "recreating the role and channels could not be queued; go to Teams in the portal "
-                "and choose Recreate Discord Channels for this team"
-            )
-        response = f"**Team {team_number} Reset**\n\n{credentials.describe()}; {channels}"
-        match credentials:
-            case Changed(password=password):
-                response += f"\n\n**New Team Password:** `{password}`"
-                response += "\n\nMake sure to securely share this password with the team."
-            case Refused():
-                pass
-        await interaction.followup.send(response, ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:

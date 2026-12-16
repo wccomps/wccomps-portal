@@ -21,7 +21,6 @@ from core.authentik_utils import (
     FollowupFailed,
     Refused,
     SignedOut,
-    Unlinked,
     _reset_credentials,
     generate_blueteam_password,
     reset_team_credentials,
@@ -75,7 +74,7 @@ def test_authentik_reset_leaves_the_account_disabled():
     real.client.patch.assert_not_called()
 
 
-@pytest.mark.parametrize("action", ["unlink_user", "reset"])
+@pytest.mark.parametrize("action", ["unlink_user", "reset_password"])
 def test_web_unlink_queues_a_role_sync_for_the_member(admin_user, manager, action):
     team = Team.objects.create(team_number=8, team_name="Team 08")
     member = User.objects.create(username="member08")
@@ -87,7 +86,16 @@ def test_web_unlink_queues_a_role_sync_for_the_member(admin_user, manager, actio
 
     task = QueuedTask.objects.get(task_type="sync_member_roles")
     assert task.payload == {"discord_id": 4242}
+    assert not QueuedTask.objects.filter(task_type="setup_team_infrastructure").exists()
     assert not DiscordLink.objects.filter(discord_id=4242, is_active=True).exists()
+
+
+def test_stale_team_reset_cannot_rotate_credentials_or_rebuild_discord(admin_client, school_info, manager):
+    response = admin_client.post(reverse("admin_team_action", args=[7]), {"action": "reset"})
+
+    assert response.status_code == 400
+    manager.set_password.assert_not_called()
+    assert not QueuedTask.objects.exists()
 
 
 def test_reset_team_credentials_records_the_password_and_the_sessions_outcome(school_info, manager):
@@ -371,7 +379,7 @@ def test_web_bulk_reset_defaults_to_the_active_teams(admin_user):
         patch("core.authentik_utils.AuthentikManager"),
         patch(
             "core.authentik_utils._reset_credentials",
-            side_effect=lambda _m, n, _actor, _reason, **_kw: Changed(
+            side_effect=lambda _m, n, _actor, **_kw: Changed(
                 f"pw-{n}", sessions_error="HTTP 403" if n == 2 else None, sessions_found=0, followup=SignedOut(0)
             ),
         ) as reset,
@@ -512,7 +520,7 @@ def _bulk_reset(admin_user, results):
     client.force_login(admin_user)
     with (
         patch("core.authentik_utils.AuthentikManager"),
-        patch("core.authentik_utils._reset_credentials", side_effect=lambda _m, n, _actor, _reason, **_kw: results[n]),
+        patch("core.authentik_utils._reset_credentials", side_effect=lambda _m, n, _actor, **_kw: results[n]),
     ):
         return client.post(reverse("admin_competition_action"), {"action": "reset_passwords", "team_numbers": ""})
 
@@ -648,20 +656,13 @@ def test_a_portal_account_holding_the_username_under_another_sub_stays_signed_in
     assert get_user(stale).is_authenticated
 
 
-@pytest.mark.parametrize("team_reset", [False, True])
-def test_a_failed_password_change_leaves_portal_sessions_alone(manager, team_reset):
-    """Only a changed password signs the account out of the portal; Reset Team unlinks the members either way."""
-    from core.authentik_utils import reset_team
-
+def test_a_failed_password_change_leaves_portal_sessions_alone(manager):
     Team.objects.create(team_number=7, team_name="Team 07")
     manager.find_user.return_value = {"pk": 5, "username": "team07", "uid": "sub-07"}
     manager.set_password.side_effect = AuthentikAPIError("Set the password of team07: Server error", 500)
     team = _signed_in("team07", "sub-07")
 
-    if team_reset:
-        reset_team(7, actor="gold-admin", recreate_channels=False)
-    else:
-        reset_team_credentials(7, actor="gold-admin")
+    reset_team_credentials(7, actor="gold-admin")
 
     assert get_user(team).is_authenticated
 
@@ -699,7 +700,8 @@ def test_a_bulk_reset_keeps_every_password_when_a_portal_sign_out_fails(manager)
     assert "team01: could not sign the team account out of the portal or end its Discord links: deadlock" in (
         result.summary()
     )
-    assert result.resets[0][1].followup == FollowupFailed("deadlock")
+    reset = result.resets[0][1]
+    assert isinstance(reset, Changed) and reset.followup == FollowupFailed("deadlock")
 
 
 @pytest.mark.parametrize("bulk", [False, True])
@@ -716,7 +718,8 @@ def test_a_credentials_reset_ends_the_teams_discord_links(manager, bulk):
     if bulk:
         drain(reset_teams_credentials([7], actor="gold-admin"))
     else:
-        assert reset_team_credentials(7, actor="gold-admin").unlinked == 1
+        reset = reset_team_credentials(7, actor="gold-admin")
+        assert isinstance(reset, Changed) and reset.unlinked == 1
 
     assert list(DiscordLink.objects.filter(is_active=True).values_list("discord_id", flat=True)) == [808]
     assert AuditLog.objects.get(action="user_unlinked").details["reason"] == "credentials_reset"
@@ -740,31 +743,6 @@ def test_a_failed_password_change_keeps_the_discord_links(manager, bulk):
     assert DiscordLink.objects.filter(discord_id=707, is_active=True).exists()
 
 
-def test_a_team_reset_unlinks_once_even_when_the_password_change_fails(admin_user, manager):
-    """Reset Team unlinks whatever happens to the password; the reset owns the unlink, so it happens once."""
-    from core.models import AuditLog
-
-    team = Team.objects.create(team_number=8, team_name="Team 08")
-    member = User.objects.create(username="member08")
-    DiscordLink.objects.create(user=member, discord_id=4242, discord_username="m", team=team, is_active=True)
-    manager.set_password.side_effect = AuthentikAPIError("Set the password of team08: Server error", 500)
-    client = Client()
-    client.force_login(admin_user)
-
-    body = client.post(reverse("admin_team_action", args=[8]), {"action": "reset"}).json()
-
-    assert body == {
-        "success": False,
-        "message": (
-            "Team partially reset: the password reset failed: Set the password of team08: Server error; "
-            "unlinked 1 Discord member(s)"
-        ),
-        "members_unlinked": True,
-    }
-    assert [row.details["reason"] for row in AuditLog.objects.filter(action="user_unlinked")] == ["team_reset"]
-    assert AuditLog.objects.get(action="team_reset").details["unlinked_members"] == 1
-
-
 def test_a_reset_locks_the_team_before_ending_its_links(manager):
     """A link committing while the reset waits is seen and ended."""
     from django.db import connection
@@ -778,43 +756,6 @@ def test_a_reset_locks_the_team_before_ending_its_links(manager):
     team_lock = next(i for i, q in enumerate(sql) if 'FROM "team_team"' in q and "FOR NO KEY UPDATE" in q)
     link_read = next(i for i, q in enumerate(sql) if 'FROM "team_discordlink"' in q)
     assert team_lock < link_read
-
-
-def test_reset_team_unlinks_even_when_the_password_change_fails(manager):
-    from core.authentik_utils import reset_team
-
-    team = Team.objects.create(team_number=7, team_name="Team 07")
-    member = User.objects.create(username="member07")
-    DiscordLink.objects.create(user=member, discord_id=707, discord_username="m7", team=team, is_active=True)
-    manager.set_password.side_effect = AuthentikAPIError("Set the password of team07: Server error", 500)
-
-    reset = reset_team(7, actor="gold-admin", recreate_channels=False).credentials
-
-    assert reset == Refused("Set the password of team07: Server error", sessions_found=0, followup=Unlinked(1))
-    assert not QueuedTask.objects.filter(task_type="setup_team_infrastructure").exists()
-    assert QueuedTask.objects.filter(task_type="log_to_channel").count() == 1
-
-
-def test_a_team_reset_whose_unlink_failed_after_a_refused_password_says_why(manager):
-    from django.db import DatabaseError
-
-    from core.authentik_utils import reset_team
-
-    Team.objects.create(team_number=7, team_name="Team 07")
-    manager.set_password.side_effect = AuthentikAPIError("Set the password of team07: Server error", 500)
-
-    with patch("core.authentik_utils.unlink_teams", side_effect=DatabaseError("deadlock detected")):
-        reset = reset_team(7, actor="gold-admin", recreate_channels=False).credentials
-
-    assert reset == Refused(
-        "Set the password of team07: Server error", sessions_found=0, followup=FollowupFailed("deadlock detected")
-    )
-    assert reset.describe() == (
-        "the password reset failed: Set the password of team07: Server error; "
-        "could not end the team's Discord links: deadlock detected"
-    )
-    details = AuditLog.objects.get(action="team_reset").details
-    assert (details["discord_unlinked"], details["followup_error"]) == (0, "deadlock detected")
 
 
 def test_a_database_failure_after_a_password_change_keeps_every_password_and_the_audit_row(manager):
@@ -854,7 +795,7 @@ def test_a_failed_store_is_said(school_info, manager):
         reset = reset_team_credentials(7, actor="gold-admin")
 
     assert "could not store the new password for packet emails: disk full" in reset.describe()
-    assert reset.followup == SignedOut(0)
+    assert isinstance(reset, Changed) and reset.followup == SignedOut(0)
 
 
 def test_a_failed_store_with_no_message_is_named_by_its_error(school_info, manager):
@@ -954,51 +895,6 @@ def test_a_reset_that_left_authentik_sessions_open_is_not_reported_as_a_success(
     assert "an open Authentik session still reaches the team's other Authentik apps" in body["message"]
 
 
-def test_a_team_reset_whose_record_failed_says_the_recreation_was_not_queued(manager):
-    """The recreation is queued with the audit row; the reply must not promise it when that rolled back."""
-    from django.db import DatabaseError
-
-    from core.authentik_utils import reset_team
-
-    Team.objects.create(team_number=7, team_name="Team 07")
-    with patch("core.authentik_utils.AuditLog.objects.create", side_effect=DatabaseError("audit table locked")):
-        result = reset_team(7, actor="gold-admin", recreate_channels=True)
-
-    assert isinstance(result.credentials, Changed)
-    assert result.recreation_queued is False
-    assert not QueuedTask.objects.filter(task_type="setup_team_infrastructure").exists()
-
-
-@pytest.mark.parametrize(
-    ("recreate", "channels"), [(True, "the role and channels are being recreated"), (False, "channels kept")]
-)
-def test_a_team_reset_queues_the_recreation_asked_for_and_records_it(manager, recreate, channels):
-    from core.authentik_utils import reset_team
-    from core.models import AuditLog
-
-    Team.objects.create(team_number=7, team_name="Blue Falcons")
-
-    result = reset_team(7, actor="gold-admin", recreate_channels=recreate)
-
-    assert isinstance(result.credentials, Changed)
-    assert result.recreation_queued is recreate
-    queued = QueuedTask.objects.filter(task_type="setup_team_infrastructure")
-    assert [(t.payload["team_number"], t.payload["recreate"]) for t in queued] == ([(7, True)] if recreate else [])
-    row = AuditLog.objects.get(action="team_reset")
-    assert (row.admin_user, row.target_entity, row.target_id) == ("gold-admin", "team", 7)
-    assert row.details == {
-        "team_name": "Blue Falcons",
-        "unlinked_members": 0,
-        "recreated_channels": recreate,
-        **result.credentials.audit_details(),
-    }
-    notice = AuditLog.objects.get(action=OPS_NOTICE)
-    assert notice.admin_user == "gold-admin"
-    assert notice.details["message"] == (
-        f"Team reset of Blue Falcons by gold-admin: {result.credentials.describe()}; {channels}"
-    )
-
-
 def test_a_bulk_reset_yields_and_audits_each_batch_before_starting_the_next_and_tells_ops_at_the_end(manager):
     """A caller that stops (a crash, a closing reply window) has each batch handed to it; ops hears of the rest."""
     from core.models import AuditLog
@@ -1049,10 +945,10 @@ def test_a_drained_bulk_reset_that_raises_still_tells_ops_of_the_batches_done(ma
     manager.find_user.side_effect = lambda username: {"pk": 9, "username": username, "uid": f"sub-{username}"}
     real = _reset_credentials
 
-    def reset(manager_, number, actor, reason, **kw):
+    def reset(manager_, number, actor, **kw):
         if number == 11:
             raise RuntimeError("Authentik went away")
-        return real(manager_, number, actor, reason, **kw)
+        return real(manager_, number, actor, **kw)
 
     with (
         patch("core.authentik_utils.AuthentikManager") as cls,
@@ -1077,10 +973,10 @@ def test_a_batch_that_raises_partway_reports_the_teams_it_reset_as_lost(manager,
     real = _reset_credentials
     fails_at = teams
 
-    def reset(manager_, number, actor, reason, **kw):
+    def reset(manager_, number, actor, **kw):
         if number == fails_at:
             raise RuntimeError("Authentik went away")
-        return real(manager_, number, actor, reason, **kw)
+        return real(manager_, number, actor, **kw)
 
     with (
         patch("core.authentik_utils.AuthentikManager") as cls,
@@ -1124,10 +1020,10 @@ def test_a_batch_that_raises_partway_audits_the_resets_it_made(manager):
     manager.find_user.side_effect = lambda username: {"pk": 9, "username": username, "uid": f"sub-{username}"}
     real = _reset_credentials
 
-    def reset(manager_, number, actor, reason, **kw):
+    def reset(manager_, number, actor, **kw):
         if number == 3:
             raise RuntimeError("Authentik went away")
-        return real(manager_, number, actor, reason, **kw)
+        return real(manager_, number, actor, **kw)
 
     with (
         patch("core.authentik_utils.AuthentikManager") as cls,
@@ -1175,7 +1071,7 @@ def test_a_web_reset_that_raises_lists_every_earlier_batch_as_never_handed_over(
     client = Client()
     client.force_login(admin_user)
 
-    def reset(_manager, number, _actor, _reason, **_kw):
+    def reset(_manager, number, _actor, **_kw):
         if number == 11:
             raise RuntimeError("Authentik went away")
         return Changed(f"pw-{number}", sessions_found=0, followup=SignedOut(0))

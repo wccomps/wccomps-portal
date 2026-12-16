@@ -1,12 +1,9 @@
 """A fetch-posting page asks its question through data-confirm: a button's (or a form's) question is asked before its
 Alpine handler posts, as written or as bound from the page's state, and an answer of no posts nothing."""
 
-from unittest.mock import patch
-
 import pytest
 from django.urls import reverse
 
-from core.authentik_utils import Changed, SignedOut, TeamReset
 from core.models import QueuedTask
 from core.queued_tasks import SetupTeamInfrastructure
 from core.tests.roles import role_user
@@ -109,34 +106,6 @@ def test_bulk_deactivation_and_detail_activation_update_the_selected_teams(team_
     assert result.value.ok
     page.get_by_role("button", name="Deactivate Team").wait_for()
     assert list(Team.objects.filter(is_active=True).values_list("team_number", flat=True)) == [8, 10]
-
-
-@pytest.mark.parametrize("discord_configured", [True, False])
-def test_reset_team_confirmation_warns_about_discord_deletion_when_enabled(team_page, settings, discord_configured):
-    page, posts = team_page
-    if not discord_configured:
-        settings.DISCORD_BOT_TOKEN = ""
-        page.reload()
-    questions: list[str] = []
-
-    def accept(dialog):
-        questions.append(dialog.message)
-        dialog.accept()
-
-    page.on("dialog", accept)
-    with (
-        patch(
-            "core.admin_views.teams.reset_team",
-            return_value=TeamReset(Changed("Team-Pass-7!", sessions_found=0, followup=SignedOut(1)), True),
-        ),
-        page.expect_response(lambda r: r.url.endswith("/action/")),
-    ):
-        page.get_by_role("button", name="Reset Team").click()
-    (question,) = questions
-    assert question.startswith("Reset this team?")
-    assert ("replaces the team's Discord role and channels" in question) == discord_configured
-    assert ("Existing messages and ticket threads will be lost" in question) == discord_configured
-    assert len(posts) == 1
 
 
 def test_a_form_question_follows_what_the_form_holds(live_server, pw_browser):

@@ -60,7 +60,7 @@ def team() -> Team:
 
 
 def _unlink(team: Team) -> Callable[[], object]:
-    return lambda: unlink_teams(Team.objects.filter(pk=team.pk), "gold-admin", "team_reset")
+    return lambda: unlink_teams(Team.objects.filter(pk=team.pk), "gold-admin", linking.CREDENTIALS_RESET)
 
 
 def test_a_wipe_started_while_an_unlink_holds_the_team_waits_for_it(team):

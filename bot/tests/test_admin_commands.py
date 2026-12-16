@@ -58,7 +58,7 @@ class TestAdminCommands:
             patch("core.authentik_utils.AuthentikManager"),
             patch(
                 "core.authentik_utils._reset_credentials",
-                side_effect=lambda _m, n, _actor, _reason, **_kw: Changed(
+                side_effect=lambda _m, n, _actor, **_kw: Changed(
                     f"pw-{n}",
                     sessions_error="HTTP 403" if n == 2 else None,
                     sessions_found=None if n == 3 else 0,
@@ -98,9 +98,7 @@ class TestAdminCommands:
         callback = AdminCompetitionCog.admin_reset_blueteam_passwords.callback
         with (
             patch("core.authentik_utils.AuthentikManager"),
-            patch(
-                "core.authentik_utils._reset_credentials", side_effect=lambda _m, n, _actor, _reason, **_kw: results[n]
-            ),
+            patch("core.authentik_utils._reset_credentials", side_effect=lambda _m, n, _actor, **_kw: results[n]),
             patch_globals(callback, {"settings": MagicMock(AUTHENTIK_TOKEN="t")}),
         ):
             cog = AdminCompetitionCog(mock_bot)
@@ -125,7 +123,7 @@ class TestAdminCommands:
             patch("core.authentik_utils.AuthentikManager"),
             patch(
                 "core.authentik_utils._reset_credentials",
-                side_effect=lambda _m, n, _actor, _reason, **_kw: (
+                side_effect=lambda _m, n, _actor, **_kw: (
                     Refused(f"failure {n} " + "x" * 80)
                     if n % 2
                     else Changed(f"pw-{n}", sessions_found=0, followup=SignedOut(0))
@@ -150,7 +148,7 @@ class TestAdminCommands:
         """A bulk reset cut short (a crash, a restart) has handed over every password it changed but one batch's."""
         mock_interaction.user.id = mock_admin_user._discord_id
 
-        def reset(_manager: Any, number: int, _actor: str, _reason: str, **_kw: Any) -> CredentialReset:
+        def reset(_manager: Any, number: int, _actor: str, **_kw: Any) -> CredentialReset:
             if number == 11:
                 raise RuntimeError("bot stopped")
             return Changed(f"pw-{number}", sessions_found=0, followup=SignedOut(0))
@@ -185,7 +183,7 @@ class TestAdminCommands:
         clock = [discord.utils.utcnow()]
         mock_interaction.created_at = clock[0] - timedelta(minutes=started_minutes_ago)
 
-        def reset_one(_manager: Any, number: int, _actor: str, _reason: str, **_kw: Any) -> CredentialReset:
+        def reset_one(_manager: Any, number: int, _actor: str, **_kw: Any) -> CredentialReset:
             clock[0] += timedelta(seconds=20)
             return Changed(f"pw-{number}", sessions_found=0, followup=SignedOut(0))
 
@@ -224,9 +222,7 @@ class TestAdminCommands:
             patch("core.authentik_utils.AuthentikManager"),
             patch(
                 "core.authentik_utils._reset_credentials",
-                side_effect=lambda _m, n, _actor, _reason, **_kw: Changed(
-                    f"pw-{n}", sessions_found=0, followup=SignedOut(0)
-                ),
+                side_effect=lambda _m, n, _actor, **_kw: Changed(f"pw-{n}", sessions_found=0, followup=SignedOut(0)),
             ),
             patch_globals(callback, {"settings": MagicMock(AUTHENTIK_TOKEN="t")}),
             pytest.raises(discord.HTTPException),
@@ -283,15 +279,14 @@ class TestAdminCommands:
         mock_interaction.response.send_message.assert_not_called()
         assert "not found" in mock_interaction.followup.send.call_args.args[0]
 
-    @pytest.mark.parametrize("command", ["admin_remove_team", "admin_reset_team"])
     @pytest.mark.parametrize(("number", "answer"), [(51, "between 1 and 50"), (49, "Team 49 not found")])
-    async def test_team_commands_answer_a_bad_or_missing_team_first(
-        self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any, command: str, number: int, answer: str
+    async def test_remove_team_answers_a_bad_or_missing_team_first(
+        self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any, number: int, answer: str
     ) -> None:
         mock_interaction.user.id = mock_admin_user._discord_id
         cog = AdminTeamsCog(mock_bot)
 
-        await getattr(AdminTeamsCog, command).callback(cog, mock_interaction, team_number=number)
+        await AdminTeamsCog.admin_remove_team.callback(cog, mock_interaction, team_number=number)
 
         mock_interaction.response.defer.assert_not_called()
         assert answer in mock_interaction.response.send_message.call_args.args[0]
@@ -719,18 +714,3 @@ class TestAdminCommands:
 
         assert (await Team.objects.aget(team_number=9)).ticket_counter == 0
         assert "Reset 1 team counters" in mock_interaction.edit_original_response.call_args.kwargs["content"]
-
-    async def test_reset_sends_ops_to_the_portal_if_recreation_was_not_queued(
-        self, mock_interaction: Any, mock_bot: Any
-    ) -> None:
-        from core.authentik_utils import Refused, TeamReset
-
-        await Team.objects.acreate(team_number=20, team_name="Team 20")
-        callback = AdminTeamsCog.admin_reset_team.callback
-        with patch_globals(callback, {"reset_team": MagicMock(return_value=TeamReset(Refused("Failed"), False))}):
-            await callback(AdminTeamsCog(mock_bot), mock_interaction, team_number=20)
-
-        message = mock_interaction.followup.send.call_args.args[0]
-        assert "could not be queued" in message
-        assert "Teams in the portal" in message
-        assert "Recreate Discord Channels" in message
