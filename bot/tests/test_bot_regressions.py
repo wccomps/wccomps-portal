@@ -6,7 +6,6 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 from bot.cogs.admin_competition import AdminCompetitionCog
-from bot.cogs.admin_teams import AdminTeamsCog
 from bot.cogs.admin_tickets import AdminTicketsCog
 from bot.cogs.help_panels import TeamHelpView, TicketButton
 from bot.cogs.ticketing import TicketingCog
@@ -232,19 +231,18 @@ def test_a_ticket_number_option_is_as_long_as_the_column(name: str) -> None:
     assert param.max_value == Ticket._meta.get_field("ticket_number").max_length
 
 
-ACTIVATE = Command(AdminTeamsCog, AdminTeamsCog.admin_activate_teams.callback, may("admin"))
 RESET_PASSWORDS = Command(
     AdminCompetitionCog, AdminCompetitionCog.admin_reset_blueteam_passwords.callback, may("gold_team")
 )
 REOPEN = Command(AdminTicketsCog, AdminTicketsCog.admin_ticket_reopen.callback, may("ticketing_admin"))
 
 
-@example(teams="1," + "x" * 3000)
+@example(team_numbers="1," + "x" * 3000)
 @views_profile()
-@given(teams=option_text(2000, 6000))
-def test_a_team_range_error_repeats_only_the_start_of_the_range(bot_world: World, teams: str) -> None:
+@given(team_numbers=option_text(2000, 6000))
+def test_a_team_range_error_repeats_only_the_start_of_the_range(bot_world: World, team_numbers: str) -> None:
     """parse_team_range's error repeated the whole part it couldn't read, and the reply went past 2000 characters."""
-    drive(ACTIVATE, bot_world, Chosen({"role": "admin", "teams": teams}))
+    drive(RESET_PASSWORDS, bot_world, Chosen({"role": "admin", "team_numbers": team_numbers}))
 
 
 @example(team_numbers=" ")
@@ -290,8 +288,6 @@ def test_a_thread_attachment_is_stored_as_a_web_upload_is(
 
 DASHBOARD = Item("button", DashboardControlView.sort_created, dashboard_view, may("ticketing_support"))
 TICKET_LIST = Command(AdminTicketsCog, AdminTicketsCog.admin_ticket_list.callback, may("ticketing_support"))
-TEAM_LIST = Command(AdminTeamsCog, AdminTeamsCog.admin_teams.callback, may("admin"))
-TEAM_INFO = Command(AdminTeamsCog, AdminTeamsCog.admin_team_info.callback, may("admin"))
 
 
 def long_tickets(text: str, count: int) -> Chosen:
@@ -314,30 +310,6 @@ def test_the_ticket_list_fits_one_embed(bot_world: World, text: str, count: int)
     """/tickets list named each field with the ticket's title (up to 255 characters, past the 256 a field name
     takes with the number) and added 25 of them, past the 6000 characters an embed takes."""
     drive(TICKET_LIST, bot_world, Chosen({**long_tickets(text, count).values, "role": "admin", "status": "all"}))
-
-
-@example(name="n" * 100)
-@views_profile()
-@given(name=stored_text(100).filter(str.strip))
-def test_the_team_list_fits_one_embed(bot_world: World, name: str) -> None:
-    """/teams list put up to 25 teams in one field, past the 1024 characters a field takes with long names."""
-    from team.models import Team
-
-    with rolled_back():
-        Team.objects.bulk_create(Team(team_number=n, team_name=name) for n in range(4, 26))
-        drive(TEAM_LIST, bot_world, Chosen({"role": "admin"}))
-
-
-@example(group="")
-@views_profile()
-@given(group=st.sampled_from(("", " ")))
-def test_team_info_shows_a_team_without_an_authentik_group(bot_world: World, group: str) -> None:
-    """/teams info showed the Authentik group as a field even when blank, which Discord refuses."""
-    from team.models import Team
-
-    with rolled_back():
-        Team.objects.filter(team_number=1).update(authentik_group=group)
-        drive(TEAM_INFO, bot_world, Chosen({"role": "admin", "team_number": 1}))
 
 
 @example(hostname=" \u2029", text="x" * 5000)

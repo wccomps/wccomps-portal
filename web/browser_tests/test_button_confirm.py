@@ -84,6 +84,30 @@ def test_recreate_from_either_page_queues_the_confirmed_teams(team_page, live_se
         page.get_by_text("Team 9: Completed").wait_for()
 
 
+def test_bulk_deactivation_and_detail_activation_update_the_selected_teams(team_page, live_server):
+    page, _ = team_page
+    Team.objects.create(team_number=9, team_name="Team 09")
+    Team.objects.create(team_number=10, team_name="Team 10")
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.goto(live_server.url + reverse("admin_teams"))
+    page.get_by_text("Bulk actions", exact=True).click()
+    page.get_by_label("Team Numbers").fill("8-9")
+    page.get_by_label("Action", exact=True).select_option(label="Deactivate")
+    with page.expect_response(lambda r: r.url.endswith("/teams/bulk/")) as result:
+        page.get_by_role("button", name="Apply to teams").click()
+    assert result.value.ok
+    assert list(Team.objects.filter(is_active=True).values_list("team_number", flat=True)) == [10]
+    team_link = page.get_by_role("link", name="8", exact=True)
+    row = page.get_by_role("row").filter(has=team_link)
+    row.get_by_text("Inactive", exact=True).wait_for()
+    team_link.click()
+    with page.expect_response(lambda r: r.url.endswith("/action/")) as result:
+        page.get_by_role("button", name="Activate Team").click()
+    assert result.value.ok
+    page.get_by_role("button", name="Deactivate Team").wait_for()
+    assert list(Team.objects.filter(is_active=True).values_list("team_number", flat=True)) == [8, 10]
+
+
 def test_a_form_question_follows_what_the_form_holds(live_server, pw_browser):
     context = create_session_context(pw_browser, live_server, role_user("admin"))
     page = context.new_page()

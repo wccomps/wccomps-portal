@@ -129,11 +129,7 @@ CASES: list[BotCase] = [
     ),
     Command(AdminCompetitionCog, AdminCompetitionCog.admin_start_competition.callback, ADMIN),
     Command(AdminCompetitionCog, AdminCompetitionCog.admin_stop_competition.callback, ADMIN),
-    Command(AdminTeamsCog, AdminTeamsCog.admin_activate_teams.callback, ADMIN, {"teams": lambda w: team_ranges()}),
-    Command(AdminTeamsCog, AdminTeamsCog.admin_deactivate_teams.callback, ADMIN, {"teams": lambda w: team_ranges()}),
     Command(AdminTeamsCog, AdminTeamsCog.admin_remove_team.callback, ADMIN, {"team_number": teams}),
-    Command(AdminTeamsCog, AdminTeamsCog.admin_team_info.callback, ADMIN, {"team_number": teams}),
-    Command(AdminTeamsCog, AdminTeamsCog.admin_teams.callback, ADMIN),
     Command(AdminTeamsCog, AdminTeamsCog.admin_unlink.callback, ADMIN, {"users": mentions_of}),
     Command(
         AdminTicketsCog,
