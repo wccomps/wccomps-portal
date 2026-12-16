@@ -8,7 +8,6 @@ from unittest.mock import patch
 import pytest
 from hypothesis import strategies as st
 from scoring.forms import (
-    ApproveInjectFeedbackForm,
     IncidentMatchForm,
     IncidentReportForm,
     InjectGradingForm,
@@ -109,8 +108,8 @@ def _scores(w: World) -> ExitStack:
     return stack
 
 
-def _feedback(form: Any) -> Any:
-    return lambda w: form_fields(form, {"score_id": st.sampled_from([str(g) for g in w.ids("grade_id")])})
+def _feedback(w: World) -> Any:
+    return form_fields(SaveInjectFeedbackForm(), {"score_id": st.sampled_from([str(g) for g in w.ids("grade_id")])})
 
 
 EXPORTS = [
@@ -190,15 +189,7 @@ CASES = [
     ViewCase("scoring:match_incident", GOLD_WHITE, post=_match),
     ViewCase("scoring:review_orange", may("orange_team"), query=_filters),
     ViewCase("scoring:review_inject_feedback", GOLD_WHITE, query=_filters),
-    ViewCase(
-        "scoring:save_inject_feedback", GOLD_WHITE, post=_feedback(SaveInjectFeedbackForm()), idempotent=(InjectScore,)
-    ),
-    ViewCase(
-        "scoring:approve_inject_feedback",
-        may("gold_team", "white_team_lead"),
-        post=_feedback(ApproveInjectFeedbackForm()),
-        idempotent=(InjectScore,),
-    ),
+    ViewCase("scoring:save_inject_feedback", GOLD_WHITE, post=_feedback, idempotent=(InjectScore,)),
     ViewCase(
         "scoring:bulk_approve_inject_feedback",
         may("gold_team", "white_team_lead"),

@@ -8,6 +8,39 @@ from .conftest import create_session_context
 pytestmark = [pytest.mark.browser, pytest.mark.django_db(transaction=True)]
 
 
+def test_approve_ignores_other_checked_assignments(live_server, pw_browser):
+    from orange_team.models import OrangeAssignment, OrangeCheck
+
+    from team.models import Team
+
+    user = role_user("gold_team")
+    check = OrangeCheck.objects.create(title="Phones", max_points=10)
+    first, other = (
+        OrangeAssignment.objects.create(
+            orange_check=check,
+            team=Team.objects.create(team_number=n, team_name=f"Team {n}"),
+            user=user,
+            status="submitted",
+            score=5,
+        )
+        for n in (1, 2)
+    )
+    context = create_session_context(pw_browser, live_server, user)
+    try:
+        page = context.new_page()
+        page.goto(f"{live_server.url}/orange-team/review/")
+        page.get_by_label(f"Select assignment #{other.pk}", exact=True).check()
+        row = page.get_by_role("row").filter(has=page.get_by_label(f"Select assignment #{first.pk}", exact=True))
+        page.once("dialog", lambda dialog: dialog.accept())
+        with page.expect_navigation():
+            row.get_by_role("button", name="Approve", exact=True).click()
+        first.refresh_from_db()
+        other.refresh_from_db()
+        assert (first.status, other.status) == ("approved", "submitted")
+    finally:
+        context.close()
+
+
 def test_remove_first_criterion_and_save(live_server, pw_browser):
     from orange_team.models import OrangeAssignment, OrangeAssignmentResult, OrangeCheck, OrangeCheckCriterion
 

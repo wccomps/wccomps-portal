@@ -18,7 +18,7 @@ from core.auth_utils import has_permission, require_permission
 from core.utils import by_approval, by_team, chosen_team, list_filters, requested_sort, stable_order, team_numbers
 from team.models import Team
 
-from ..forms import ApproveInjectFeedbackForm, InjectGradingForm, SaveInjectFeedbackForm
+from ..forms import InjectGradingForm, SaveInjectFeedbackForm
 from ..models import InjectScore
 from ..school_binding import school_binding
 
@@ -335,29 +335,6 @@ def save_inject_feedback(request: HttpRequest) -> HttpResponse:
     if _edit_feedback(score, form, "feedback", cast(User, request.user)):
         score.save(update_fields=["feedback", "feedback_approved", "feedback_approved_by"])
         messages.success(request, f"Saved feedback for {score.inject_name}, Team {score.team.team_number}")
-    return redirect("scoring:review_inject_feedback")
-
-
-@require_permission(
-    "gold_team", "white_team_lead", error_message="Only Gold Team or White Team Leads can approve inject feedback"
-)
-@transaction.atomic
-@require_http_methods(["POST"])
-def approve_inject_feedback(request: HttpRequest) -> HttpResponse:
-    user = cast(User, request.user)
-
-    form = ApproveInjectFeedbackForm(request.POST)
-    if not form.is_valid():
-        messages.warning(request, "No score specified")
-        return redirect("scoring:review_inject_feedback")
-
-    score_id = form.cleaned_data["score_id"]
-    score = locked_score(score_id)
-    score.feedback_approved = True
-    score.feedback_approved_by = user
-    score.save(update_fields=["feedback_approved", "feedback_approved_by"])
-
-    messages.success(request, f"Approved feedback for {score.inject_name}, Team {score.team.team_number}")
     return redirect("scoring:review_inject_feedback")
 
 

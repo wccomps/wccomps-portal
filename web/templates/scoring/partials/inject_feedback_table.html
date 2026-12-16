@@ -1,5 +1,10 @@
 {% load cotton %}
 <div id="inject-feedback-content">
+    <c-form id="row-approve-form"
+            action="{% url 'scoring:bulk_approve_inject_feedback' %}"
+            hidden>
+        {% csrf_token %}
+    </c-form>
     <c-form id="bulk-approve-form"
             action="{% url 'scoring:bulk_approve_inject_feedback' %}"
             x-data="feedbackBulkSelect"
@@ -96,7 +101,9 @@
                         </c-button>
                         {% if not score.feedback_approved %}
                             <c-button type="submit"
-                                      form="approve-{{ score.id }}"
+                                      form="row-approve-form"
+                                      name="score_ids"
+                                      value="{{ score.id }}"
                                       variant="primary"
                                       ::disabled="dirty"
                                       ::title="approveHint">
@@ -127,13 +134,5 @@
             <input type="hidden" name="score_id" value="{{ score.id }}">
             <input type="hidden" name="loaded_feedback" value="{{ score.feedback }}">
         </c-form>
-        {% if not score.feedback_approved %}
-            <c-form id="approve-{{ score.id }}"
-                    action="{% url 'scoring:approve_inject_feedback' %}"
-                    hidden>
-                {% csrf_token %}
-                <input type="hidden" name="score_id" value="{{ score.id }}">
-            </c-form>
-        {% endif %}
     {% endfor %}
 </div>

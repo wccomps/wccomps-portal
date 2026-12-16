@@ -60,8 +60,8 @@ def test_cutover_keeps_historical_scores_without_assuming_where_they_came_from(c
 
         replacement = check.assignments.create(team=orphan_team, user=grader, status="submitted", score=5)
         client.force_login(grader)
-        url = f"/orange-team/assignments/{replacement.pk}/approve/"
-        assert client.post(url).status_code == 302
+        url = reverse("orange_team:assignment_bulk_approve")
+        assert client.post(url, {"assignment_ids": [replacement.pk]}).status_code == 302
         replacement.refresh_from_db()
         assert replacement.status == "submitted"
         assert _scorecard_context(3)["orange_total"] == 6
@@ -83,7 +83,7 @@ def test_cutover_keeps_historical_scores_without_assuming_where_they_came_from(c
         orphan.refresh_from_db()
         assert orphan.independent_adjustment and orphan.submitted_by is None
         client.force_login(grader)
-        assert client.post(url).status_code == 302
+        assert client.post(url, {"assignment_ids": [replacement.pk]}).status_code == 302
         assert _scorecard_context(3)["orange_total"] == 11
 
         OrangeAssignment.objects.filter(pk=pending.pk).update(status="approved")

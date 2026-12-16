@@ -430,10 +430,6 @@ class SaveInjectFeedbackForm(forms.Form):
     loaded_feedback = forms.CharField(required=False, widget=forms.HiddenInput)
 
 
-class ApproveInjectFeedbackForm(forms.Form):
-    score_id = forms.IntegerField()
-
-
 class ScorecardDispatchForm(forms.Form):
     roster_token = forms.CharField(widget=forms.HiddenInput)
     event_id = forms.IntegerField(min_value=1, widget=forms.HiddenInput)

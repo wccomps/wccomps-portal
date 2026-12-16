@@ -83,6 +83,21 @@ def test_a_stale_grid_changes_points_without_replacing_reviewed_feedback(page, s
     assert score.feedback_approved and score.feedback_approved_by_id == reviewer
 
 
+def test_approve_ignores_other_checked_rows(page, score):
+    from scoring.models import InjectScore
+
+    other = InjectScore.objects.create(
+        team=score.team, inject_id="2", inject_name="Inject 2", points_awarded=5, feedback="Other", is_approved=True
+    )
+    page.reload()
+    page.get_by_label("Select Inject 2 Team 1").check()
+    with page.expect_navigation():
+        page.get_by_role("row").filter(has_text="Good work").get_by_role("button", name="Approve", exact=True).click()
+    score.refresh_from_db()
+    other.refresh_from_db()
+    assert score.feedback_approved and not other.feedback_approved
+
+
 def test_approve_is_disabled_while_the_edit_is_unsaved(page):
     approve = page.get_by_role("button", name="Approve", exact=True)
     assert approve.is_enabled()

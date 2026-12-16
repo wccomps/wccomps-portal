@@ -53,7 +53,6 @@ from registration.forms import (
 from registration.models import Event, School, Season, TeamRegistration, collapse_whitespace, normalize_school_name
 from registration.services import SchoolChange, SchoolTakenError, event_revision, set_team_school
 from scoring.forms import (
-    ApproveInjectFeedbackForm,
     IncidentMatchForm,
     IncidentReportForm,
     InjectGradingForm,
@@ -675,9 +674,6 @@ CASES = [
         SaveInjectFeedbackForm,
         hints=lambda w: {"score_id": st.just(str(w.grade.pk))},
         use=posts_to(lambda w: reverse("scoring:save_inject_feedback")),
-    ),
-    FormCase(
-        ApproveInjectFeedbackForm, use=lambda w, f: InjectScore.objects.filter(pk=f.cleaned_data["score_id"]).exists()
     ),
     FormCase(
         ScorecardDispatchForm,

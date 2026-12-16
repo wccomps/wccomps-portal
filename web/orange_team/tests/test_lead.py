@@ -39,7 +39,7 @@ class TestAssignmentApprove:
         )
         client = Client()
         client.force_login(User.objects.get(username="gold1"))
-        response = client.post(f"/orange-team/assignments/{assignment.pk}/approve/")
+        response = client.post("/orange-team/assignments/bulk-approve/", {"assignment_ids": [assignment.pk]})
         assert response.status_code == 302
         assignment.refresh_from_db()
         assert assignment.status == "approved"
@@ -64,7 +64,7 @@ class TestAssignmentApprove:
         )
         client = Client()
         client.force_login(User.objects.get(username="orange1"))
-        response = client.post(f"/orange-team/assignments/{assignment.pk}/approve/")
+        response = client.post("/orange-team/assignments/bulk-approve/", {"assignment_ids": [assignment.pk]})
         assert response.status_code == 403
         assignment.refresh_from_db()
         assert assignment.status == "submitted"  # unchanged
@@ -116,12 +116,8 @@ def test_approval_refuses_submitted_work_for_an_omitted_slot(
     )
     client.force_login(gold_team_user)
 
-    if bulk:
-        response = client.post(
-            "/orange-team/assignments/bulk-approve/", {"assignment_ids": [stale.pk, valid.pk]}, follow=True
-        )
-    else:
-        response = client.post(f"/orange-team/assignments/{stale.pk}/approve/", follow=True)
+    ids = [stale.pk, valid.pk] if bulk else [stale.pk]
+    response = client.post("/orange-team/assignments/bulk-approve/", {"assignment_ids": ids}, follow=True)
 
     assert b"no school in the locked event roster" in response.content
     stale.refresh_from_db()

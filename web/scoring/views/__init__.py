@@ -24,7 +24,6 @@ from .incidents import (
     view_incident_report,
 )
 from .injects import (
-    approve_inject_feedback,
     bulk_approve_inject_feedback,
     inject_grades_bulk_approve,
     inject_grades_review,
@@ -81,7 +80,6 @@ __all__ = [
     "inject_grades_bulk_approve",
     "review_inject_feedback",
     "save_inject_feedback",
-    "approve_inject_feedback",
     "bulk_approve_inject_feedback",
     "scoring_config",
     "sync_scores",
