@@ -35,7 +35,6 @@ urlpatterns = [
     path("orange/", views.review_orange, name="review_orange"),
     path("gold-team/inject-feedback/", views.review_inject_feedback, name="review_inject_feedback"),
     path("gold-team/inject-feedback/save/", views.save_inject_feedback, name="save_inject_feedback"),
-    path("gold-team/inject-feedback/approve/", views.approve_inject_feedback, name="approve_inject_feedback"),
     path(
         "gold-team/inject-feedback/bulk-approve/",
         views.bulk_approve_inject_feedback,

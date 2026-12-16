@@ -71,7 +71,7 @@ def test_edit_recomputes_started_scores(gold_team_user, current_event, graded_ch
     assignment.save()
     client = Client()
     client.force_login(gold_team_user)
-    client.post(f"/orange-team/assignments/{assignment.pk}/approve/")
+    client.post("/orange-team/assignments/bulk-approve/", {"assignment_ids": [assignment.pk]})
     assert _scorecard_context(assignment.team.team_number)["orange_total"] == 8
 
     team2 = Team.objects.create(team_number=5, team_name="Team 05")

@@ -659,30 +659,6 @@ def followup_dismiss(request: HttpRequest, followup_id: int) -> HttpResponse:
 
 @require_permission("orange_team_lead", error_message="Only leads can approve assignments")
 @require_POST
-def assignment_approve(request: HttpRequest, assignment_id: int) -> HttpResponse:
-    user = cast(User, request.user)
-    # Locked so a double submit or a racing reject can't act on the same submission twice.
-    with scoring_roster() as roster:
-        if roster is None:
-            messages.error(request, SCHOOL_LIST_BUSY)
-            return redirect("orange_team:review_queue")
-        assignment = get_object_or_404(
-            OrangeAssignment.objects.select_for_update(of=("self",)).select_related("orange_check", "team"),
-            pk=assignment_id,
-        )
-        if problem := roster.approve_assignment(assignment, user):
-            messages.error(request, problem)
-            return redirect("orange_team:review_queue")
-
-    messages.success(
-        request,
-        f"Approved: {assignment.orange_check.title} for Team {assignment.team.team_number} ({assignment.score} pts)",
-    )
-    return redirect("orange_team:review_queue")
-
-
-@require_permission("orange_team_lead", error_message="Only leads can approve assignments")
-@require_POST
 def assignment_bulk_approve(request: HttpRequest) -> HttpResponse:
     user = cast(User, request.user)
     with scoring_roster() as roster:

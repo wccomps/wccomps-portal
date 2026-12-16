@@ -59,7 +59,6 @@ NAV_MAPPING: dict[str, tuple[str, str]] = {
     "check_assign": ("orange", "checks"),
     "assignment_save": ("orange", "dashboard"),
     "assignment_submit": ("orange", "dashboard"),
-    "assignment_approve": ("orange", "review"),
     "assignment_reject": ("orange", "review"),
     "export_scores": ("orange", "review"),
     "followup_create": ("orange", "dashboard"),

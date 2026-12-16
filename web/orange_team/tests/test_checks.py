@@ -318,7 +318,7 @@ class TestCheckDelete:
 
         client = Client()
         client.force_login(User.objects.get(username="gold1"))
-        client.post(f"/orange-team/assignments/{assignment.pk}/approve/")
+        client.post("/orange-team/assignments/bulk-approve/", {"assignment_ids": [assignment.pk]})
         assert OrangeAssignment.objects.published().filter(pk=assignment.pk).exists()
         response = client.post(f"/orange-team/checks/{check.pk}/delete/")
 

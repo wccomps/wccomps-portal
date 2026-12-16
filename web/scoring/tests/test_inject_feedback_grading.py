@@ -142,12 +142,7 @@ def test_non_lead_cannot_approve_inject_feedback(teams, white_team_user):
     client = Client()
     client.force_login(white_team_user)
 
-    response = client.post(reverse("scoring:approve_inject_feedback"), {"score_id": str(g.id)})
+    response = client.post(reverse("scoring:bulk_approve_inject_feedback"), {"score_ids": [str(g.id)]})
     assert response.status_code == 403
-    g.refresh_from_db()
-    assert g.feedback_approved is False
-
-    bulk_response = client.post(reverse("scoring:bulk_approve_inject_feedback"), {"score_ids": [str(g.id)]})
-    assert bulk_response.status_code == 403
     g.refresh_from_db()
     assert g.feedback_approved is False

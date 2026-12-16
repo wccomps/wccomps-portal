@@ -5,6 +5,11 @@
             ::data-confirm="approveQuestion">
         {% csrf_token %}
     </c-form>
+    <c-form id="row-approve-form"
+            action="{% url 'orange_team:assignment_bulk_approve' %}"
+            data-confirm="Approve this assignment?">
+        {% csrf_token %}
+    </c-form>
     <c-table id="review" aria_label="Assignments for review">
         <c-slot name="headers">
             <tr>
@@ -79,13 +84,13 @@
                 </td>
                 <td>
                     {% if "approve" in assignment.actions %}
-                        <c-form action="{% url 'orange_team:assignment_approve' assignment.pk %}"
-                                data-confirm="Approve this assignment?">
-                            {% csrf_token %}
-                            <c-button type="submit" variant="primary">
-                                Approve
-                            </c-button>
-                        </c-form>
+                        <c-button type="submit"
+                                  form="row-approve-form"
+                                  name="assignment_ids"
+                                  value="{{ assignment.pk }}"
+                                  variant="primary">
+                            Approve
+                        </c-button>
                         <details class="mt-5">
                             <summary>Return to Volunteer</summary>
                             <c-form action="{% url 'orange_team:assignment_reject' assignment.pk %}"
