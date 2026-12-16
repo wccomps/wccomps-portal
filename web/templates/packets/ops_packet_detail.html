@@ -28,7 +28,9 @@
                 Emails include credentials only for teams with one account. Distribution reuses an existing password or sets one if needed.
             </p>
         {% endif %}
-        {% if packet.status == "draft" or packet.is_released %}
+        {% if resend_refusal %}
+            <p>{{ resend_refusal }}</p>
+        {% elif packet.status == "draft" or packet.is_released %}
             <c-button_row class="flex-wrap">
                 {% if packet.status == "draft" %}
                     <c-button variant="primary"
@@ -69,7 +71,7 @@
                 {% endif %}
                 <span>{{ packet.downloaded_count }} downloaded</span>
             </p>
-            {% if packet.is_released and packet.send_via_email %}
+            {% if packet.is_released and packet.send_via_email and not resend_refusal %}
                 <p class="text-muted">
                     Complete Distribution skips accepted and unconfirmed emails. Check unconfirmed sends with the relay
                     before resending to an individual team.
@@ -154,7 +156,7 @@
                                     {# The row's email inputs join this form with form=: a form can't wrap table cells #}
                                     <c-form id="resend-{{ dist.team.id }}"
                                             action="{% url 'packet_resend_team' packet.id dist.team.id %}"
-                                            data-confirm="Send this packet email to Team {{ dist.team.team_number }} and save the addresses as its school contacts? This can send a duplicate."
+                                            data-confirm="Save these school contacts and resend the packet to Team {{ dist.team.team_number }}? The addresses stay saved if sending fails. This can send a duplicate."
                                             class="m-0">
                                         {% csrf_token %}
                                         <input type="hidden" name="review_token" value="{{ review_token }}">
@@ -162,7 +164,7 @@
                                             Resend
                                         </c-button>
                                     </c-form>
-                                {% else %}
+                                {% elif not resend_refusal %}
                                     No school on file
                                 {% endif %}
                             </td>

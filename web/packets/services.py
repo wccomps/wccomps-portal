@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 NOT_A_DRAFT = "Only a draft packet can be distributed"
 NO_OPEN_EVENT = f"No event is open. {ACTIONS[Action.IMPORT].instruction} Then release the packet."
 EARLIER_EVENT_PACKET = (
-    "This packet belongs to an earlier event and team numbers have been reassigned since: upload it again as a new "
+    "This packet belongs to an earlier event and team numbers may have changed. Upload it again as a new "
     "packet for the open event."
 )
 NO_EVENT_OPEN = (
@@ -100,8 +100,8 @@ def cancel_draft(packet: Packet) -> bool:
     )
 
 
-def _resend_refusal(packet: Packet) -> str | None:
-    """Check under the school list lock: team numbers can be reassigned between events."""
+def resend_refusal(packet: Packet) -> str | None:
+    """Recheck under the school list lock before sending: team numbers can be reassigned between events."""
     if not packet.is_released:
         return NOT_RELEASED
     event = Event.objects.open()
@@ -175,7 +175,7 @@ def _claim_send(
     resend: tuple[str, tuple[str, str]] | None,
 ) -> str | SchoolInfo:
     packet = Packet.objects.only("status", "event").get(pk=dist.packet_id)
-    if refusal := _resend_refusal(packet):
+    if refusal := resend_refusal(packet):
         return refusal
 
     schools = SchoolInfo.objects.filter(team_id=dist.team_id).select_related("team")
@@ -428,7 +428,7 @@ class PacketDistributionService:
             fields=["status", "event", "send_via_email", "web_access_enabled", "team_extras"],
             from_queryset=Packet.objects.select_for_update(),
         )
-        if refusal := _resend_refusal(packet):
+        if refusal := resend_refusal(packet):
             raise ValueError(refusal)
         emails = []
         if packet.send_via_email:

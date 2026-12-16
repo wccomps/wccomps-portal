@@ -63,7 +63,7 @@ def client(admin_user) -> Client:
 def _text(response) -> str:
     assert response.status_code == 200
     text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", response.content.decode()))
-    return re.sub(r"\s+,", ",", text)
+    return re.sub(r"\s*[,·]", ",", text)
 
 
 def test_released_history_shows_prior_acceptance_and_latest_outcomes(client, packets):

@@ -21,6 +21,7 @@ from .services import (
     PacketNotSentError,
     cancel_draft,
     packet_resend_token,
+    resend_refusal,
 )
 
 logger = logging.getLogger(__name__)
@@ -143,17 +144,19 @@ def upload_packet(request: HttpRequest) -> HttpResponse:
 def packet_detail(request: HttpRequest, packet_id: int) -> HttpResponse:
     packet = get_object_or_404(Packet.objects.with_distribution_stats(), id=packet_id)
 
+    refusal = resend_refusal(packet) if packet.is_released else None
     distributions = packet.distributions.select_related("team", "team__school_info")
     rows = []
     for dist in distributions.iterator():
         school = getattr(dist.team, "school_info", None)
-        token = packet_resend_token(packet, dist.team, school) if school is not None else None
+        token = packet_resend_token(packet, dist.team, school) if school is not None and not refusal else None
         rows.append((dist, token))
     teams = Team.objects.filter(is_active=True).order_by("team_number")
 
     context = {
         "packet": packet,
         "distribution_rows": rows,
+        "resend_refusal": refusal,
         "teams": teams,
     }
 

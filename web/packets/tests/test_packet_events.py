@@ -185,6 +185,12 @@ def test_resending_to_one_team_for_an_earlier_event_is_refused(gold_team_user, c
     client = Client()
     client.force_login(gold_team_user)
 
+    SchoolInfo.objects.create(team=team_1, school=School.for_name("Current"), contact_email="new@example.edu")
+    page = client.get(reverse("packet_detail", args=[packet.pk])).content.decode()
+    assert "earlier event" in page
+    assert 'data-action="complete_distribution"' not in page
+    assert 'name="review_token"' not in page
+
     response = client.post(
         reverse("packet_resend_team", args=[packet.id, team_1.id]),
         {
