@@ -43,7 +43,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        image: mirror.gcr.io/library/postgres:16@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
         env:
           POSTGRES_USER: wccomps
           POSTGRES_PASSWORD: wccomps
