@@ -10,14 +10,13 @@ from django.urls import reverse
 from django.views.decorators.http import require_POST
 
 from core.auth_utils import require_permission
-from core.authentik_utils import Changed, Refused, reset_team, reset_team_credentials
+from core.authentik_utils import Changed, Refused, reset_team_credentials
 from core.errors import json_endpoint
 from core.forms import TeamActionForm, TeamsBulkActionForm
 from core.models import AuditLog, QueuedTask
 from core.queued_tasks import SetupTeamInfrastructure, SyncMemberRoles
 from core.services.linking import ADMIN_UNLINK, unlink_discord_links
 from core.task_backends import discord_enabled
-from core.team_accounts import SEVERAL_ACCOUNTS
 from core.utils import list_filters, optional_int, requested_sort, stable_order
 from team.models import DiscordLink, Team, UnassignedActivationError, single_account
 
@@ -131,30 +130,6 @@ def admin_team_action(request: HttpRequest, team_number: int) -> HttpResponse:
         if not ended:
             raise BadRequest("User not found or not linked to this team")
         return JsonResponse({"success": True, "message": f"User {ended[0].discord_username} unlinked"})
-
-    elif action == "reset":
-        reset = reset_team(team_number, actor=authentik_username, recreate_channels=True).credentials
-        match reset:
-            case Changed(password=password):
-                return JsonResponse(
-                    {
-                        "success": reset.complete,
-                        "message": f"Team reset: {reset.describe()}",
-                        "password": password,
-                        "password_stored": reset.password_stored,
-                        "members_unlinked": reset.members_unlinked,
-                    }
-                )
-            case Refused(error=error) if error == SEVERAL_ACCOUNTS:
-                return JsonResponse({"success": False, "message": SEVERAL_ACCOUNTS})
-            case Refused():
-                return JsonResponse(
-                    {
-                        "success": False,
-                        "message": f"Team partially reset: {reset.describe()}",
-                        "members_unlinked": reset.members_unlinked,
-                    }
-                )
 
     elif action == "recreate_channels":
         return _recreate([team_number], authentik_username)
