@@ -274,11 +274,9 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
     form = SchoolInfoEditForm(request.POST if request.method == "POST" else None)
     # The rename choice has no row on Add; validation errors for it belong in the summary.
     form.fields["change"].widget = HiddenInput()
-    if form.is_bound:
+    if form.is_bound and event is not None:
         shown = OpenEventForm(request.POST)
-        if event is None:
-            form.add_error(None, ADD_NEEDS_OPEN_EVENT)
-        elif not shown.is_valid() or shown.cleaned_data["revision"] != revision:
+        if not shown.is_valid() or shown.cleaned_data["revision"] != revision:
             form.add_error(None, "The event changed. Check the event before adding this school.")
         elif form.is_valid():
             if problem := roster_edit_problem(event):
@@ -303,8 +301,7 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
                     logger.info(f"School added as Team {team.team_number} by {request.user.username}")
                     messages.success(
                         request,
-                        f"Added {row.school_name} as Team {team.team_number}. "
-                        "Send it the packet from the packet's page; the first packet email sets the team's password.",
+                        f"Added {row.school_name} as Team {team.team_number}. Send it the packet from Packets.",
                     )
                     return redirect("school_info")
 
@@ -315,7 +312,7 @@ def school_info_add(request: HttpRequest) -> HttpResponse:
             "form": form,
             "event": event,
             "revision": revision,
-            "page_error": ADD_NEEDS_OPEN_EVENT if event is None and not form.is_bound else "",
+            "page_error": ADD_NEEDS_OPEN_EVENT if event is None else "",
         },
     )
 

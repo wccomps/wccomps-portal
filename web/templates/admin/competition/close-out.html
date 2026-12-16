@@ -4,7 +4,7 @@
     {% if can_close_out %}
         {% if not panel.stage.event %}
             <p>
-                No event was open when these scores were recorded. Choose the event actually played, then verify
+                No event is open for these live scores. Choose the event actually played, then verify
                 the schools and team numbers before closing out. Don't use another event as a placeholder.
                 <a href="{% url 'registration_season_list' %}">Manage seasons and events</a>.
             </p>

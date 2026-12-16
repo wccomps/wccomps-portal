@@ -81,7 +81,6 @@ def test_success_message_names_the_team_and_the_packet_step(client, event, teams
     assert len(shown) == 1
     assert "Team 1" in shown[0]
     assert "Send it the packet" in shown[0]
-    assert "password" in shown[0]
 
 
 def test_refused_with_no_open_event(client, teams):
