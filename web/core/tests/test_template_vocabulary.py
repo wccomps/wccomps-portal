@@ -173,7 +173,6 @@ PAGE_STYLE_EXCEPTIONS: dict[str, str] = {
     "scoring/_scorecard_body.html:row-total": "The scorecard's total row",
     "scoring/_scorecard_details.html:row-total": "The scorecard's total row",
     "scoring/scorecard.html:scorecard": "The scorecard's print layout (font size, no page breaks inside tables)",
-    "scoring/leaderboard.html:show-schools": "Reveals the leaderboard's separate School column",
     "scoring/partials/inject_feedback_table.html:click-to-edit": "Feedback edited in place; no other table does",
     "scoring/scoring_config.html:max-points-grid": (
         "The weight and maximum fields side by side, wrapping below 200px each; grid-2 and grid-4 have fixed columns"
