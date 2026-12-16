@@ -44,44 +44,6 @@ async def _queued_role_syncs() -> list[int]:
 class TestAdminCommands:
     """Test admin commands."""
 
-    async def test_admin_teams_command(self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any) -> None:
-        mock_interaction.user.id = mock_admin_user._discord_id
-
-        await Team.objects.acreate(team_number=10, team_name="Team Alpha")
-        await Team.objects.acreate(team_number=11, team_name="Team Beta")
-
-        cog = AdminTeamsCog(mock_bot)
-        await cog.admin_teams.callback(cog, mock_interaction)
-
-        mock_interaction.response.send_message.assert_called_once()
-        call_args = mock_interaction.response.send_message.call_args
-
-        assert "embed" in call_args.kwargs
-        embed = call_args.kwargs["embed"]
-        assert embed.title == "Team Status (2 teams)"
-
-    async def test_admin_team_info_command(self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any) -> None:
-        mock_interaction.user.id = mock_admin_user._discord_id
-
-        await Team.objects.acreate(team_number=12, team_name="Test Team")
-
-        cog = AdminTeamsCog(mock_bot)
-        await cog.admin_team_info.callback(cog, mock_interaction, team_number=12)
-
-        mock_interaction.response.send_message.assert_called_once()
-        call_args = mock_interaction.response.send_message.call_args
-        assert "embed" in call_args.kwargs
-
-    async def test_admin_team_info_not_found(self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any) -> None:
-        mock_interaction.user.id = mock_admin_user._discord_id
-
-        cog = AdminTeamsCog(mock_bot)
-        await cog.admin_team_info.callback(cog, mock_interaction, team_number=42)
-
-        mock_interaction.response.send_message.assert_called_once()
-        call_args = mock_interaction.response.send_message.call_args
-        assert "not found" in call_args.args[0].lower()
-
     async def test_reset_blueteam_passwords(
         self,
         mock_interaction: Any,
@@ -96,7 +58,7 @@ class TestAdminCommands:
             patch("core.authentik_utils.AuthentikManager"),
             patch(
                 "core.authentik_utils._reset_credentials",
-                side_effect=lambda _m, n, _actor, _reason, **_kw: Changed(
+                side_effect=lambda _m, n, _actor, **_kw: Changed(
                     f"pw-{n}",
                     sessions_error="HTTP 403" if n == 2 else None,
                     sessions_found=None if n == 3 else 0,
@@ -136,9 +98,7 @@ class TestAdminCommands:
         callback = AdminCompetitionCog.admin_reset_blueteam_passwords.callback
         with (
             patch("core.authentik_utils.AuthentikManager"),
-            patch(
-                "core.authentik_utils._reset_credentials", side_effect=lambda _m, n, _actor, _reason, **_kw: results[n]
-            ),
+            patch("core.authentik_utils._reset_credentials", side_effect=lambda _m, n, _actor, **_kw: results[n]),
             patch_globals(callback, {"settings": MagicMock(AUTHENTIK_TOKEN="t")}),
         ):
             cog = AdminCompetitionCog(mock_bot)
@@ -163,7 +123,7 @@ class TestAdminCommands:
             patch("core.authentik_utils.AuthentikManager"),
             patch(
                 "core.authentik_utils._reset_credentials",
-                side_effect=lambda _m, n, _actor, _reason, **_kw: (
+                side_effect=lambda _m, n, _actor, **_kw: (
                     Refused(f"failure {n} " + "x" * 80)
                     if n % 2
                     else Changed(f"pw-{n}", sessions_found=0, followup=SignedOut(0))
@@ -188,7 +148,7 @@ class TestAdminCommands:
         """A bulk reset cut short (a crash, a restart) has handed over every password it changed but one batch's."""
         mock_interaction.user.id = mock_admin_user._discord_id
 
-        def reset(_manager: Any, number: int, _actor: str, _reason: str, **_kw: Any) -> CredentialReset:
+        def reset(_manager: Any, number: int, _actor: str, **_kw: Any) -> CredentialReset:
             if number == 11:
                 raise RuntimeError("bot stopped")
             return Changed(f"pw-{number}", sessions_found=0, followup=SignedOut(0))
@@ -223,7 +183,7 @@ class TestAdminCommands:
         clock = [discord.utils.utcnow()]
         mock_interaction.created_at = clock[0] - timedelta(minutes=started_minutes_ago)
 
-        def reset_one(_manager: Any, number: int, _actor: str, _reason: str, **_kw: Any) -> CredentialReset:
+        def reset_one(_manager: Any, number: int, _actor: str, **_kw: Any) -> CredentialReset:
             clock[0] += timedelta(seconds=20)
             return Changed(f"pw-{number}", sessions_found=0, followup=SignedOut(0))
 
@@ -262,9 +222,7 @@ class TestAdminCommands:
             patch("core.authentik_utils.AuthentikManager"),
             patch(
                 "core.authentik_utils._reset_credentials",
-                side_effect=lambda _m, n, _actor, _reason, **_kw: Changed(
-                    f"pw-{n}", sessions_found=0, followup=SignedOut(0)
-                ),
+                side_effect=lambda _m, n, _actor, **_kw: Changed(f"pw-{n}", sessions_found=0, followup=SignedOut(0)),
             ),
             patch_globals(callback, {"settings": MagicMock(AUTHENTIK_TOKEN="t")}),
             pytest.raises(discord.HTTPException),
@@ -321,15 +279,14 @@ class TestAdminCommands:
         mock_interaction.response.send_message.assert_not_called()
         assert "not found" in mock_interaction.followup.send.call_args.args[0]
 
-    @pytest.mark.parametrize("command", ["admin_remove_team", "admin_reset_team"])
     @pytest.mark.parametrize(("number", "answer"), [(51, "between 1 and 50"), (49, "Team 49 not found")])
-    async def test_team_commands_answer_a_bad_or_missing_team_first(
-        self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any, command: str, number: int, answer: str
+    async def test_remove_team_answers_a_bad_or_missing_team_first(
+        self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any, number: int, answer: str
     ) -> None:
         mock_interaction.user.id = mock_admin_user._discord_id
         cog = AdminTeamsCog(mock_bot)
 
-        await getattr(AdminTeamsCog, command).callback(cog, mock_interaction, team_number=number)
+        await AdminTeamsCog.admin_remove_team.callback(cog, mock_interaction, team_number=number)
 
         mock_interaction.response.defer.assert_not_called()
         assert answer in mock_interaction.response.send_message.call_args.args[0]
@@ -757,201 +714,3 @@ class TestAdminCommands:
 
         assert (await Team.objects.aget(team_number=9)).ticket_counter == 0
         assert "Reset 1 team counters" in mock_interaction.edit_original_response.call_args.kwargs["content"]
-
-    async def test_activate_teams(self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any) -> None:
-        """Test /teams activate command."""
-        mock_interaction.user.id = mock_admin_user._discord_id
-
-        # Create teams - some active, some inactive
-        await Team.objects.acreate(team_number=1, team_name="Team 01", is_active=False)
-        await Team.objects.acreate(team_number=2, team_name="Team 02", is_active=False)
-        await Team.objects.acreate(team_number=3, team_name="Team 03", is_active=True)
-
-        mock_log_ops = AsyncMock()
-        callback = AdminTeamsCog.admin_activate_teams.callback
-        with patch_globals(callback, {"log_to_ops_channel": mock_log_ops}):
-            cog = AdminTeamsCog(mock_bot)
-            await cog.admin_activate_teams.callback(cog, mock_interaction, teams="1-3")
-
-            mock_log_ops.assert_called_once()
-
-        # Verify all teams are now active
-        team1 = await Team.objects.aget(team_number=1)
-        team2 = await Team.objects.aget(team_number=2)
-        team3 = await Team.objects.aget(team_number=3)
-        assert team1.is_active is True
-        assert team2.is_active is True
-        assert team3.is_active is True
-
-        # Verify response was sent
-        mock_interaction.response.defer.assert_called_once_with(ephemeral=True)
-        mock_interaction.followup.send.assert_called_once()
-        call_args = mock_interaction.followup.send.call_args
-        assert "Activated" in call_args.args[0]
-
-        # Verify audit log was created
-        audit_logs = await AuditLog.objects.filter(action="teams_activated").acount()
-        assert audit_logs == 1
-
-    async def test_activate_teams_skips_slots_without_a_school_in_the_frozen_event(
-        self, mock_interaction: Any, mock_bot: Any
-    ) -> None:
-        from django.utils import timezone
-        from registration.models import Event, School, Season
-
-        assigned = await Team.objects.acreate(team_number=1, team_name="Assigned slot", is_active=False)
-        unassigned = await Team.objects.acreate(team_number=2, team_name="Unassigned slot", is_active=False)
-        season = await Season.objects.acreate(name="Example season", year=2026)
-        event = await Event.objects.acreate(
-            season=season,
-            name="Example event",
-            date=timezone.localdate(),
-            event_type="invitational",
-            is_active=True,
-            roster_state=Event.RosterState.FROZEN,
-        )
-        school = await School.objects.acreate(name="Example School", name_key="example school")
-        await event.team_assignments.acreate(team=assigned, school=school)
-        callback = AdminTeamsCog.admin_activate_teams.callback
-        with patch_globals(callback, {"log_to_ops_channel": AsyncMock()}):
-            await callback(AdminTeamsCog(mock_bot), mock_interaction, teams="1,2")
-
-        await assigned.arefresh_from_db()
-        await unassigned.arefresh_from_db()
-        assert assigned.is_active
-        assert not unassigned.is_active
-        assert "Activated: 1/2" in mock_interaction.followup.send.call_args.args[0]
-
-    async def test_deactivate_teams(self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any) -> None:
-        """Test /teams deactivate command."""
-        mock_interaction.user.id = mock_admin_user._discord_id
-
-        # Create teams - all active
-        await Team.objects.acreate(team_number=4, team_name="Team 04", is_active=True)
-        await Team.objects.acreate(team_number=5, team_name="Team 05", is_active=True)
-        await Team.objects.acreate(team_number=6, team_name="Team 06", is_active=False)
-
-        mock_log_ops = AsyncMock()
-        callback = AdminTeamsCog.admin_deactivate_teams.callback
-        with patch_globals(callback, {"log_to_ops_channel": mock_log_ops}):
-            cog = AdminTeamsCog(mock_bot)
-            await cog.admin_deactivate_teams.callback(cog, mock_interaction, teams="4,5,6")
-
-            mock_log_ops.assert_called_once()
-
-        # Verify all teams are now inactive
-        team4 = await Team.objects.aget(team_number=4)
-        team5 = await Team.objects.aget(team_number=5)
-        team6 = await Team.objects.aget(team_number=6)
-        assert team4.is_active is False
-        assert team5.is_active is False
-        assert team6.is_active is False
-
-        # Verify response was sent
-        mock_interaction.response.defer.assert_called_once_with(ephemeral=True)
-        mock_interaction.followup.send.assert_called_once()
-        call_args = mock_interaction.followup.send.call_args
-        assert "Deactivated" in call_args.args[0]
-
-        # Verify audit log was created
-        audit_logs = await AuditLog.objects.filter(action="teams_deactivated").acount()
-        assert audit_logs == 1
-
-    async def test_recreate_teams(
-        self,
-        mock_interaction: Any,
-        mock_admin_user: Any,
-        mock_bot: Any,
-    ) -> None:
-        """Test /teams recreate command."""
-        mock_interaction.user.id = mock_admin_user._discord_id
-
-        # Create teams with existing Discord infrastructure
-        await Team.objects.acreate(
-            team_number=20,
-            team_name="Team 20",
-            discord_role_id=2001,
-            discord_category_id=3001,
-        )
-        await Team.objects.acreate(
-            team_number=21,
-            team_name="Team 21",
-            discord_role_id=2002,
-            discord_category_id=3002,
-        )
-
-        # Mock Discord infrastructure
-        role20 = MagicMock(spec=discord.Role)
-        role20.id = 2001
-        role20.delete = AsyncMock()
-
-        role21 = MagicMock(spec=discord.Role)
-        role21.id = 2002
-        role21.delete = AsyncMock()
-
-        category20 = MagicMock(spec=discord.CategoryChannel)
-        category20.id = 3001
-        category20.channels = []
-        category20.delete = AsyncMock()
-
-        category21 = MagicMock(spec=discord.CategoryChannel)
-        category21.id = 3002
-        category21.channels = []
-        category21.delete = AsyncMock()
-
-        mock_interaction.guild.get_role.side_effect = lambda rid: (
-            role20 if rid == 2001 else (role21 if rid == 2002 else None)
-        )
-        mock_interaction.guild.get_channel.side_effect = lambda cid: (
-            category20 if cid == 3001 else (category21 if cid == 3002 else None)
-        )
-
-        new_category = MagicMock(spec=discord.CategoryChannel)
-        new_category.channels = [MagicMock(), MagicMock()]  # Mock 2 channels
-        setup = AsyncMock(return_value=new_category)
-
-        mock_log_ops = AsyncMock()
-        callback = AdminTeamsCog.admin_recreate_teams.callback
-        with (
-            patch("bot.discord_manager.setup_team_infrastructure", setup),
-            patch_globals(callback, {"log_to_ops_channel": mock_log_ops}),
-        ):
-            cog = AdminTeamsCog(mock_bot)
-            await cog.admin_recreate_teams.callback(cog, mock_interaction, teams="20,21")
-
-            mock_log_ops.assert_called_once()
-
-        # Verify old infrastructure was deleted
-        role20.delete.assert_called_once()
-        role21.delete.assert_called_once()
-        category20.delete.assert_called_once()
-        category21.delete.assert_called_once()
-
-        # Verify new infrastructure was created
-        assert setup.call_count == 2
-
-        # Verify response was sent
-        mock_interaction.response.defer.assert_called_once_with(ephemeral=True)
-        mock_interaction.followup.send.assert_called_once()
-        call_args = mock_interaction.followup.send.call_args
-        assert "Success" in call_args.args[0] or "Recreated" in call_args.args[0]
-
-        # Verify audit log was created
-        audit_logs = await AuditLog.objects.filter(action="teams_recreated").acount()
-        assert audit_logs == 1
-
-        # Verify ops channel log
-        mock_log_ops.assert_called_once()
-
-    async def test_activate_invalid_range(self, mock_interaction: Any, mock_admin_user: Any, mock_bot: Any) -> None:
-        """Test /teams activate with invalid team range."""
-        mock_interaction.user.id = mock_admin_user._discord_id
-
-        cog = AdminTeamsCog(mock_bot)
-        await cog.admin_activate_teams.callback(cog, mock_interaction, teams="invalid")
-
-        # Verify error was sent
-        mock_interaction.response.defer.assert_called_once_with(ephemeral=True)
-        mock_interaction.followup.send.assert_called_once()
-        call_args = mock_interaction.followup.send.call_args
-        assert "Error" in call_args.args[0] or "Invalid" in call_args.args[0]

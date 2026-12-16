@@ -120,8 +120,8 @@ async def test_an_unreachable_thread_is_still_retried(threaded_ticket: Ticket) -
     assert threaded_ticket.discord_thread_id == 2399
 
 
-async def test_adding_a_user_finds_the_thread_from_the_ticket(threaded_ticket: Ticket) -> None:
-    """The task's own copy of the thread ID went stale when the thread was recreated; the ticket's is current."""
+async def test_adding_a_user_ignores_a_stale_thread_id_in_an_old_payload(threaded_ticket: Ticket) -> None:
+    """Rows from an older release can still name the replaced thread; only the ticket's current ID matters."""
     thread = competition_thread(id=2399)
     user = MagicMock(spec=discord.User)
     bot = MagicMock(spec=discord.Client)

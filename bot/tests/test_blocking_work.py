@@ -64,18 +64,6 @@ async def _admin_ticket_command(blocked: Callable[..., Any]) -> None:
         )
 
 
-async def _team_reset(blocked: Callable[..., Any]) -> None:
-    from bot.cogs import admin_teams
-    from team.models import Team
-
-    await Team.objects.aget_or_create(team_number=1, defaults={"team_name": "Team 01"})
-    cog = admin_teams.AdminTeamsCog(MagicMock())
-    with patch.object(admin_teams, "reset_team", blocked):
-        await admin_teams.AdminTeamsCog.admin_reset_team.callback(
-            cog, _interaction(), team_number=1, recreate_channels=False
-        )
-
-
 @pytest.mark.asyncio
 async def test_run_blocking_runs_on_a_pool_thread_and_closes_its_connection() -> None:
     from core import utils
@@ -103,14 +91,12 @@ async def test_run_blocking_runs_on_a_pool_thread_and_closes_its_connection() ->
         _ticket_command,
         _help_panel_ticket,
         _admin_ticket_command,
-        _team_reset,
     ],
     ids=[
         "bulk-reset",
         "ticket",
         "help-panel-ticket",
         "admin-ticket",
-        "team-reset",
     ],
 )
 async def test_slow_sync_work_leaves_the_shared_thread_free(start) -> None:

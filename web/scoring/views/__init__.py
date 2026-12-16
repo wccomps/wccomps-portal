@@ -12,7 +12,6 @@ from .export import (
     queue_scorecard_delivery,
     resume_scorecard_delivery,
     scorecard_delivery_action,
-    scorecard_delivery_status,
 )
 from .incidents import (
     bulk_approve_incidents,
@@ -25,7 +24,6 @@ from .incidents import (
     view_incident_report,
 )
 from .injects import (
-    approve_inject_feedback,
     bulk_approve_inject_feedback,
     inject_grades_bulk_approve,
     inject_grades_review,
@@ -48,8 +46,6 @@ from .red_team import (
     ip_pool_list,
     red_screenshot_download,
     red_team_findings,
-    red_team_scores,
-    review_red_finding,
     submit_red_score,
     view_red_score,
 )
@@ -59,11 +55,9 @@ __all__ = [
     "scorecard",
     "scorecard_pdf",
     "red_team_findings",
-    "red_team_scores",
     "bulk_approve_red_scores",
     "submit_red_score",
     "view_red_score",
-    "review_red_finding",
     "delete_red_score",
     "red_screenshot_download",
     "ip_pool_list",
@@ -86,7 +80,6 @@ __all__ = [
     "inject_grades_bulk_approve",
     "review_inject_feedback",
     "save_inject_feedback",
-    "approve_inject_feedback",
     "bulk_approve_inject_feedback",
     "scoring_config",
     "sync_scores",
@@ -99,6 +92,5 @@ __all__ = [
     "queue_scorecard_delivery",
     "resume_scorecard_delivery",
     "scorecard_delivery_action",
-    "scorecard_delivery_status",
     "api_scores",
 ]

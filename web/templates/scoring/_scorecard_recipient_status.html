@@ -1,25 +1,34 @@
 {% load cotton status_variants %}
 {% if recipient.latest %}
-    {% if recipient.latest.reconciliation %}
-        <c-badge variant="{{ recipient.latest.reconciliation|badge_variant:'scorecard_reconciliation' }}">
-            {{ recipient.latest.get_reconciliation_display }}
-        </c-badge>
-    {% else %}
-        <c-badge variant="{{ recipient.latest.status|badge_variant:'scorecard_attempt' }}">
+    <c-badge variant="{{ recipient.status|badge_variant:'scorecard_attempt' }}">
+        {% if recipient.status == 'accepted' %}
+            Accepted
+        {% elif recipient.status == 'failed' %}
+            {% if recipient.legacy_delivered or recipient.attempts|length > 1 %}Resend failed{% else %}Failed{% endif %}
+        {% else %}
             {{ recipient.latest.get_status_display }}
-        </c-badge>
-    {% endif %}
+        {% endif %}
+    </c-badge>
 {% elif recipient.legacy_delivered %}
-    <c-badge variant="success">Delivered (earlier mail)</c-badge>
-{% elif recipient.legacy_untracked %}
-    <c-badge variant="neutral">No delivery record</c-badge>
+    <c-badge variant="success">Delivered</c-badge>
 {% else %}
-    <c-badge variant="neutral">No attempt recorded</c-badge>
+    <c-badge variant="neutral">{% if recipient.legacy_untracked %}Unknown{% else %}Not sent{% endif %}</c-badge>
 {% endif %}
 {% if not recipient.enabled %}<c-badge variant="neutral">Inactive address</c-badge>{% endif %}
-{% if recipient.can_reconcile and recipient.latest.detail %}<div>{{ recipient.latest.detail }}</div>{% endif %}
+{% if recipient.latest %}
+    {% if recipient.latest.address != recipient.address %}
+        <div class="text-sm text-muted">Attempt addressed to {{ recipient.latest.address }}</div>
+    {% endif %}
+    {% if recipient.latest.detail and not recipient.latest.reconciliation %}
+        {% if recipient.latest.status == 'failed' or recipient.latest.status == 'paused' or recipient.latest.status == 'unknown' %}
+            <div>{{ recipient.latest.detail }}</div>
+        {% endif %}
+    {% endif %}
+{% endif %}
 {% if recipient.resume_conflict %}
     <div>Address conflicts with another school contact. Cancel this attempt before resuming.</div>
+{% elif recipient.enabled and recipient.address_conflict %}
+    <div>Address conflicts with another school contact. Replace or clear it before sending.</div>
 {% elif recipient.address_conflict %}
-    <div>Address conflicts with another school contact. Excluded from new delivery.</div>
+    <div>Address conflicts with another school contact.</div>
 {% endif %}

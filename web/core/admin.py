@@ -11,7 +11,6 @@ from django.contrib.admin.widgets import RelatedFieldWidgetWrapper
 from django.contrib.auth import REDIRECT_FIELD_NAME
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
 from django.db.models import Model, QuerySet
 from django.forms.models import BaseInlineFormSet
 from django.forms.utils import pretty_name
@@ -25,7 +24,6 @@ from .auth_utils import uses_django_admin
 from .models import (
     AuditLog,
     BotState,
-    CompetitionConfig,
     QueuedTask,
     UserGroups,
 )
@@ -97,6 +95,19 @@ class PortalModelAdmin[ModelT: Model](admin.ModelAdmin[ModelT]):
         return initial
 
 
+class InspectionOnly[ObjectT: Model]:
+    """Disallow add, change and delete without restricting views or custom actions."""
+
+    def has_add_permission(self, request: HttpRequest, obj: ObjectT | None = None) -> bool:
+        return False
+
+    def has_change_permission(self, request: HttpRequest, obj: ObjectT | None = None) -> bool:
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: ObjectT | None = None) -> bool:
+        return False
+
+
 class LabelledInlineFormSet[ModelT: Model, ParentT: Model](BaseInlineFormSet[ModelT, ParentT, forms.ModelForm[ModelT]]):
     """A tabular inline's fields sit under column headings with no label of their own: each takes its field's label
     (its column's heading) as its aria-label, the delete checkbox too."""
@@ -119,71 +130,22 @@ class PortalTabularInline[ModelT: Model, ParentT: Model](admin.TabularInline[Mod
 
 
 @admin.register(AuditLog)
-class AuditLogAdmin(PortalModelAdmin[AuditLog]):
+class AuditLogAdmin(InspectionOnly[AuditLog], PortalModelAdmin[AuditLog]):
     list_display = ["action", "admin_user", "target_entity", "target_id", "created_at"]
     list_filter = ["action", "target_entity"]
     search_fields = ["admin_user", "action"]
     ordering = ["-created_at"]
     readonly_fields = ["created_at"]
 
-    def has_add_permission(self, request: HttpRequest) -> bool:
-        return False
-
-    def has_change_permission(self, request: HttpRequest, obj: AuditLog | None = None) -> bool:
-        return False
-
-    def has_delete_permission(self, request: HttpRequest, obj: AuditLog | None = None) -> bool:
-        return False
-
 
 @admin.register(QueuedTask)
-class QueuedTaskAdmin(PortalModelAdmin[QueuedTask]):
+class QueuedTaskAdmin(InspectionOnly[QueuedTask], PortalModelAdmin[QueuedTask]):
     list_display = ["task_type", "status", "retry_count", "created_at", "completed_at"]
     list_filter = ["status", "task_type"]
     search_fields = ["task_type", "error_message"]
     ordering = ["-created_at"]
-    readonly_fields = ["result", "created_at", "completed_at"]
-
+    readonly_fields = ["created_at"]
     actions = ["retry_failed_tasks"]
-
-    @staticmethod
-    def _active_scorecard_task(task_type: str, status: str) -> bool:
-        return task_type == SendScorecardTeam.task_type and status in ("pending", "processing")
-
-    def has_change_permission(self, request: HttpRequest, obj: QueuedTask | None = None) -> bool:
-        # Scorecard jobs can only be changed through the recipient controls.
-        if obj is not None and obj.task_type == SendScorecardTeam.task_type:
-            return False
-        return super().has_change_permission(request, obj)
-
-    def has_delete_permission(self, request: HttpRequest, obj: QueuedTask | None = None) -> bool:
-        if obj is not None and self._active_scorecard_task(obj.task_type, obj.status):
-            return False
-        return super().has_delete_permission(request, obj)
-
-    @transaction.atomic
-    def delete_model(self, request: HttpRequest, obj: QueuedTask) -> None:
-        state = (
-            QueuedTask.objects.select_for_update(no_key=True)
-            .filter(pk=obj.pk)
-            .values_list("task_type", "status")
-            .first()
-        )
-        if state is not None and self._active_scorecard_task(*state):
-            raise PermissionDenied
-        super().delete_model(request, obj)
-
-    @transaction.atomic
-    def delete_queryset(self, request: HttpRequest, queryset: QuerySet[QueuedTask]) -> None:
-        # The confirmation page is not a lock. Recheck the exact rows being deleted.
-        ids = []
-        for pk, task_type, status in (
-            queryset.select_for_update(no_key=True).order_by("pk").values_list("pk", "task_type", "status")
-        ):
-            if self._active_scorecard_task(task_type, status):
-                raise PermissionDenied
-            ids.append(pk)
-        super().delete_queryset(request, queryset.filter(pk__in=ids))
 
     @admin.action(description="Retry failed tasks")
     def retry_failed_tasks(self, request: HttpRequest, queryset: QuerySet[QueuedTask]) -> None:
@@ -203,7 +165,9 @@ class QueuedTaskAdmin(PortalModelAdmin[QueuedTask]):
         self.message_user(request, f"{updated} tasks reset for retry{note}")
         if queryset.filter(status="failed", task_type=SendScorecardTeam.task_type).exists():
             self.message_user(
-                request, "Retry scorecard deliveries from the scorecard recipient controls.", messages.WARNING
+                request,
+                "Review the team on Scorecard Delivery. Reconcile unknown outcomes before sending again.",
+                messages.WARNING,
             )
 
 
@@ -219,92 +183,6 @@ class BotStateAdmin(PortalModelAdmin[BotState]):
 
     def has_delete_permission(self, request: HttpRequest, obj: BotState | None = None) -> bool:
         return False  # Internal bot state
-
-
-@admin.register(CompetitionConfig)
-class CompetitionConfigAdmin(PortalModelAdmin[CompetitionConfig]):
-    list_display = [
-        "competition_status",
-        "competition_start_time",
-        "competition_end_time",
-        "applications_enabled",
-        "max_team_members",
-    ]
-    # Start and stop write the run state, the setup page and the bot the settings; a stale post would undo them
-    readonly_fields = [
-        "created_at",
-        "updated_at",
-        "controlled_applications",
-        "max_team_members",
-        "competition_start_time",
-        "competition_end_time",
-        "applications_enabled",
-    ]
-
-    fieldsets = (
-        (
-            "Competition Timing",
-            {
-                "fields": (
-                    "competition_start_time",
-                    "competition_end_time",
-                    "applications_enabled",
-                ),
-                "description": "Set the schedule on the Competition setup page: the bot enables the applications "
-                "at the start time and disables them at the end time.",
-            },
-        ),
-        (
-            "Application Control",
-            {
-                "fields": ("controlled_applications",),
-                "description": (
-                    "The Authentik applications Start and Stop turn on and off for the blue teams. Edit the list on the"
-                    " Competition setup page."
-                ),
-            },
-        ),
-        (
-            "Team Settings",
-            {
-                "fields": ("max_team_members",),
-                "description": "Maximum number of members allowed per team.",
-            },
-        ),
-        (
-            "System Info",
-            {
-                "fields": ("created_at", "updated_at"),
-                "description": "Audit and system information.",
-            },
-        ),
-    )
-
-    @admin.display(description="Status")
-    def competition_status(self, obj: CompetitionConfig) -> str:
-
-        if obj.applications_enabled:
-            return "Active"
-        if obj.schedule_will_start():
-            return "Scheduled"
-        if obj.end_passed():
-            return "Ended"
-        return "Not Scheduled"
-
-    def save_model(
-        self, request: HttpRequest, obj: CompetitionConfig, form: forms.ModelForm[CompetitionConfig], change: bool
-    ) -> None:
-        """Only the fields the form changed, so a start or stop written while this saves stays."""
-        if change:
-            obj.save(update_fields=[*form.changed_data, "updated_at"])
-        else:
-            super().save_model(request, obj, form, change)
-
-    def has_add_permission(self, request: HttpRequest) -> bool:
-        return not CompetitionConfig.objects.exists()
-
-    def has_delete_permission(self, request: HttpRequest, obj: CompetitionConfig | None = None) -> bool:
-        return False  # Singleton - never delete
 
 
 @admin.register(UserGroups)

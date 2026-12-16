@@ -45,7 +45,11 @@
                 try {
                     const resp = await fetch(this._saveUrl, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCSRFToken() },
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json',
+                            'X-CSRFToken': getCSRFToken()
+                        },
                         body: JSON.stringify(payload)
                     });
                     if (resp.ok) {
@@ -58,7 +62,8 @@
                         }
                     } else {
                         revert();
-                        this.saveError = 'Save failed (server error)';
+                        const refusal = await resp.json().catch(() => ({}));
+                        this.saveError = refusal?.error || 'Save failed (server error)';
                     }
                 } catch (err) {
                     revert();
@@ -69,39 +74,32 @@
         }));
     });
     </script>
-    <c-page_header title="My Checks" subtitle="Your assigned orange team checks" />
-    <c-module>
-        <div class="status-bar">
-            <div class="d-flex justify-between items-center flex-wrap gap-10">
-                <div class="d-flex items-center gap-10">
-                    <strong>Status:</strong>
-                    {% if active_checkin %}
-                        <c-badge variant="success">
-                            Checked In
-                        </c-badge>
-                        <span class="text-muted">since {{ active_checkin.checked_in_at|date:"H:i" }}</span>
-                    {% else %}
-                        <c-badge variant="neutral">
-                            Checked Out
-                        </c-badge>
-                    {% endif %}
-                </div>
-                <c-form action="{% url 'orange_team:toggle_checkin' %}"
-                        data-confirm="{% if active_checkin %}Check out? You will stop receiving assignments.{% endif %}">
-                    {% csrf_token %}
-                    {% if active_checkin %}
-                        <c-button type="submit" variant="warning">
-                            Check Out
-                        </c-button>
-                    {% else %}
-                        <c-button type="submit" variant="primary">
-                            Check In
-                        </c-button>
-                    {% endif %}
-                </c-form>
-            </div>
-        </div>
-    </c-module>
+    <c-page_header title="My Checks" />
+    <div class="d-flex items-center flex-wrap gap-10 mb-15">
+        {% if active_checkin %}
+            <c-badge variant="success">
+                Checked In
+            </c-badge>
+            <span class="text-muted">since {{ active_checkin.checked_in_at|date:"H:i" }}</span>
+        {% else %}
+            <c-badge variant="neutral">
+                Checked Out
+            </c-badge>
+        {% endif %}
+        <c-form action="{% url 'orange_team:toggle_checkin' %}"
+                data-confirm="{% if active_checkin %}Check out? You will stop receiving assignments.{% endif %}">
+            {% csrf_token %}
+            {% if active_checkin %}
+                <c-button type="submit" variant="secondary">
+                    Check Out
+                </c-button>
+            {% else %}
+                <c-button type="submit" variant="primary">
+                    Check In
+                </c-button>
+            {% endif %}
+        </c-form>
+    </div>
     {% if followups %}
         <c-module title="Follow-Up Reminders">
             <c-table id="followups" aria_label="Follow-up reminders">
@@ -144,7 +142,7 @@
             </c-table>
         </c-module>
     {% endif %}
-    <c-module title="My Checks" filtered="true">
+    <c-module filtered="true">
         <c-filter_toolbar form_id="my-checks-filter"
                           hx_get="{% url 'orange_team:dashboard' %}"
                           hx_target="#my-checks-content"

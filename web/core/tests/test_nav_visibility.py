@@ -71,9 +71,9 @@ EXPECTED_PRIMARY_NAV: dict[str, set[str]] = {
 
 # For each role the scoring review page lets in
 EXPECTED_SCORING_SUBNAV: dict[str, set[str]] = {
-    "gold_team": {"Red Team Scores", "Orange Checks", "Incidents", "Inject Grades", "Ticket Points"},
+    "gold_team": {"Red Team Findings", "Orange Checks", "Incidents", "Inject Grades", "Ticket Points"},
     "white_team": {"Incidents", "Inject Grades"},
-    "admin": {"Red Team Scores", "Orange Checks", "Incidents", "Inject Grades", "Ticket Points"},
+    "admin": {"Red Team Findings", "Orange Checks", "Incidents", "Inject Grades", "Ticket Points"},
 }
 
 

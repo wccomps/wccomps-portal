@@ -6,7 +6,8 @@ import pytest
 from django.test import Client
 from django.urls import reverse
 from registration.models import Event, EventTeamAssignment, Season
-from registration.services import set_team_school
+from registration.services import event_revision, set_team_school
+from scoring.models import ServiceScore
 
 from team.models import SchoolInfo, Team
 
@@ -34,7 +35,28 @@ def teams():
 
 
 def _add(client, name="Example University", **extra):
-    return client.post(reverse("school_info_add"), {"school_name": name, "contact_email": "coach@example.edu", **extra})
+    event = Event.objects.open()
+    data = {
+        "school_name": name,
+        "contact_email": "coach@example.edu",
+        "revision": event_revision(event) if event else "",
+    }
+    return client.post(reverse("school_info_add"), {**data, **extra})
+
+
+@pytest.mark.parametrize("email", ["coach@example.edu", "not-an-email"])
+def test_add_does_not_move_a_submission_to_a_different_event(client, event, teams, email):
+    shown = client.get(reverse("school_info_add"))
+    assert event.name in shown.content.decode()
+    Event.objects.filter(pk=event.pk).update(is_active=False)
+    other = Event.objects.create(
+        season=event.season, name="Another", event_type="regional", date=date(2026, 11, 1), is_active=True
+    )
+
+    response = _add(client, revision=shown.context["revision"], contact_email=email)
+
+    assert b"The event changed" in response.content and other.name in response.content.decode()
+    assert not SchoolInfo.objects.exists() and not EventTeamAssignment.objects.exists()
 
 
 def test_adds_the_school_on_the_lowest_free_team(client, gold_team_user, event, teams):
@@ -59,14 +81,13 @@ def test_success_message_names_the_team_and_the_packet_step(client, event, teams
     assert len(shown) == 1
     assert "Team 1" in shown[0]
     assert "Send it the packet" in shown[0]
-    assert "password" in shown[0]
 
 
 def test_refused_with_no_open_event(client, teams):
     response = _add(client)
 
     assert response.status_code == 200
-    assert "Add schools needs the open event" in response.content.decode()
+    assert "Open the event from Seasons before adding schools" in response.content.decode()
     assert not SchoolInfo.objects.exists()
 
 
@@ -91,6 +112,27 @@ def test_refused_when_no_team_is_free(client, event, teams):
     assert SchoolInfo.objects.count() == 3
 
 
+def test_add_refuses_a_scored_slot_that_school_info_can_reconcile(client, event):
+    team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
+    ServiceScore.objects.create(team=team, service_points=5)
+
+    response = _add(client, name="Late College")
+
+    assert response.status_code == 200
+    assert b"use School Info to assign only its original school" in response.content
+    assert not event.team_assignments.exists()
+    assert not SchoolInfo.objects.exists()
+
+    response = client.post(
+        reverse("school_info_edit", args=[team.team_number]),
+        {"school_name": "Original School", "contact_email": "coach@example.edu"},
+    )
+
+    assert response.status_code == 302
+    assert event.team_assignments.get().school.name == "Original School"
+    assert ServiceScore.objects.get(team=team).service_points == 5
+
+
 @pytest.mark.parametrize(
     "user_fixture",
     ["blue_team_user", "red_team_user", "white_team_user", "orange_team_user", "ticketing_support_user"],
@@ -104,18 +146,21 @@ def test_other_roles_get_403(user_fixture, request, event, teams):
     assert not SchoolInfo.objects.exists()
 
 
-def test_the_form_keeps_typed_values_on_an_error(client, event, teams):
+def test_the_form_links_to_the_invalid_field_and_keeps_typed_values(client, event, teams):
     response = _add(client, contact_email="not-an-email", secondary_email="b@example.edu", notes="keep me")
 
     page = response.content.decode()
     assert response.status_code == 200
+    assert '<a href="#id_contact_email">Contact Email</a>' in page
+    assert 'id="id_contact_email_error">Enter a valid email address.</p>' in page
     assert 'value="Example University"' in page
+    assert 'value="not-an-email"' in page
     assert 'value="b@example.edu"' in page
     assert "keep me" in page
     assert not SchoolInfo.objects.exists()
 
 
-def test_the_button_shows_only_while_an_event_is_open(client, teams):
+def test_the_link_shows_only_while_an_event_is_open(client, teams):
     assert reverse("school_info_add") not in client.get(reverse("school_info")).content.decode()
 
     season = Season.objects.create(year=2026, name="2026", is_active=True)

@@ -1,0 +1,136 @@
+{% load cotton %}
+{% if stats.service_stats %}
+    <c-scorecard_section title="Service Uptime Detail" id="service_details" aria_label="Service uptime scores" :print_layout="print_layout">
+        <c-slot name="headers">
+            <tr>
+                <c-table_header sortable="false">Service</c-table_header>
+                <c-table_header sortable="false" class="text-right">Points</c-table_header>
+                <c-table_header sortable="false" class="text-right">SLA Violations</c-table_header>
+                <c-table_header sortable="false" class="text-right">vs Avg</c-table_header>
+                <c-table_header sortable="false" class="text-right">Rank</c-table_header>
+            </tr>
+        </c-slot>
+        {% for svc in stats.service_stats %}
+            <tr {% if svc.below_avg %}class="row-danger"{% endif %}>
+                <td>
+                    {{ svc.name }}
+                    {% if svc.below_avg and print_layout != "true" %}<span class="visually-hidden">(below average)</span>{% endif %}
+                </td>
+                <td class="text-right">{{ svc.points|floatformat:0 }}</td>
+                <td class="text-right">{{ svc.sla_violations }}</td>
+                <td class="text-right">
+                    <c-score_value :value="svc.delta" format="signed" />
+                </td>
+                <td class="text-right">#{{ svc.rank }}</td>
+            </tr>
+        {% endfor %}
+        <tr class="row-total">
+            <td><strong>Total</strong></td>
+            <td class="text-right"><strong>{{ service_total|floatformat:0 }}</strong></td>
+            <td class="text-right"><strong>{{ service_sla_total }}</strong></td>
+            <td class="text-right"></td>
+            <td class="text-right"></td>
+        </tr>
+    </c-scorecard_section>
+{% endif %}
+<c-scorecard_section title="Red Team Detail" id="red_scores" aria_label="Red team deductions" :print_layout="print_layout">
+    {% if red_scores %}
+        <c-slot name="headers">
+            <tr>
+                <c-table_header sortable="false">Attack Type</c-table_header>
+                <c-table_header sortable="false">Target</c-table_header>
+                <c-table_header sortable="false">Breakdown</c-table_header>
+                <c-table_header sortable="false" class="text-right">Deduction</c-table_header>
+            </tr>
+        </c-slot>
+        {% for finding in red_scores %}
+            <tr>
+                <td>{{ finding.attack_type.name|default:"Unknown" }}</td>
+                <td>
+                    {% if finding.affected_boxes_display %}{{ finding.affected_boxes_display }}{% endif %}
+                    {% if finding.affected_service %}({{ finding.affected_service }}){% endif %}
+                </td>
+                <td>{{ finding.outcomes_display|join:", " }}</td>
+                <td class="text-right">
+                    <span class="score-negative">-{{ finding.points_per_team|floatformat:0 }}</span>
+                </td>
+            </tr>
+        {% endfor %}
+        <tr class="row-total">
+            <td><strong>Total</strong></td>
+            <td></td>
+            <td></td>
+            <td class="text-right">
+                <strong><span class="score-negative">-{{ red_total|floatformat:0 }}</span></strong>
+            </td>
+        </tr>
+    {% else %}
+        <p class="text-muted">No red team deductions.</p>
+    {% endif %}
+</c-scorecard_section>
+{% if stats.inject_stats %}
+    <c-scorecard_section title="Inject Detail" id="inject_details" aria_label="Inject scores" :print_layout="print_layout">
+        <c-slot name="headers">
+            <tr>
+                <c-table_header sortable="false">Inject</c-table_header>
+                <c-table_header sortable="false" class="text-right">Points</c-table_header>
+                <c-table_header sortable="false" class="text-right">vs Avg</c-table_header>
+                <c-table_header sortable="false" class="text-right">Rank</c-table_header>
+            </tr>
+        </c-slot>
+        {% for inj in stats.inject_stats %}
+            <tr {% if inj.below_avg %}class="row-danger"{% endif %}>
+                <td>
+                    {{ inj.name }}
+                    {% if inj.below_avg and print_layout != "true" %}<span class="visually-hidden">(below average)</span>{% endif %}
+                </td>
+                <td class="text-right">
+                    {{ inj.points|floatformat:0 }}{% if inj.max_points is not None %} / {{ inj.max_points|floatformat:0 }}{% endif %}
+                </td>
+                <td class="text-right">
+                    <c-score_value :value="inj.delta" format="signed" />
+                </td>
+                <td class="text-right">#{{ inj.rank }}</td>
+            </tr>
+            {% if inj.feedback %}
+                <tr>
+                    <td colspan="4">
+                        {% if print_layout == "true" %}
+                            <em>{{ inj.feedback }}</em>
+                        {% else %}
+                            <p>{{ inj.feedback }}</p>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% endif %}
+        {% endfor %}
+        <tr class="row-total">
+            <td><strong>Total</strong></td>
+            <td class="text-right"><strong>{{ inject_total|floatformat:0 }}</strong></td>
+            <td class="text-right"></td>
+            <td class="text-right"></td>
+        </tr>
+    </c-scorecard_section>
+{% endif %}
+{% if orange_scores %}
+    <c-scorecard_section title="Orange Team Detail" id="orange_details" aria_label="Orange team checks" :print_layout="print_layout">
+        <c-slot name="headers">
+            <tr>
+                <c-table_header sortable="false">Check</c-table_header>
+                <c-table_header sortable="false" class="text-right">Points</c-table_header>
+            </tr>
+        </c-slot>
+        {% for check in orange_scores %}
+            <tr>
+                <td>{{ check.description }}</td>
+                <td class="text-right">
+                    {{ check.points_awarded|floatformat:0 }}{% if check.max_points is not None %} / {{ check.max_points|floatformat:0 }}{% endif %}
+                </td>
+            </tr>
+        {% endfor %}
+        <tr class="row-total">
+            <td><strong>Total</strong></td>
+            <td class="text-right"><strong>{{ orange_total|floatformat:0 }}</strong></td>
+        </tr>
+    </c-scorecard_section>
+{% endif %}

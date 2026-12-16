@@ -17,7 +17,7 @@ from django.utils.http import content_disposition_header
 from hypothesis import example, given
 from hypothesis import strategies as st
 from packets.forms import PacketResendForm, parse_team_extras
-from packets.models import SENT_STATUSES, Packet
+from packets.models import RELEASED_STATUS, Packet
 from registration.forms import EventForm, RegistrationForm
 from registration.models import (
     SCHOOL_NAME_MAX_LENGTH,
@@ -27,8 +27,8 @@ from registration.models import (
     Season,
     normalize_school_name,
 )
-from registration.services import SchoolListRow, import_school_list
-from scoring.models import RedTeamScreenshot, ScoringTemplate
+from registration.services import SchoolListRow, import_school_list, school_list_revision
+from scoring.models import RedTeamScreenshot
 
 from core.forms import SchoolInfoEditForm
 from core.stored_files import DOWNLOAD_MIME, detect_type
@@ -127,9 +127,10 @@ def test_a_school_list_row_the_csv_parser_accepts_imports(name: str, notes: str,
     row = parsed["rows"][0]
     with rolled_back():
         import_school_list(
-            school_list_event,
+            school_list_event.pk,
             [SchoolListRow(1, row["school_name"], row["contact_email"], row["secondary_email"], row["notes"])],
             "gold",
+            reviewed_roster=school_list_revision(school_list_event),
         )
 
 
@@ -185,7 +186,7 @@ def test_an_uploaded_packet_is_stored_and_downloads(name: str, content_type: str
         packet = Packet.objects.order_by("-pk").first()
         if packet is None:
             return
-        Packet.objects.filter(pk=packet.pk).update(status=SENT_STATUSES[0], web_access_enabled=True)
+        Packet.objects.filter(pk=packet.pk).update(status=RELEASED_STATUS, web_access_enabled=True)
         download = client.get(reverse("download_packet", args=[packet.pk]))
         assert download.status_code == 200
         assert download["Content-Disposition"] == content_disposition_header(
@@ -229,11 +230,6 @@ def test_a_new_ticket_category_gets_an_id_past_the_seeded_ones(name: str) -> Non
 
 
 INTEGER_COLUMN = connection.ops.integer_field_range("IntegerField")
-
-
-@pytest.fixture
-def scoring_template(db: object) -> ScoringTemplate:
-    return ScoringTemplate.objects.first() or ScoringTemplate.objects.create()
 
 
 @pytest.mark.django_db

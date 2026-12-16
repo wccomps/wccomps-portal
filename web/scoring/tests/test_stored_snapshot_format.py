@@ -67,3 +67,45 @@ def test_a_stored_v1_snapshot_renders_its_values(template):
     }
     assert len(expected) > 50
     assert missing == {}
+
+
+@pytest.mark.parametrize(
+    ("template", "printed"),
+    [("scoring/_scorecard_body.html", False), ("scoring/scorecard_print.html", True)],
+)
+def test_detail_tables_keep_their_scores_and_feedback(template, printed):
+    stored = json.loads(FIXTURE.read_text())
+    service = stored["stats"]["service_stats"][0]
+    service.update(delta=0, below_avg=True)  # A small negative difference can round to zero.
+    inject = stored["stats"]["inject_stats"][0]
+    inject.update(delta=-5203, below_avg=True, max_points={"$d": "0"}, feedback="Compare < and >.")
+    stored["red_scores"][0].update(attack_type=None, points_per_team={"$d": "0"})
+    stored["orange_scores"][0]["max_points"] = {"$d": "6000"}
+
+    page = render_to_string(template, context_from_snapshot(stored))
+
+    assert re.search(r'<tr class="row-danger">\s*<td>\s*web-http\b', page)
+    assert re.search(r'class="score-zero">\s*0</span>', page)
+    assert re.search(r'class="score-negative">\s*-5203</span>', page)
+    assert re.search(r'class="score-negative">\s*-0</span>', page)
+    assert "<td>Unknown</td>" in page
+    assert "5201 / 0" in page
+    assert "5601 / 6000" in page
+    feedback_tag = "em" if printed else "p"
+    assert f"<{feedback_tag}>Compare &lt; and &gt;.</{feedback_tag}>" in page
+    assert page.count("(below average)") == (0 if printed else 2)
+
+
+@pytest.mark.parametrize("template", ["scoring/_scorecard_body.html", "scoring/scorecard_print.html"])
+def test_empty_scorecard_details_keep_only_the_red_team_empty_message(template):
+    stored = json.loads(FIXTURE.read_text())
+    stored["stats"].update(service_stats=[], inject_stats=[])
+    stored.update(red_scores=[], orange_scores=[])
+
+    page = render_to_string(template, context_from_snapshot(stored))
+
+    assert "No red team deductions." in page
+    assert page.count("<table") == 1  # Only the category breakdown remains.
+    assert "Service Uptime Detail</h2>" not in page
+    assert "Inject Detail</h2>" not in page
+    assert "Orange Team Detail</h2>" not in page

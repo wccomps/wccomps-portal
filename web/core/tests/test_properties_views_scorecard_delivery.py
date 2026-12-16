@@ -3,6 +3,7 @@
 from collections.abc import Iterator
 
 import pytest
+from hypothesis import strategies as st
 from scoring.forms import ScorecardDeliveryActionForm, ScorecardDispatchForm
 
 from core.tests.strategies import isolated_scorecard_ledger
@@ -23,19 +24,24 @@ pytestmark = pytest.mark.django_db(transaction=True)
 GOLD = may("gold_team")
 CASES = [
     ViewCase(
-        name,
+        "scoring:queue_scorecard_delivery",
         GOLD,
         methods=("POST",),
-        post=lambda w: form_fields(ScorecardDispatchForm()),
+        post=lambda w: {
+            **form_fields(ScorecardDispatchForm()),
+            "school_id": st.sampled_from(w.ids("school_id")),
+            "addresses": st.just(["coach@example.edu", ""]),
+        },
         example_scope=isolated_scorecard_ledger,
-    )
-    for name in ("scoring:queue_scorecard_delivery", "scoring:queue_team_scorecard_delivery")
-] + [
+    ),
     ViewCase(
         "scoring:scorecard_delivery_action",
         GOLD,
         methods=("POST",),
-        post=lambda w: form_fields(ScorecardDeliveryActionForm()),
+        post=lambda w: form_fields(
+            ScorecardDeliveryActionForm(),
+            hints={"addresses": st.lists(st.sampled_from(["a@example.edu", "b@example.edu", ""]), max_size=4)},
+        ),
         example_scope=isolated_scorecard_ledger,
     ),
 ]

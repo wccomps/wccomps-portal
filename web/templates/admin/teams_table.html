@@ -1,6 +1,6 @@
 {% load cotton %}
 <div id="teams-list-content">
-    <c-table id="teams_list" class="w-full" aria_label="Team management list">
+    <c-table id="teams_list" class="w-full" aria_label="Teams">
         <c-slot name="headers">
             <tr>
                 <c-table_header sort_field="team_number" current_sort="{{ sort_by }}">
@@ -44,13 +44,9 @@
                 {% if discord_enabled %}
                     <td>
                         {% if team.discord_role_id %}
-                            <c-badge variant="success">
-                                Configured
-                            </c-badge>
+                            Configured
                         {% else %}
-                            <c-badge variant="neutral">
-                                Not set
-                            </c-badge>
+                            Not set
                         {% endif %}
                     </td>
                 {% endif %}
@@ -61,11 +57,11 @@
                     {% if filtered %}
                         <c-no_matches items="teams" href="{% url 'admin_teams' %}" />
                     {% else %}
-                        <c-empty_state title="No teams" description="No teams have been configured yet." />
+                        <c-empty_state title="No teams configured" />
                     {% endif %}
                 </td>
             </tr>
         {% endfor %}
     </c-table>
-    <p class="paginator">{{ teams|length }} team(s)</p>
+    <p class="paginator">{{ teams|length }} team{{ teams|length|pluralize }}</p>
 </div>

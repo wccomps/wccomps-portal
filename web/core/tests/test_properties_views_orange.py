@@ -109,7 +109,6 @@ CASES = [
         ORANGE,
         post=lambda w: form_fields(SubmitScoreForm()) | {"screenshots": uploads(3)},
     ),
-    ViewCase("orange_team:assignment_approve", LEAD),
     ViewCase(
         "orange_team:assignment_bulk_approve",
         LEAD,

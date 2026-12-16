@@ -3,9 +3,8 @@ import io
 import logging
 import secrets
 from collections.abc import Callable, Generator, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
-from typing import NamedTuple
 
 from django.contrib.auth.models import User
 from django.db import DatabaseError, transaction
@@ -15,9 +14,8 @@ from team.models import MAX_TEAMS, SchoolInfo, Team, single_account, team_userna
 
 from .auth_utils import lock_account, sign_out_everywhere
 from .authentik_manager import SESSIONS_HIDDEN, AuthentikAPIError, AuthentikManager, AuthentikUser, reason_for
-from .models import AuditLog, CredentialsReset, QueuedTask
-from .queued_tasks import SetupTeamInfrastructure
-from .services.linking import CREDENTIALS_RESET, TEAM_RESET, unlink_teams
+from .models import AuditLog, CredentialsReset
+from .services.linking import CREDENTIALS_RESET, unlink_teams
 from .services.ops import notify_ops
 from .team_accounts import SEVERAL_ACCOUNTS, folder_team_number, team_folder
 from .utils import shorten
@@ -62,28 +60,8 @@ class SignedOut:
 
 
 @dataclass(frozen=True)
-class Unlinked:
-    count: int
-
-
-@dataclass(frozen=True)
 class FollowupFailed:
     why: str
-
-
-@dataclass(frozen=True)
-class NotRun:
-    pass
-
-
-def _followup_details(followup: SignedOut | Unlinked | FollowupFailed | NotRun) -> dict[str, object]:
-    match followup:
-        case SignedOut(unlinked=count) | Unlinked(count=count):
-            return {"discord_unlinked": count, "followup_error": None}
-        case FollowupFailed(why=why):
-            return {"discord_unlinked": 0, "followup_error": why}
-        case NotRun():
-            return {"discord_unlinked": 0, "followup_error": None}
 
 
 @dataclass(frozen=True)
@@ -98,6 +76,7 @@ class Changed:
     store_error: str | None = None
     record_error: str | None = None
     followup: SignedOut | FollowupFailed = SignedOut(0)
+    password_stored: bool = False
 
     @property
     def unlinked(self) -> int:
@@ -149,7 +128,8 @@ class Changed:
             "sessions_listed_after": self.sessions_listed_after,
             "store_error": self.store_error,
             "record_error": self.record_error,
-            **_followup_details(self.followup),
+            "discord_unlinked": self.unlinked,
+            "followup_error": self.followup.why if isinstance(self.followup, FollowupFailed) else None,
         }
 
 
@@ -159,26 +139,9 @@ class Refused:
 
     error: str
     sessions_found: int | None = None
-    followup: Unlinked | FollowupFailed | NotRun = NotRun()
-
-    @property
-    def unlinked(self) -> int:
-        return self.followup.count if isinstance(self.followup, Unlinked) else 0
-
-    @property
-    def members_unlinked(self) -> bool:
-        return isinstance(self.followup, Unlinked)
 
     def describe(self) -> str:
-        parts = [f"the password reset failed: {self.error}"]
-        match self.followup:
-            case Unlinked(count=count):
-                parts.append(f"unlinked {count} Discord member(s)")
-            case FollowupFailed(why=why):
-                parts.append(f"could not end the team's Discord links: {why}")
-            case NotRun():
-                pass
-        return "; ".join(parts)
+        return f"the password reset failed: {self.error}"
 
     def audit_details(self) -> dict[str, object]:
         return {
@@ -189,7 +152,8 @@ class Refused:
             "sessions_listed_after": 0,
             "store_error": None,
             "record_error": None,
-            **_followup_details(self.followup),
+            "discord_unlinked": 0,
+            "followup_error": None,
         }
 
 
@@ -238,9 +202,9 @@ def _end_portal_sessions(user: AuthentikUser) -> None:
         sign_out_everywhere(account)
 
 
-def _store_password(team_number: int, password: str) -> None:
+def _store_password(team_number: int, password: str) -> bool:
     # The copy packet emails send; a team with no school info has none
-    SchoolInfo.objects.filter(team__team_number=team_number).update(password=password)
+    return bool(SchoolInfo.objects.filter(team__team_number=team_number).update(password=password))
 
 
 def set_team_password(team_number: int, actor: str) -> tuple[str | None, str]:
@@ -291,39 +255,6 @@ def enable_team_account(team_number: int, actor: str) -> None:
     )
 
 
-# Told a team's new password as soon as Authentik has it
-type OnSet = Callable[[int, str], None]
-
-
-class _NewCredentials(NamedTuple):
-    reset: CredentialReset
-    user: AuthentikUser | None = None
-    changed_at: datetime | None = None
-
-
-def _new_credentials(
-    manager: AuthentikManager, team_number: int, on_set: OnSet = lambda _n, _pw: None
-) -> _NewCredentials:
-    """The new password, then the Authentik sessions ended: an open one still reaches the other Authentik apps."""
-    try:
-        user = _team_user(manager, team_number)
-    except AuthentikAPIError as e:
-        return _NewCredentials(Refused(reason_for(e)))
-    # Before the password changes: Authentik may end sessions itself when it does, leaving nothing to count
-    found, hidden = _count_sessions(manager, user)
-    password = generate_blueteam_password()
-    try:
-        manager.set_password(user, password)
-    except AuthentikAPIError as e:
-        logger.warning(f"Failed to set the password of team {team_number}: {e}")
-        return _NewCredentials(Refused(reason_for(e), sessions_found=found), user)
-    on_set(team_number, password)
-    # After: nobody can sign in with the new password before Authentik answers, but the old one works until then
-    changed_at = timezone.now()
-    listed_after, sessions_error = _end_sessions(manager, user, hidden)
-    return _NewCredentials(Changed(password, sessions_error, found, listed_after), user, changed_at)
-
-
 def _in_own_transaction(what: str, step: Callable[[], object]) -> str | None:
     """Run a database step in a transaction of its own: None, or why it was undone."""
     try:
@@ -339,38 +270,54 @@ def _reset_credentials(
     manager: AuthentikManager,
     team_number: int,
     actor: str,
-    reason: str,
     *,
-    unlink_on_failure: bool,
-    on_set: OnSet = lambda _n, _pw: None,
+    on_set: Callable[[int, str], None] = lambda _n, _pw: None,
 ) -> CredentialReset:
-    """Each database step after the password change runs in a transaction of its own, the stored copy first."""
-    reset, user, changed_at = _new_credentials(manager, team_number, on_set)
-    if isinstance(reset, Refused) and not unlink_on_failure:
-        return reset
-    if isinstance(reset, Changed) and user is not None and changed_at is not None:
-        password, changed_user, changed = reset.password, user, changed_at
-        store_error = _in_own_transaction(
-            f"Storing the new password of team {team_number}", lambda: _store_password(team_number, password)
-        )
-        # Apart from the sign-out and unlink, so their failure can't undo it
-        record_error = _in_own_transaction(
-            f"Recording the credentials reset of team {team_number}", lambda: _record_reset(changed_user, changed)
-        )
-        reset = replace(reset, store_error=store_error, record_error=record_error)
-    unlinked: list[int] = []
+    """Only a successful password change ends sessions and links. Commit each follow-up separately."""
+    try:
+        user = _team_user(manager, team_number)
+    except AuthentikAPIError as e:
+        return Refused(reason_for(e))
+    # Authentik may end sessions itself when the password changes, leaving nothing to count.
+    found, hidden = _count_sessions(manager, user)
+    password = generate_blueteam_password()
+    try:
+        manager.set_password(user, password)
+    except AuthentikAPIError as e:
+        logger.warning(f"Failed to set the password of team {team_number}: {e}")
+        return Refused(reason_for(e), sessions_found=found)
+    on_set(team_number, password)
+    # The old password works until Authentik answers. Invalidate sign-ins from before that point.
+    changed_at = timezone.now()
+    listed_after, sessions_error = _end_sessions(manager, user, hidden)
+    password_stored = False
+
+    def store_password() -> None:
+        nonlocal password_stored
+        password_stored = _store_password(team_number, password)
+
+    store_error = _in_own_transaction(f"Storing the new password of team {team_number}", store_password)
+    record_error = _in_own_transaction(
+        f"Recording the credentials reset of team {team_number}", lambda: _record_reset(user, changed_at)
+    )
+    unlinked = 0
 
     def follow_up() -> None:
-        if isinstance(reset, Changed) and user is not None:
-            _end_portal_sessions(user)
-        unlinked.append(len(unlink_teams(Team.objects.filter(team_number=team_number), actor, reason)))
+        nonlocal unlinked
+        _end_portal_sessions(user)
+        unlinked = len(unlink_teams(Team.objects.filter(team_number=team_number), actor, CREDENTIALS_RESET))
 
     why = _in_own_transaction(f"Signing team {team_number} out of the portal and unlinking it", follow_up)
-    match reset:
-        case Changed():
-            return replace(reset, followup=FollowupFailed(why) if why else SignedOut(unlinked[0]))
-        case Refused():
-            return replace(reset, followup=FollowupFailed(why) if why else Unlinked(unlinked[0]))
+    return Changed(
+        password,
+        sessions_error=sessions_error,
+        sessions_found=found,
+        sessions_listed_after=listed_after,
+        store_error=store_error,
+        record_error=record_error,
+        followup=FollowupFailed(why) if why else SignedOut(unlinked),
+        password_stored=store_error is None and password_stored,
+    )
 
 
 def reset_team_credentials(team_number: int, actor: str) -> CredentialReset:
@@ -380,7 +327,7 @@ def reset_team_credentials(team_number: int, actor: str) -> CredentialReset:
     if not single_account():
         return Refused(SEVERAL_ACCOUNTS)
     with AuthentikManager() as manager:
-        reset = _reset_credentials(manager, team_number, actor, CREDENTIALS_RESET, unlink_on_failure=False)
+        reset = _reset_credentials(manager, team_number, actor)
 
     def record() -> None:
         AuditLog.objects.create(
@@ -395,43 +342,6 @@ def reset_team_credentials(team_number: int, actor: str) -> CredentialReset:
 
     _in_own_transaction(f"Recording the credentials reset of team {team_number}", record)
     return reset
-
-
-class TeamReset(NamedTuple):
-    credentials: CredentialReset
-    recreation_queued: bool
-
-
-def reset_team(team_number: int, actor: str, *, recreate_channels: bool) -> TeamReset:
-    """Reset Team: unlinked even when the password change fails, channels recreated when asked (queued), audited and
-    told to ops once; the record can't fail the reset. Refused, doing nothing, when teams have several accounts."""
-    if not single_account():
-        return TeamReset(Refused(SEVERAL_ACCOUNTS), recreation_queued=False)
-    team = Team.objects.get(team_number=team_number)
-    with AuthentikManager() as manager:
-        reset = _reset_credentials(manager, team_number, actor, TEAM_RESET, unlink_on_failure=True)
-
-    def record() -> None:
-        if recreate_channels:
-            QueuedTask.enqueue(SetupTeamInfrastructure(team_number=team_number, recreate=True))
-        AuditLog.objects.create(
-            action="team_reset",
-            admin_user=actor,
-            target_entity="team",
-            target_id=team_number,
-            details={
-                "team_name": team.team_name,
-                "unlinked_members": reset.unlinked,
-                "recreated_channels": recreate_channels,
-                **reset.audit_details(),
-            },
-        )
-        channels = "the role and channels are being recreated" if recreate_channels else "channels kept"
-        message = f"Team reset of {team.team_name} by {actor}: {reset.describe()}; {channels}"
-        notify_ops(message, actor=actor)
-
-    recorded = _in_own_transaction(f"Recording the reset of team {team_number}", record) is None
-    return TeamReset(reset, recreate_channels and recorded)
 
 
 @dataclass(frozen=True)
@@ -593,8 +503,6 @@ def _reset_batch(team_numbers: list[int], actor: str, progress: list[tuple[int, 
                         manager,
                         n,
                         actor,
-                        CREDENTIALS_RESET,
-                        unlink_on_failure=False,
                         on_set=lambda num, pw: progress.append((num, team_username(num), pw)),
                     ),
                 )

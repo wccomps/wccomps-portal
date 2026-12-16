@@ -2,7 +2,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import cast
 
-from django.db import connection
+from django.db import connection, transaction
 
 from core.utils import advisory_lock
 
@@ -11,11 +11,11 @@ SCHOOL_LIST_LOCK_ID = 7_261_640_002
 SCHOOL_LIST_BUSY = "The school list is being updated. Try again shortly."
 
 
-def school_list_lock() -> None:
-    """Acquire the transaction-scoped advisory lock serializing school list, open-event, registration review, and
-    packet distribution writes; released at commit before any email is sent. Re-entrant within one transaction."""
+def school_list_lock(*, shared: bool = False) -> None:
+    """Keep the school list and open event stable until commit; writers take it exclusively."""
     with connection.cursor() as cursor:
-        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [SCHOOL_LIST_LOCK_ID])
+        sql = "SELECT pg_advisory_xact_lock_shared(%s)" if shared else "SELECT pg_advisory_xact_lock(%s)"
+        cursor.execute(sql, [SCHOOL_LIST_LOCK_ID])
 
 
 def try_school_list_read_lock() -> bool:
@@ -34,4 +34,13 @@ def school_list_held() -> Iterator[None]:
     committed. Outside any transaction only. school_list_lock() inside it returns at once.
     """
     with advisory_lock(SCHOOL_LIST_LOCK_ID, wait=True):
+        yield
+
+
+@contextmanager
+def scorecard_snapshot() -> Iterator[None]:
+    """Acquire school_list_held and any other session locks before opening this snapshot."""
+    with transaction.atomic(durable=True):
+        with connection.cursor() as cursor:
+            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         yield

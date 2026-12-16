@@ -16,6 +16,7 @@ from django.db import transaction
 from django.db.models import Model, Q, QuerySet
 from django.utils import timezone
 
+from core.heartbeat import beat, beat_for
 from core.models import QueuedTask
 from core.queued_tasks import BACKEND_TASKS, PermanentTaskError, TaskPayload
 from core.task_backends import TaskBackend
@@ -33,6 +34,11 @@ class StepsState(TypedDict, total=False):
 def _running(task_id: int) -> QuerySet[QueuedTask]:
     """The task's row while it still runs: empty once it was deleted, or a reset failed or scrubbed it."""
     return QueuedTask.objects.filter(pk=task_id, status="processing")
+
+
+def lock_running_task(task_id: int) -> bool:
+    """Lock and check the claim inside the caller's transaction."""
+    return _running(task_id).select_for_update(no_key=True).exists()
 
 
 @dataclass
@@ -80,12 +86,11 @@ class TaskProgress[S: Mapping[str, object]]:
     async def while_running(self, work: Callable[[], object]) -> bool:
         """Do work (sync ORM writes) in one transaction holding the task's row lock, only while the task still runs:
         False, with nothing done, once it doesn't. A reset failing the task waits on the lock meanwhile."""
-        task_id = self.task_id
 
         @sync_to_async
         def run() -> bool:
             with transaction.atomic():
-                if not _running(task_id).select_for_update(no_key=True).exists():
+                if not lock_running_task(self.task_id):
                     return False
                 work()
                 return True
@@ -101,15 +106,11 @@ async def _target[M: Model](queryset: QuerySet[M], **lookup: object) -> M:
         raise PermanentTaskError(f"{queryset.model.__name__} {lookup} does not exist") from None
 
 
-def _nothing(*_args: object) -> None:
-    pass
-
-
 class QueueProcessor[P: TaskPayload](ABC):
-    """Runs the pending rows of one backend. on_start is called with heartbeat_name in the loop's own asyncio task
-    before its first poll, and on_pass after each poll and each task, so the process hosting the loop can tie them to
-    its liveness heartbeat. P is the payload groups core.queued_tasks.BACKEND_TASKS gives the backend: a row of any
-    other type fails at once."""
+    """Run one backend's pending rows and beat its heartbeat as polls and tasks make progress.
+
+    P is the payload groups core.queued_tasks.BACKEND_TASKS gives the backend: a row of any other type fails at once.
+    """
 
     backend: ClassVar[TaskBackend]
     heartbeat_name: ClassVar[str]
@@ -117,14 +118,14 @@ class QueueProcessor[P: TaskPayload](ABC):
     QUEUE_POLL_INTERVAL_SECONDS = 2
     QUEUE_BATCH_SIZE = 10
     MAX_BACKOFF_SECONDS = 300
-    # After a restart, only task types not marked replayable are failed when older than this.
     STRANDED_TASK_MAX_AGE = timedelta(hours=1)
-    REPLAYABLE_AFTER_RESTART: ClassVar[tuple[str, ...]] = ()
+    # These types can resume even after a lost claim or outcome write, regardless of age.
+    RECOVERABLE_CLAIMS: ClassVar[tuple[str, ...]] = ()
 
-    def __init__(self, *, on_start: Callable[[str], None] = _nothing, on_pass: Callable[[], None] = _nothing) -> None:
-        self.on_start = on_start
-        self.on_pass = on_pass
+    def __init__(self, *, heartbeat_alive: Callable[[], bool] | None = None) -> None:
+        self._heartbeat_alive = heartbeat_alive
         self.task: asyncio.Task[None] | None = None
+        self._interrupted_claims: set[int] = set()
 
     @abstractmethod
     async def dispatch(self, payload: P, task: QueuedTask) -> Mapping[str, object] | None:
@@ -150,7 +151,10 @@ class QueueProcessor[P: TaskPayload](ABC):
 
     async def run(self) -> None:
         """Recover stranded rows, then poll until cancelled; a failed poll is logged and the next one tried."""
-        self.on_start(self.heartbeat_name)
+        if self._heartbeat_alive is None:
+            beat_for(self.heartbeat_name)
+        else:
+            beat_for(self.heartbeat_name, self._heartbeat_alive)
         recovered = False
         while True:
             try:
@@ -165,19 +169,19 @@ class QueueProcessor[P: TaskPayload](ABC):
             await asyncio.sleep(self.QUEUE_POLL_INTERVAL_SECONDS)
 
     async def recover_stranded(self) -> None:
-        """Requeue this backend's tasks a previous process left in "processing" when it died.
+        """At startup, recover this backend's claims left by its previous replica.
 
-        Runs before the first poll. Each backend's queue runs in one process (one replica, Recreate strategy), so
-        no other processor can be working on these rows.
+        Each backend has one processor (one replica, Recreate strategy). Fail expired ordinary claims.
         """
+        if self.RECOVERABLE_CLAIMS:
+            await self._recover_claims()
         backend, cutoff = self.backend, timezone.now() - self.STRANDED_TASK_MAX_AGE
 
         @sync_to_async
         def recover() -> tuple[int, int]:
-            stranded = QueuedTask.objects.filter(backend=backend, status="processing")
-            recent_or_replayable = Q(created_at__gte=cutoff) | Q(task_type__in=self.REPLAYABLE_AFTER_RESTART)
-            requeued = stranded.filter(recent_or_replayable).update(status="pending", next_retry_at=None)
-            failed = stranded.exclude(recent_or_replayable).update(
+            stranded = self._stranded().exclude(task_type__in=self.RECOVERABLE_CLAIMS)
+            requeued = stranded.filter(created_at__gte=cutoff).update(status="pending", next_retry_at=None)
+            failed = stranded.filter(created_at__lt=cutoff).update(
                 status="failed", error_message="Left in processing by a restart; too old to retry"
             )
             return requeued, failed
@@ -186,8 +190,30 @@ class QueueProcessor[P: TaskPayload](ABC):
         if requeued or failed:
             logger.warning(f"Recovered stranded {backend} queue tasks: {requeued} requeued, {failed} failed as too old")
 
+    def _stranded(self) -> QuerySet[QueuedTask]:
+        return QueuedTask.objects.filter(backend=self.backend, status="processing")
+
+    @sync_to_async
+    @transaction.atomic
+    def _recover_claims(self, task_ids: set[int] | None = None) -> None:
+        claims = self._stranded().filter(task_type__in=self.RECOVERABLE_CLAIMS)
+        if task_ids is not None:
+            claims = claims.filter(pk__in=task_ids)
+        ids = list(claims.select_for_update(no_key=True).order_by("pk").values_list("pk", flat=True))
+        if ids:
+            self._on_recover_claims(ids)
+            claims.filter(pk__in=ids).update(status="pending", next_retry_at=None)
+
+    def _on_recover_claims(self, task_ids: list[int]) -> None:
+        """Settle interrupted domain work before the queue reopens these locked claims."""
+        return None
+
     async def process_pending(self) -> None:
         """Run up to QUEUE_BATCH_SIZE of this backend's due tasks, oldest first."""
+        if self._interrupted_claims:
+            # The previous batch has drained. Keep the IDs if recovery itself fails.
+            await self._recover_claims(self._interrupted_claims)
+            self._interrupted_claims.clear()
         backend, batch = self.backend, self.QUEUE_BATCH_SIZE
 
         @sync_to_async
@@ -199,14 +225,13 @@ class QueueProcessor[P: TaskPayload](ABC):
                 .order_by("created_at")[:batch]
             )
 
-        await self._process_batch(await get_pending_tasks())
+        tasks = await get_pending_tasks()
+        beat()
+        await self._process_batch(tasks)
 
     async def _process_batch(self, tasks: list[QueuedTask]) -> None:
-        self.on_pass()
-
         for task in tasks:
             await self._process_task(task)
-            self.on_pass()
 
     def _payload(self, task: QueuedTask) -> P:
         payload = task.typed_payload()
@@ -216,20 +241,17 @@ class QueueProcessor[P: TaskPayload](ABC):
         return cast(P, payload)
 
     async def _process_task(self, task: QueuedTask) -> None:
-        claimed = await QueuedTask.objects.filter(pk=task.pk, status="pending").aupdate(status="processing")
-        if not claimed:
-            return
-        task.status = "processing"
-
         try:
-            await self._run_claimed_task(task)
+            claimed = await QueuedTask.objects.filter(pk=task.pk, status="pending").aupdate(status="processing")
+            if claimed:
+                task.status = "processing"
+                await self._run_claimed_task(task)
         except Exception:
-            self._on_claim_escaped(task)
+            # A claim write can commit even when the database doesn't acknowledge it.
+            if task.task_type in self.RECOVERABLE_CLAIMS:
+                self._interrupted_claims.add(task.pk)
             raise
-
-    def _on_claim_escaped(self, task: QueuedTask) -> None:
-        """A handler or an outcome write raised after a successful claim."""
-        return None
+        beat()
 
     async def _run_claimed_task(self, task: QueuedTask) -> None:
         try:

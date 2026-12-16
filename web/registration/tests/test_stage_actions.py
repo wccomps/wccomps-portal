@@ -1,6 +1,5 @@
 """The lifecycle table: for each stage, whether the competition runs and what is done, the one next action."""
 
-from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
@@ -12,17 +11,18 @@ from registration.stage import ACTIONS, Action, EventStage, Stage, event_stage
 from team.models import Team
 
 
-def _stage(stage, *, running=False, packets_sent=False, scorecards_emailed=False):
+def _stage(stage, *, running=False, packets_sent=False, scorecard_coverage_complete=False):
     event = Event(name="Inv", season=Season(name="2026", year=2026)) if stage in (Stage.READY, Stage.PLAYED) else None
-    return EventStage(
+    reading = EventStage(
         stage=stage,
         event=event,
         running=running,
         live_data=stage != Stage.IDLE,
         closed_out_before=False,
         packets_sent=packets_sent,
-        scorecards_emailed=scorecards_emailed,
     )
+    reading.__dict__["scorecard_coverage_complete"] = scorecard_coverage_complete
+    return reading
 
 
 @pytest.mark.parametrize(
@@ -34,9 +34,9 @@ def _stage(stage, *, running=False, packets_sent=False, scorecards_emailed=False
         (Stage.READY, {"packets_sent": True, "running": True}, Action.STOP),
         (Stage.PLAYED, {"running": True}, Action.STOP),
         (Stage.PLAYED, {}, Action.FINISH),
-        (Stage.PLAYED, {"scorecards_emailed": True}, Action.CLOSE_OUT),
+        (Stage.PLAYED, {"scorecard_coverage_complete": True}, Action.CLOSE_OUT),
         (Stage.UNRECORDED, {}, Action.CLOSE_OUT),
-        (Stage.UNRECORDED, {"scorecards_emailed": True}, Action.CLOSE_OUT),
+        (Stage.UNRECORDED, {"scorecard_coverage_complete": True}, Action.CLOSE_OUT),
         (Stage.LEFTOVERS, {}, Action.CLEAR),
         (Stage.IDLE, {"running": True}, Action.STOP),
     ],
@@ -54,12 +54,14 @@ def test_every_action_says_what_to_do_and_names_its_link():
 
 
 @pytest.mark.django_db
-def test_the_stage_reads_the_packets_and_scorecard_emails(current_event):
+def test_released_packet_counts_but_bulk_mail_totals_do_not_complete_finish(current_event):
     from packets.models import Packet
 
     team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
     ServiceScore.objects.create(team=team, service_points=Decimal(1))
-    assert (event_stage().packets_sent, event_stage().scorecards_emailed) == (False, False)
+    stage = event_stage()
+    assert not stage.packets_sent
+    assert stage.next_action == Action.FINISH
 
     Packet.objects.create(
         title="P",
@@ -77,35 +79,19 @@ def test_the_stage_reads_the_packets_and_scorecard_emails(current_event):
         target_id=current_event.pk,
         details={"event": current_event.pk},
     )
-    assert (event_stage().packets_sent, event_stage().scorecards_emailed) == (True, True)
+    stage = event_stage()
+    assert stage.packets_sent
+    assert stage.next_action == Action.FINISH
 
 
 @pytest.mark.django_db
-def test_with_no_event_only_sends_since_the_last_clear_count():
+def test_an_eventless_bulk_record_does_not_identify_the_competition():
     team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
     ServiceScore.objects.create(team=team, service_points=Decimal(1))
-    old = AuditLog.objects.create(
-        action="scorecards_emailed", admin_user="gold", target_entity="event", target_id=0, details={"event": None}
-    )
-    AuditLog.objects.create(action="event_closed_out", admin_user="gold", target_entity="event", target_id=1)
-    AuditLog.objects.filter(pk=old.pk).update(created_at=datetime(2026, 1, 1, tzinfo=UTC))
-    assert not event_stage().scorecards_emailed
-
-    AuditLog.objects.create(
-        action="scorecards_emailed", admin_user="gold", target_entity="event", target_id=0, details={"event": None}
-    )
-    assert event_stage().scorecards_emailed
-
-
-@pytest.mark.django_db
-def test_with_no_event_and_nothing_ever_cleared_a_recorded_send_counts():
-    team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
-    ServiceScore.objects.create(team=team, service_points=Decimal(1))
-    assert not event_stage().scorecards_emailed
-
     AuditLog.objects.create(
         action="scorecards_emailed", admin_user="gold", target_entity="event", target_id=0, details={"event": None}
     )
 
-    assert event_stage().scorecards_emailed
-    assert event_stage().next_action == Action.CLOSE_OUT
+    stage = event_stage()
+    assert not stage.scorecard_coverage_complete
+    assert stage.next_action == Action.CLOSE_OUT

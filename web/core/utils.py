@@ -104,6 +104,11 @@ def format_competition_time(moment: datetime) -> str:
     return f"{local.strftime('%b')} {local.day}, {local.year}, {time_str}"
 
 
+def fit(text: str, limit: int) -> str:
+    """Cut text to at most limit characters, including the ellipsis if cut."""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def shorten(text: str, limit: int) -> str:
     """A preview of the text: its first `limit` characters, back to the last whitespace in their second half (inside a
     word when there is none), then "..." and a ")" for each parenthesis the cut left open. truncatechars and
@@ -166,16 +171,19 @@ def database_clock() -> datetime:
 
 
 @contextmanager
-def advisory_lock(key: int | str, *, wait: bool = False, conn: BaseDatabaseWrapper | None = None) -> Iterator[bool]:
+def advisory_lock(
+    key: int | str, *, wait: bool = False, conn: BaseDatabaseWrapper | None = None, shared: bool = False
+) -> Iterator[bool]:
     """Yields whether the lock was taken; re-entrant within one connection."""
     db = conn or connection
     lock_id = "%s" if isinstance(key, int) else "hashtextextended(%s, 0)"
+    suffix = "_shared" if shared else ""
     with db.cursor() as cursor:
         if wait:
-            cursor.execute(f"SELECT pg_advisory_lock({lock_id})", [key])  # noqa: S608 - fixed fragments
+            cursor.execute(f"SELECT pg_advisory_lock{suffix}({lock_id})", [key])  # noqa: S608 - fixed fragments
             acquired = True
         else:
-            cursor.execute(f"SELECT pg_try_advisory_lock({lock_id})", [key])  # noqa: S608 - fixed fragments
+            cursor.execute(f"SELECT pg_try_advisory_lock{suffix}({lock_id})", [key])  # noqa: S608 - fixed fragments
             row = cursor.fetchone()
             acquired = bool(row and row[0])
     try:
@@ -184,7 +192,7 @@ def advisory_lock(key: int | str, *, wait: bool = False, conn: BaseDatabaseWrapp
         if acquired:
             try:
                 with db.cursor() as cursor:
-                    cursor.execute(f"SELECT pg_advisory_unlock({lock_id})", [key])  # noqa: S608 - fixed fragments
+                    cursor.execute(f"SELECT pg_advisory_unlock{suffix}({lock_id})", [key])  # noqa: S608 - fixed fragments
             except DatabaseError, InterfaceError:
                 # Only a closed connection has released it; an aborted transaction still holds it
                 if db.connection is not None and not db.connection.closed:
@@ -195,15 +203,6 @@ def advisory_xact_lock(key: str) -> None:
     """Wait for the transaction-scoped advisory lock on key, held until the outermost transaction ends."""
     with connection.cursor() as cursor:
         cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [key])
-
-
-def _inline(lines: Iterator[str]) -> Iterator[str]:
-    """The operation's lines, ending with a failure line if it raises."""
-    try:
-        yield from lines
-    except Exception as e:
-        logger.exception("Streamed operation failed")
-        yield ndjson_done(f"Failed: {e}", success=False)
 
 
 RUN_DETACHED_THREAD = "run-detached"
@@ -219,27 +218,17 @@ def run_detached(lines: Iterator[str]) -> Iterator[str]:
 
     def run() -> None:
         try:
-            for line in _inline(lines):
+            for line in lines:
                 relay.put(line)
+        except Exception as e:
+            logger.exception("Streamed operation failed")
+            relay.put(ndjson_done(f"Failed: {e}", success=False))
         finally:
             relay.put(None)
 
     _start(run)
     while (line := relay.get()) is not None:
         yield line
-
-
-def start_detached(lines: Iterator[str]) -> None:
-    """Run a streamed operation to the end in its own thread, with nobody reading its lines.
-
-    The thread starts once the caller's transaction commits (at once outside one), so it sees what the caller wrote.
-    """
-
-    def run() -> None:
-        for _line in _inline(lines):
-            pass
-
-    transaction.on_commit(lambda: _start(run))
 
 
 def _start(run: Callable[[], None]) -> None:

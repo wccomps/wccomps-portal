@@ -27,7 +27,7 @@
             </tr>
         </c-slot>
         {% for assignment in assignments %}
-            <tr {% if assignment.has_criteria %}x-data="assignmentRow" data-score="{{ assignment.score|default:'0' }}" data-max-score="{{ assignment.orange_check.max_score }}" data-save-url="{% url 'orange_team:assignment_save' assignment.pk %}"{% endif %}>
+            <tr {% if assignment.has_criteria %}x-data="assignmentRow" data-score="{{ assignment.score|default:'0' }}" data-max-score="{{ assignment.orange_check.max_score }}" data-save-url="{% url 'orange_team:assignment_save' assignment.pk %}?roster={{ assignment.team.school_revision|stringformat:'d' }}"{% endif %}>
                 <td>Team {{ assignment.team.team_number }}</td>
                 <td>
                     {{ assignment.orange_check.title }}
@@ -107,19 +107,17 @@
                 </td>
                 <td>
                     {% if "submit" in assignment.actions %}
-                        <div>
-                            <textarea name="evaluator_notes"
-                                      form="submit-{{ assignment.pk }}"
-                                      rows="2"
-                                      placeholder="Evaluator notes (optional)"
-                                      aria-label="Evaluator notes for Team {{ assignment.team.team_number }}">{{ assignment.evaluator_notes }}</textarea>
-                            <input type="file"
-                                   name="screenshots"
-                                   form="submit-{{ assignment.pk }}"
-                                   class="d-block mt-5"
-                                   multiple
-                                   aria-label="Screenshots or files for Team {{ assignment.team.team_number }}">
-                        </div>
+                        <textarea name="evaluator_notes"
+                                  form="submit-{{ assignment.pk }}"
+                                  rows="2"
+                                  placeholder="Evaluator notes (optional)"
+                                  aria-label="Evaluator notes for Team {{ assignment.team.team_number }}">{{ assignment.evaluator_notes }}</textarea>
+                        <input type="file"
+                               name="screenshots"
+                               form="submit-{{ assignment.pk }}"
+                               class="d-block mt-5"
+                               multiple
+                               aria-label="Screenshots or files for Team {{ assignment.team.team_number }}">
                     {% elif assignment.evaluator_notes %}
                         <div class="text-sm whitespace-pre-wrap">{{ assignment.evaluator_notes }}</div>
                     {% endif %}
@@ -137,7 +135,7 @@
                 <td>
                     {% if "submit" in assignment.actions %}
                         <c-form id="submit-{{ assignment.pk }}"
-                                action="{% url 'orange_team:assignment_submit' assignment.pk %}"
+                                action="{% url 'orange_team:assignment_submit' assignment.pk %}?roster={{ assignment.team.school_revision|stringformat:'d' }}"
                                 enctype="multipart/form-data"
                                 data-confirm="Submit this check? You cannot edit the score after submission.">
                             {% csrf_token %}
@@ -145,8 +143,6 @@
                                 Submit
                             </c-button>
                         </c-form>
-                    {% else %}
-                        <span class="text-muted">Awaiting approval</span>
                     {% endif %}
                     <details>
                         <summary>Set Reminder</summary>
@@ -166,7 +162,7 @@
                                 Note:
                                 <input type="text" name="note" placeholder="Optional note">
                             </label>
-                            <c-button type="submit" variant="primary">
+                            <c-button type="submit" variant="secondary">
                                 Set
                             </c-button>
                         </c-form>

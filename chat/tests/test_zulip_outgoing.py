@@ -104,15 +104,20 @@ async def test_ranged_broadcast_reports_numbers_without_a_team(processor, fake_z
     assert result == {"delivered": [5, 6], "missing": [], "not_found": [7, 8]}
 
 
-async def test_broadcast_retry_skips_teams_reached(processor, fake_zulip, make_teams):
-    await make_teams(active=[1, 2, 3])
+async def test_broadcast_retry_skips_reached_and_refused_teams(processor, fake_zulip, make_teams):
+    await make_teams(active=[1, 2, 3, 4])
+    fake_zulip.missing_streams = {"team02"}
     fake_zulip.fail_once_on = "team03"
     payload = BroadcastMessage(target="all-teams", message="m", sender="gold")
     task = await claimed(payload)
     with pytest.raises(ZulipError):
         await run(processor, payload, task)
-    await run(processor, payload, task)
-    assert fake_zulip.sent_streams == ["team01", "team02", "team03"]
+    assert fake_zulip.sent_streams == ["team01"]
+
+    # Even if the stream appears before retry, the earlier refusal stands.
+    fake_zulip.missing_streams.clear()
+    assert await run(processor, payload, task) == {"delivered": [1, 3, 4], "missing": [2], "not_found": []}
+    assert fake_zulip.sent_streams == ["team01", "team03", "team04", "ops"]
 
 
 async def test_broadcast_retries_a_lost_connection(processor, fake_zulip, make_teams, monkeypatch):

@@ -22,7 +22,6 @@ urlpatterns = [
     path("assignments/<int:assignment_id>/reassign/", views.reassign_team, name="reassign_team"),
     path("assignments/<int:assignment_id>/save/", views.assignment_save, name="assignment_save"),
     path("assignments/<int:assignment_id>/submit/", views.assignment_submit, name="assignment_submit"),
-    path("assignments/<int:assignment_id>/approve/", views.assignment_approve, name="assignment_approve"),
     path("assignments/<int:assignment_id>/reject/", views.assignment_reject, name="assignment_reject"),
     path("screenshots/<int:screenshot_id>/", views.assignment_screenshot, name="assignment_screenshot"),
     path("export/", views.export_scores, name="export_scores"),

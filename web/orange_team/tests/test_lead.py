@@ -2,6 +2,9 @@ import pytest
 from django.contrib.auth.models import User
 from django.test import Client
 from django.utils import timezone
+from registration.models import Event, School
+from scoring.models import OrangeTeamScore
+from scoring.views.leaderboard import _scorecard_context
 
 from core.models import UserGroups
 from orange_team.models import (
@@ -16,7 +19,7 @@ pytestmark = pytest.mark.django_db
 
 
 class TestAssignmentApprove:
-    def test_approve_creates_score(self) -> None:
+    def test_approval_adds_to_an_independent_check_adjustment(self) -> None:
         lead = User.objects.create_user(username="gold1", password="test")
         UserGroups.objects.create(user=lead, authentik_id="g1", groups=["WCComps_GoldTeam"])
         orange = User.objects.create_user(username="orange1")
@@ -27,19 +30,29 @@ class TestAssignmentApprove:
             orange_check=check, user=orange, team=team, status="submitted", score=5
         )
         OrangeAssignmentResult.objects.create(assignment=assignment, criterion=c1, met=True)
+        adjustment = OrangeTeamScore.objects.create(
+            team=team,
+            orange_check=check,
+            description="Independent adjustment",
+            points_awarded=2,
+            is_approved=True,
+        )
         client = Client()
         client.force_login(User.objects.get(username="gold1"))
-        response = client.post(f"/orange-team/assignments/{assignment.pk}/approve/")
+        response = client.post("/orange-team/assignments/bulk-approve/", {"assignment_ids": [assignment.pk]})
         assert response.status_code == 302
         assignment.refresh_from_db()
         assert assignment.status == "approved"
         assert assignment.reviewed_by == lead
-        from scoring.models import OrangeTeamScore
-
-        score = OrangeTeamScore.objects.get(team=team)
-        assert score.points_awarded == 5
-        assert score.max_points == 5
-        assert score.is_approved
+        assert assignment.reviewed_at is not None
+        context = _scorecard_context(team.team_number)
+        assert context["orange_total"] == context["score"].scaling["orange_raw"] == 7
+        assert [(row["description"], row["points_awarded"], row["max_points"]) for row in context["orange_scores"]] == [
+            ("Check: Test", 5, 5),
+            ("Independent adjustment", 2, 5),
+        ]
+        adjustment.refresh_from_db()
+        assert adjustment.description == "Independent adjustment" and adjustment.points_awarded == 2
 
     def test_non_lead_cannot_approve(self) -> None:
         user = User.objects.create_user(username="orange1", password="test")
@@ -51,14 +64,12 @@ class TestAssignmentApprove:
         )
         client = Client()
         client.force_login(User.objects.get(username="orange1"))
-        response = client.post(f"/orange-team/assignments/{assignment.pk}/approve/")
+        response = client.post("/orange-team/assignments/bulk-approve/", {"assignment_ids": [assignment.pk]})
         assert response.status_code == 403
         assignment.refresh_from_db()
         assert assignment.status == "submitted"  # unchanged
 
     def test_bulk_approve_approves_selected_submitted_assignments(self) -> None:
-        from scoring.models import OrangeTeamScore
-
         lead = User.objects.create_user(username="gold1", password="test")
         UserGroups.objects.create(user=lead, authentik_id="g1", groups=["WCComps_GoldTeam"])
         orange = User.objects.create_user(username="orange1")
@@ -84,7 +95,35 @@ class TestAssignmentApprove:
         assert (a1.status, a1.reviewed_by) == ("approved", lead)
         assert (a2.status, a2.reviewed_by) == ("approved", lead)
         assert a3.status == "in_progress"
-        assert dict(OrangeTeamScore.objects.values_list("team__team_number", "points_awarded")) == {1: 8, 2: 6}
+        assert dict(OrangeAssignment.objects.published().values_list("team__team_number", "score")) == {1: 8, 2: 6}
+
+
+@pytest.mark.parametrize("bulk", [False, True], ids=["single", "bulk"])
+def test_approval_refuses_submitted_work_for_an_omitted_slot(
+    client: Client, current_event: Event, orange_team_user: User, gold_team_user: User, bulk: bool
+) -> None:
+    current_event.roster_state = Event.RosterState.FROZEN
+    current_event.save(update_fields=["roster_state"])
+    omitted = Team.objects.create(team_number=1, team_name="T1", is_active=False)
+    included = Team.objects.create(team_number=2, team_name="T2", is_active=False)
+    current_event.team_assignments.create(team=included, school=School.for_name("Example School"))
+    check = OrangeCheck.objects.create(title="Test", description="Desc", max_points=10)
+    stale, valid = (
+        OrangeAssignment.objects.create(
+            orange_check=check, user=orange_team_user, team=team, status="submitted", score=5
+        )
+        for team in (omitted, included)
+    )
+    client.force_login(gold_team_user)
+
+    ids = [stale.pk, valid.pk] if bulk else [stale.pk]
+    response = client.post("/orange-team/assignments/bulk-approve/", {"assignment_ids": ids}, follow=True)
+
+    assert b"no school in the locked event roster" in response.content
+    stale.refresh_from_db()
+    assert (stale.status, stale.reviewed_by_id) == ("submitted", None)
+    published = list(OrangeAssignment.objects.published().values_list("team_id", flat=True))
+    assert published == ([included.pk] if bulk else [])
 
 
 class TestAssignmentReject:

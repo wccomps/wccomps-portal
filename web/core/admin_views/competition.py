@@ -6,15 +6,16 @@ from typing import cast
 
 from django.contrib.auth.models import User
 from django.core.exceptions import BadRequest
+from django.db import transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, JsonResponse, StreamingHttpResponse
 from django.shortcuts import render
 from django.urls import reverse
+from django.utils.formats import date_format
 from django.views.decorators.http import require_POST
 from registration.close_out_checks import close_out_warnings
-from registration.models import Event, Season
+from registration.models import Event
 from registration.services import (
     CloseOutError,
-    NewEvent,
     TeamFix,
     cancel_event,
     cancel_event_problem,
@@ -22,8 +23,10 @@ from registration.services import (
     clear_leftovers_problem,
     close_out_capture,
     close_out_event,
-    close_out_fixes,
     close_out_problem,
+    close_out_target_problem,
+    event_revision,
+    recovery_events,
 )
 from registration.stage import EventStage, event_stage
 from scoring.models import QuotientMetadataCache
@@ -47,6 +50,7 @@ from core.forms import (
     AppSlugForm,
     CancelEventForm,
     CloseOutForm,
+    CloseOutPreviewForm,
     ResetPasswordsForm,
     SetMaxMembersForm,
     StartMessageForm,
@@ -57,8 +61,8 @@ from core.services.competition import (
     KEEP,
     ConfigEditError,
     RunOutcome,
+    edit_controlled_app,
     run_competition,
-    set_controlled_apps,
     set_max_members,
     set_schedule,
     set_start_message,
@@ -114,16 +118,12 @@ def _edit_controlled_app(request: HttpRequest, authentik_username: str, *, add: 
         if app is None:
             raise BadRequest(f"No Authentik application with the slug '{slug}'")
 
-    def change(apps: list[str]) -> list[str]:
-        if add:
-            return apps if slug in apps else [*apps, slug]
-        return [app for app in apps if app != slug]
-
-    apps = set_controlled_apps(change, authentik_username, **{"added" if add else "removed": slug})
+    apps = edit_controlled_app(slug, authentik_username, add=add)
     verb = "Added" if add else "Removed"
     return JsonResponse({"success": True, "message": f"{verb} {slug}", "apps": apps})
 
 
+@transaction.atomic
 def _action_set_schedule(request: HttpRequest, authentik_username: str) -> JsonResponse:
     from core.forms import SetScheduleForm
 
@@ -150,15 +150,20 @@ def _action_set_schedule(request: HttpRequest, authentik_username: str) -> JsonR
         raise BadRequest(str(e)) from e
 
     parts = [f"start={start_time.isoformat()}" if start_time else "", f"end={end_time.isoformat()}" if end_time else ""]
-    return JsonResponse({"success": True, "message": "Schedule updated: " + ", ".join(p for p in parts if p)})
+    message = "Schedule updated: " + ", ".join(p for p in parts if p)
+    notify_ops(f"{authentik_username}: {message}", actor=authentik_username)
+    return JsonResponse({"success": True, "message": message})
 
 
+@transaction.atomic
 def _clear_schedule_time(request: HttpRequest, authentik_username: str, *, start: bool) -> JsonResponse:
     if start:
         set_schedule(authentik_username, start=None)
     else:
         set_schedule(authentik_username, end=None)
-    return JsonResponse({"success": True, "message": f"Scheduled {'start' if start else 'stop'} cleared"})
+    message = f"Scheduled {'start' if start else 'stop'} cleared"
+    notify_ops(f"{authentik_username}: {message}", actor=authentik_username)
+    return JsonResponse({"success": True, "message": message})
 
 
 def _stream_competition_run(enable: bool, authentik_username: str) -> Iterator[str]:
@@ -257,10 +262,10 @@ def _action_reset_passwords(request: HttpRequest, authentik_username: str) -> Js
     return JsonResponse({"success": result.complete, "message": result.summary(), "csv": csv_content})
 
 
-def _stream_close_out(target: Event | NewEvent, authentik_username: str, preview: str) -> Iterator[str]:
+def _stream_close_out(target: Event, authentik_username: str, preview: str, roster_reviewed: bool) -> Iterator[str]:
     yield _progress("Closing out: freezing the results, then clearing the live data", 1, 1)
     try:
-        outcome = close_out_event(target, authentik_username, preview=preview)
+        outcome = close_out_event(target, authentik_username, preview=preview, roster_reviewed=roster_reviewed)
     except CloseOutError as e:
         yield ndjson_done(str(e), success=False)
         return
@@ -275,13 +280,27 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
     try:
         stage = event_stage()
         problem = close_out_problem(stage)
-        fixes = [link for fix in close_out_fixes(stage) for link in _fix_links(fix)] if problem else []
+        fixes = []
         capture = None
+        recovery_target = None
+        if not problem:
+            form = CloseOutPreviewForm(request.POST)
+            if not form.is_valid():
+                problem = str(next(iter(form.errors.values()))[0])
+            else:
+                target = cast(Event, form.cleaned_data["event"])
+                if form.cleaned_data["revision"] != event_revision(target):
+                    problem = "This event changed since the page loaded. Reload the page to review it."
+                else:
+                    problem = close_out_target_problem(target, stage)
+                    if stage.event is None:
+                        recovery_target = target
         if not problem:
             try:
                 capture = close_out_capture(stage.event)
             except CloseOutError as exc:
                 problem = str(exc)
+                fixes = [link for fix in exc.fixes for link in _fix_links(fix)]
         notices = close_out_warnings(stage.event, capture)
         warnings = [{"text": w.text, "url": reverse(w.url_name) if w.url_name else None} for w in notices]
         selected = (
@@ -297,7 +316,7 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
                 for row in capture.roster
             ]
         )
-        preview = capture.preview(stage.event, notices) if capture is not None else ""
+        preview = capture.preview(stage.event, notices, recovery_target=recovery_target) if capture is not None else ""
     except Exception:
         logger.exception("Close-out check failed")
         return JsonResponse({"error": CLOSE_OUT_CHECK_FAILED}, status=500)
@@ -309,7 +328,15 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
             "warnings": warnings,
             "event": str(stage.event.pk) if stage.event else "",
             "preview": preview,
+            "recovery_event": (
+                f"{recovery_target}, {date_format(recovery_target.date)}" if preview and recovery_target else ""
+            ),
             "selected": selected,
+            "roster_confirmation": (
+                CloseOutForm.ROSTER_CONFIRMATION
+                if capture and (recovery_target is not None or capture.requires_roster_review)
+                else ""
+            ),
             "heading": "Saved school scorecards" if capture and capture.saved else "Current official school scorecards",
         }
     )
@@ -340,7 +367,14 @@ def _action_close_out_event(request: HttpRequest, authentik_username: str) -> St
             iter([ndjson_done(form.first_error(), success=False)]), content_type="application/x-ndjson"
         )
     return StreamingHttpResponse(
-        run_detached(_stream_close_out(form.target(), authentik_username, form.cleaned_data["preview"])),
+        run_detached(
+            _stream_close_out(
+                form.cleaned_data["event"],
+                authentik_username,
+                form.cleaned_data["preview"],
+                form.cleaned_data["confirm"] == CloseOutForm.ROSTER_CONFIRMATION,
+            )
+        ),
         content_type="application/x-ndjson",
     )
 
@@ -391,17 +425,16 @@ def _live_context(stage: EventStage) -> dict[str, object]:
 
 
 def _close_out_context(stage: EventStage) -> dict[str, object]:
-    refusal = close_out_problem(stage, check_schools=False)
-    active_season = Season.objects.active()
+    refusal = close_out_problem(stage)
+    targets = recovery_events(stage) if not refusal else []
+    if not refusal and stage.event is None and not targets:
+        refusal = "No unused event in the active season. Set up the event this competition was played for on Seasons."
     return {
         "close_out_check_failed": CLOSE_OUT_CHECK_FAILED,
-        # Close Out records scores with no event in the active season; the Seasons page makes one active
-        "needs_active_season": stage.event is None and active_season is None,
-        "active_season": active_season,
+        "recovery_events": [(event, event_revision(event)) for event in targets],
+        "close_out_event_revision": event_revision(stage.event) if stage.event and not refusal else "",
         "can_close_out": not refusal,
-        # Shown when the section offers no button
         "close_out_refusal": refusal,
-        "event_type_choices": Event.EVENT_TYPE_CHOICES,
     }
 
 

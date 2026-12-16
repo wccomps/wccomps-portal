@@ -1,36 +1,28 @@
 {% extends "registration/admin_base.html" %}
 {% load cotton %}
 {% block title %}
-    Delete Season - WCComps Portal
+    Delete Season - {{ SITE_NAME }}
 {% endblock title %}
 {% block registration_content %}
     <div id="content-main">
         <c-page_header title="Delete Season"
                        parent_url="{% url 'registration_season_list' %}"
                        parent_label="Seasons" />
-        <c-module>
-            {% if problem %}
-                <c-alert variant="error">
-                    {{ problem }}
+        {% if problem %}
+            <c-alert variant="error">{{ problem }}</c-alert>
+        {% else %}
+            {% with count=season.events.count %}
+                <c-alert variant="warning">
+                    Delete "{{ season.name }}" and its {{ count }} event{{ count|pluralize }}?
                 </c-alert>
+            {% endwith %}
+            <c-form>
+                {% csrf_token %}
                 <c-button_row class="mt-20 justify-end">
                     <c-link href="{% url 'registration_season_list' %}" variant="cancel">Cancel</c-link>
+                    <c-button type="submit" variant="danger">Delete Season</c-button>
                 </c-button_row>
-            {% else %}
-                <c-alert variant="warning">
-                    Are you sure you want to delete the season "{{ season.name }}"?
-                    This will also delete all {{ season.events.count }} event(s) associated with this season.
-                </c-alert>
-                <c-form>
-                    {% csrf_token %}
-                    <c-button_row class="mt-20 justify-end">
-                        <c-link href="{% url 'registration_season_list' %}" variant="cancel">Cancel</c-link>
-                        <c-button type="submit" variant="danger">
-                            Delete Season
-                        </c-button>
-                    </c-button_row>
-                </c-form>
-            {% endif %}
-        </c-module>
+            </c-form>
+        {% endif %}
     </div>
 {% endblock registration_content %}

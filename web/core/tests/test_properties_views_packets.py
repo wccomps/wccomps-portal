@@ -38,9 +38,7 @@ CASES = [
         post=lambda w: form_fields(
             PacketActionForm(),
             {
-                "action": st.sampled_from(
-                    ["distribute", "resend_failed", "resend_pending", "send_new_teams", "cancel", "test_email"]
-                ),
+                "action": st.sampled_from(["distribute", "complete_distribution", "cancel", "test_email"]),
                 "team_id": st.sampled_from([str(t) for t in w.ids("team_id")]),
             },
         ),

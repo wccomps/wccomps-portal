@@ -11,9 +11,9 @@ from unittest.mock import patch
 import pytest
 from django.contrib.auth.models import User
 from django.db import connection, transaction
+from django.db.models import QuerySet
 from registration.services import SERIALIZATION_FAILURE
 
-from core import competition_utils
 from core.auth_utils import sign_out_everywhere
 from core.competition_utils import wipe_competition_data
 from core.services import linking
@@ -60,7 +60,7 @@ def team() -> Team:
 
 
 def _unlink(team: Team) -> Callable[[], object]:
-    return lambda: unlink_teams(Team.objects.filter(pk=team.pk), "gold-admin", "team_reset")
+    return lambda: unlink_teams(Team.objects.filter(pk=team.pk), "gold-admin", linking.CREDENTIALS_RESET)
 
 
 def test_a_wipe_started_while_an_unlink_holds_the_team_waits_for_it(team):
@@ -87,14 +87,16 @@ def test_a_wipe_started_while_an_unlink_holds_the_team_waits_for_it(team):
 def test_an_unlink_started_while_a_wipe_holds_the_links_waits_for_it(team):
     errors: list[BaseException] = []
     links_deleted = threading.Event()
-    original = competition_utils._used_ticket_counters
+    original = QuerySet.delete
 
-    def counters_after_a_pause():
-        links_deleted.set()
-        time.sleep(OVERLAP)
-        return original()
+    def delete_then_pause(rows):
+        deleted = original(rows)
+        if rows.model is DiscordLink:
+            links_deleted.set()
+            time.sleep(OVERLAP)
+        return deleted
 
-    with patch.object(competition_utils, "_used_ticket_counters", counters_after_a_pause):
+    with patch.object(QuerySet, "delete", delete_then_pause):
         wiping = _in_thread(wipe_competition_data, errors, repeatable_read=True)
         assert links_deleted.wait(10)
         unlinking = _in_thread(_unlink(team), errors)

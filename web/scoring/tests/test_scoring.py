@@ -10,7 +10,7 @@ Weighted Scoring (modifier derived from weights + raw maxes):
     total = (service × svc_mod) + (inject × inj_mod) + (orange × ora_mod)
           + sla + point_adjustments + red_deductions + incident_recovery
 
-Default Weights / Raw Maxes:
+Weights / raw maxima with the 160-point Orange fixture:
     service: 40% / 11454     inject: 40% / 3060     orange: 20% / 160
 """
 
@@ -59,7 +59,7 @@ class ScoringFormulaTests(TestCase):
         # Weights proportional to maxes → all modifiers = 1.0 for easy math
         # 1000/1600=62.5%, 500/1600=31.25%, 100/1600=6.25%
         OrangeCheck.objects.create(title="Orange", max_points=100)
-        self.template = ScoringTemplate.objects.create(
+        ScoringTemplate.objects.update(
             service_weight=Decimal("62.50"),
             inject_weight=Decimal("31.25"),
             orange_weight=Decimal("6.25"),
@@ -326,7 +326,6 @@ class TestLeaderboardAccess:
         assert "Leaderboard" in content
 
     def test_discord_admin_can_toggle_school_names(self, create_user_with_groups) -> None:
-        """Discord admin sees the school names toggle button and school name markup."""
         team = Team.objects.create(team_number=1, team_name="Team 1")
         SchoolInfo.objects.create(
             team=team, school=School.for_name("Test University"), contact_email="test@example.edu"
@@ -340,9 +339,7 @@ class TestLeaderboardAccess:
         response = client.get(reverse("leaderboard_page"))
         assert response.status_code == 200
         content = response.content.decode()
-        assert "toggle-names-btn" in content
         assert "Show School Names" in content
-        assert "Hide School Names" in content
         assert "Test University" in content
         assert "Team 1" in content
 
@@ -370,6 +367,7 @@ class TestLeaderboardAccess:
                 assert held
                 contended = client.get(url)
                 assertContains(contended, "School names are temporarily unavailable.")
+                assert b"Show School Names" not in contended.content
                 assert b"Current School" not in contended.content
                 assert b"Previous School" not in contended.content
                 assert reverse("leaderboard_scorecard", args=[assigned.team_number]).encode() in contended.content
@@ -395,7 +393,6 @@ class TestLeaderboardAccess:
         assert response.context["show_schools"] is True
 
     def test_non_admin_cannot_toggle_school_names(self, create_user_with_groups) -> None:
-        """Non-admin roles should not see the toggle button or school names."""
         team = Team.objects.create(team_number=1, team_name="Team 1")
         SchoolInfo.objects.create(
             team=team, school=School.for_name("Test University"), contact_email="test@example.edu"
@@ -410,15 +407,14 @@ class TestLeaderboardAccess:
         assert response.status_code == 200
         assert response.context.get("show_schools", False) is False
         content = response.content.decode()
-        assert "toggle-names-btn" not in content
         assert "Show School Names" not in content
         assert "Test University" not in content
 
     def test_leaderboard_keeps_unsigned_orange_points(self, create_user_with_groups) -> None:
-        from scoring.models import OrangeTeamScore, ScoringTemplate
+        from scoring.models import OrangeTeamScore
 
         OrangeCheck.objects.create(title="Orange", max_points=20)
-        ScoringTemplate.objects.create(service_max=Decimal("40"), inject_max=Decimal("40"))
+        ScoringTemplate.objects.update(service_max=Decimal("40"), inject_max=Decimal("40"))
         team = Team.objects.create(team_number=1, team_name="Team 1")
         OrangeTeamScore.objects.create(team=team, points_awarded=Decimal("25"), description="test", is_approved=True)
 
@@ -432,8 +428,7 @@ class TestLeaderboardAccess:
         assertContains(response, '<td class="text-right" data-palette="orange" data-heat="2">25</td>', html=True)
         assert "+25" not in content
 
-    def test_leaderboard_buttons_primary_styling(self, create_user_with_groups) -> None:
-        """Buttons at the bottom of leaderboard should use primary button styling."""
+    def test_empty_leaderboard_admin_actions(self, create_user_with_groups) -> None:
         admin_user = create_user_with_groups("admin_user", ["WCComps_Discord_Admin"])
         client = Client()
         client.force_login(admin_user)
@@ -443,13 +438,12 @@ class TestLeaderboardAccess:
         content = response.content.decode()
         assert "Download All PDFs" in content
         assert "JSON" in content
+        assert "Show School Names" not in content
         assert "Scorecard Delivery" in content
         assert "Sync Service Scores" in content
-        # Links and buttons should have the 'button default' class
-        assert 'class="button default "' in content
-        assert 'class="button  default "' in content or 'class="button default "' in content
-        # Action links styled as buttons should have role="button" so Django admin doesn't underline them
-        assert 'role="button"' in content
+        assert reverse("scoring:email_scorecards") in content
+        assert reverse("scoring:export_scorecards") in content
+        assert reverse("scoring:api_scores") in content
 
     def test_leaderboard_action_buttons_gated_to_endpoint_permissions(self, create_user_with_groups) -> None:
         """Action buttons only show to roles whose endpoint admits them (no dead 403 buttons)."""
@@ -716,9 +710,9 @@ class TestIncidentFindingMatching:
         user = create_user_with_groups("gold_user", ["WCComps_GoldTeam"])
         team = Team.objects.create(team_number=1, team_name="Test Team")
 
-        # Create template with equal weights (modifier=1.0 when weight ∝ max)
+        # Modifier = 1.0 when weight is proportional to raw maximum.
         OrangeCheck.objects.create(title="Orange", max_points=100)
-        ScoringTemplate.objects.create(
+        ScoringTemplate.objects.update(
             service_weight=Decimal("62.50"),
             inject_weight=Decimal("31.25"),
             orange_weight=Decimal("6.25"),
@@ -868,13 +862,6 @@ class ScalingContextTests(TestCase):
         self.user = User.objects.create_user(username="testuser", password="test123")
         self.team = Team.objects.create(team_number=1, team_name="Test Team")
         OrangeCheck.objects.create(title="Orange", max_points=160)
-        ScoringTemplate.objects.create(
-            service_weight=Decimal("40"),
-            inject_weight=Decimal("40"),
-            orange_weight=Decimal("20"),
-            service_max=Decimal("11454"),
-            inject_max=Decimal("3060"),
-        )
         ServiceScore.objects.create(
             team=self.team,
             service_points=Decimal("8000"),

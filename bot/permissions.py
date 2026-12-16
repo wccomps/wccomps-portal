@@ -10,6 +10,7 @@ import discord
 from asgiref.sync import sync_to_async
 from discord.app_commands.commands import Check
 from django.db import transaction
+from django.db.models import QuerySet
 from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 from registration.models import Event, EventTeamAssignment
 
@@ -20,12 +21,8 @@ from ticketing.access import TICKET_STAFF, ticket_open_to
 from ticketing.models import Ticket
 
 
-def _active_link(discord_id: int) -> DiscordLink | None:
-    return (
-        DiscordLink.objects.select_related("user__usergroups", "team")
-        .filter(discord_id=discord_id, is_active=True)
-        .first()
-    )
+def _active_links(discord_id: int) -> QuerySet[DiscordLink]:
+    return DiscordLink.objects.select_related("user__usergroups", "team").filter(discord_id=discord_id, is_active=True)
 
 
 def _enabled_seat(link: DiscordLink | None) -> Seat | None:
@@ -35,7 +32,7 @@ def _enabled_seat(link: DiscordLink | None) -> Seat | None:
 
 @sync_to_async
 def has_permission(discord_id: int, permission: str) -> bool:
-    link = _active_link(discord_id)
+    link = _active_links(discord_id).first()
     return link is not None and groups_grant(permission_groups_of(link.user), permission)
 
 
@@ -87,10 +84,7 @@ def _school_assignment(team: Team) -> tuple[int | None, int | None]:
     return event_id, school_id
 
 
-def _submission_seat(discord_id: int) -> tuple[DiscordLink, Seat] | str:
-    if not try_school_list_read_lock():
-        return SCHOOL_LIST_BUSY
-    link = _active_link(discord_id)
+def _team_seat(link: DiscordLink | None) -> tuple[DiscordLink, Seat] | str:
     if link is None or (seat := link.seat()) is None:
         return NOT_ON_A_TEAM
     if not seat.enabled:
@@ -100,7 +94,17 @@ def _submission_seat(discord_id: int) -> tuple[DiscordLink, Seat] | str:
 
 def team_submission(discord_id: int, expected: TeamBinding | None = None) -> Seat | str:
     """Authorize in the writer's transaction. If a command checked earlier, require that same school and seat."""
-    current = _submission_seat(discord_id)
+    if not try_school_list_read_lock():
+        return SCHOOL_LIST_BUSY
+    links = _active_links(discord_id)
+    candidate = links.values_list("pk", "team_id").first()
+    if candidate is None or candidate[1] is None:
+        return NOT_ON_A_TEAM
+    link_id, team_id = candidate
+    # Order with team resets and relinks; a direct unlink can still win before the link lock.
+    Team.objects.filter(pk=team_id).lock()
+    link = links.select_for_update(of=("self",)).filter(pk=link_id, team_id=team_id).first()
+    current = _team_seat(link)
     if isinstance(current, str):
         return current
     link, seat = current
@@ -116,11 +120,22 @@ def team_submission(discord_id: int, expected: TeamBinding | None = None) -> Sea
 @sync_to_async
 @transaction.atomic
 def _checked_team_binding(discord_id: int) -> TeamBinding | str:
-    current = _submission_seat(discord_id)
+    if not try_school_list_read_lock():
+        return SCHOOL_LIST_BUSY
+    current = _team_seat(_active_links(discord_id).first())
     if isinstance(current, str):
         return current
     link, seat = current
     return TeamBinding(link.pk, seat.team.pk, *_school_assignment(seat.team))
+
+
+async def check_team_member(interaction: discord.Interaction) -> bool:
+    """Read-only team commands need a current seat but no binding for a later write."""
+    current = _team_seat(await _active_links(interaction.user.id).afirst())
+    if isinstance(current, str):
+        await interaction.response.send_message(current, ephemeral=True)
+        return False
+    return True
 
 
 async def check_blue_team(interaction: discord.Interaction) -> bool:
@@ -135,7 +150,7 @@ async def check_blue_team(interaction: discord.Interaction) -> bool:
 @sync_to_async
 def ticket_access(discord_id: int) -> tuple[bool, Team | None]:
     """Whether the linked account is ticket staff, and the team of its enabled seat, from one read of the link."""
-    link = _active_link(discord_id)
+    link = _active_links(discord_id).first()
     if link is None:
         return False, None
     seat = _enabled_seat(link)

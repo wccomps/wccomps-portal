@@ -11,7 +11,8 @@ from discord.ext import commands
 from django.conf import settings
 from django.utils import timezone
 
-from bot.utils import DISCORD_SHORT_TEXT_CHAR_LIMIT, fit, org_named
+from bot.utils import DISCORD_SHORT_TEXT_CHAR_LIMIT, org_named
+from core.utils import fit
 from team.models import DiscordLink, LinkRateLimit, LinkToken
 
 logger = logging.getLogger(__name__)

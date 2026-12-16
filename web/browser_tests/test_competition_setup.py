@@ -3,6 +3,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.urls import reverse
 
 from core.tests.roles import role_user
 
@@ -11,14 +12,21 @@ from .conftest import create_session_context, visit_and_capture_errors
 pytestmark = [pytest.mark.browser, pytest.mark.django_db(transaction=True)]
 
 
-def test_clear_end_time_asks_then_cancels_the_scheduled_stop(live_server, pw_browser):
+@pytest.mark.parametrize("start_retry", [False, True], ids=["scheduled-stop", "start-retry"])
+def test_clear_cancels_the_scheduled_stop_or_remaining_start_retries(live_server, pw_browser, start_retry):
     from datetime import UTC, datetime
 
     from core.models import CompetitionConfig
 
     CompetitionConfig.objects.update_or_create(
-        pk=1, defaults={"competition_end_time": datetime(2099, 1, 1, tzinfo=UTC)}
+        pk=1,
+        defaults=(
+            {"timer_series_enable": True, "timer_series_attempt": 1, "timer_series_started": datetime.now(UTC)}
+            if start_retry
+            else {"competition_end_time": datetime(2099, 1, 1, tzinfo=UTC)}
+        ),
     )
+    label = "Clear start time" if start_retry else "Clear end time"
     context = create_session_context(pw_browser, live_server, role_user("gold_team"))
     manager = MagicMock()
     manager.__enter__.return_value = manager
@@ -29,10 +37,12 @@ def test_clear_end_time_asks_then_cancels_the_scheduled_stop(live_server, pw_bro
             page, _, errors = visit_and_capture_errors(context, url)
             page.on("dialog", lambda dialog: dialog.accept())
             with page.expect_navigation(url=url, timeout=10000):
-                page.get_by_role("button", name="Clear end time").click()
+                page.get_by_role("button", name=label).click()
 
-            assert CompetitionConfig.get_config().competition_end_time is None
-            assert page.get_by_role("button", name="Clear end time").count() == 0
+            config = CompetitionConfig.get_config()
+            assert config.timer_series_enable is None
+            assert config.competition_end_time is None
+            assert page.get_by_role("button", name=label).count() == 0
             assert not errors, errors
     finally:
         context.close()
@@ -111,5 +121,40 @@ def test_the_readiness_results_are_a_standard_table_with_result_badges(live_serv
             assert "button" in fix.get_attribute("class").split()
             assert page.locator(".btn, .btn-sm, .ms-auto").count() == 0
             assert not errors, errors
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize(
+    ("tail", "error"),
+    [
+        ('{"done":true,"success":true,"message":"Checks complete."}', None),
+        ("", "Stream ended unexpectedly"),
+        ('{"done":true,"success":true,"message":"Checks complete."}\n{"step":', "Readiness check failed:"),
+    ],
+    ids=["no-final-newline", "no-terminal-message", "truncated-after-terminal"],
+)
+def test_readiness_shows_a_summary_only_after_a_complete_stream(live_server, pw_browser, tail, error):
+    context = create_session_context(pw_browser, live_server, role_user("gold_team"))
+    page = context.new_page()
+    page.add_init_script("delete ReadableStream.prototype[Symbol.asyncIterator]")
+    try:
+        page.route("**" + reverse("admin_competition_apps"), lambda route: route.fulfill(json={"apps": []}))
+        page.route(
+            "**" + reverse("admin_competition_action"),
+            lambda route: route.fulfill(
+                content_type="application/x-ndjson",
+                body='{"step":"Scoring","severity":"pass","detail":"Résumé checked"}\n' + tail,
+            ),
+        )
+        page.goto(live_server.url + reverse("admin_competition_setup"))
+        page.get_by_role("button", name="Run Checks").click()
+        page.get_by_role("cell", name="Résumé checked").wait_for()
+        summary = page.get_by_text("Checks complete.", exact=True)
+        if error:
+            page.get_by_role("alert").filter(has_text=error).wait_for()
+            assert summary.count() == 0
+        else:
+            summary.wait_for()
     finally:
         context.close()

@@ -49,7 +49,8 @@ def test_a_zero_weight_saves_when_the_rest_make_100(client: Client, weights: tup
 
 
 def test_saving_weights_preserves_a_maximum_imported_after_the_form_loaded(client: Client, monkeypatch) -> None:
-    template = ScoringTemplate.objects.create(service_max=100)
+    ScoringTemplate.objects.update(service_max=100)
+    template = ScoringTemplate.objects.get()
     validate = ScoringTemplateForm.is_valid
 
     def validate_after_import(form):

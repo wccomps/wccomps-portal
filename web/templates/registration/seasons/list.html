@@ -1,14 +1,14 @@
 {% extends "registration/admin_base.html" %}
-{% load cotton %}
+{% load cotton page_titles %}
 {% block title %}
-    Seasons - WCComps Portal
+    Seasons - {{ SITE_NAME }}
 {% endblock title %}
 {% block registration_content %}
     <div id="content-main">
-        <c-page_header title="Seasons" />
+        <c-page_header title="{% page_title 'registration_season_list' %}" />
         <c-module filtered="true">
             <c-slot name="toolbar">
-                <c-link href="{% url 'registration_season_create' %}" variant="add">Create Season</c-link>
+                <c-link href="{% url 'registration_season_create' %}" variant="primary">Create Season</c-link>
             </c-slot>
             <c-filter_toolbar form_id="seasons-filter"
                               hx_get="{% url 'registration_season_list' %}"

@@ -34,16 +34,17 @@ logger = logging.getLogger(__name__)
 
 
 async def delete_team_infrastructure(
-    guild: discord.Guild, team: Team, reason: str, *, then_setup: bool = False
+    guild: discord.Guild, team: Team, reason: str, *, then_setup: bool = False, gone: set[int] | None = None
 ) -> list[str]:
     """Delete a team's category, channels and role (by ID or name); return the kinds deleted. An ID is cleared once
     its object is gone; channels_need_clearing is set while one is left (a failed channel delete is only logged).
     then_setup queues the setup in the same transaction when nothing is left and members are linked. Deleting the
-    chat channel deletes its ticket threads, so their IDs are cleared too."""
+    chat channel deletes its ticket threads, so their IDs are cleared too. During a rebuild, ignore role and
+    category IDs already confirmed absent: Discord may still cache them."""
     deleted_items: list[str] = []
     category_gone = role_gone = True
 
-    category = find_team_category(guild, team)
+    category = find_team_category(guild, team, gone if gone is not None else ())
     if category:
         chat_channel = category_chat_channel(category)
         chat_deleted = False
@@ -67,8 +68,10 @@ async def delete_team_infrastructure(
         except Exception as e:
             category_gone = False
             logger.exception(f"Failed to delete category: {e}")
+        if category_gone and gone is not None:
+            gone.add(category.id)
 
-    role = find_team_role(guild, team)
+    role = find_team_role(guild, team, gone if gone is not None else ())
     if role:
         try:
             await role.delete(reason=reason)
@@ -78,9 +81,11 @@ async def delete_team_infrastructure(
         except Exception as e:
             role_gone = False
             logger.exception(f"Failed to delete role: {e}")
+        if role_gone and gone is not None:
+            gone.add(role.id)
 
     cleared = [
-        field for field, gone in (("discord_role_id", role_gone), ("discord_category_id", category_gone)) if gone
+        field for field, absent in (("discord_role_id", role_gone), ("discord_category_id", category_gone)) if absent
     ]
     for field in cleared:
         setattr(team, field, None)
@@ -125,34 +130,9 @@ def guest_role_permissions() -> dict[str, dict[str, bool]]:
 type Overwrites = dict[discord.Role | discord.Member | discord.Object, discord.PermissionOverwrite]
 
 
-async def recreate_team_infrastructure(
-    guild: discord.Guild,
-    team: Team,
-    reason: str,
-    bot: discord.Client | None = None,
-    progress: TaskProgress[StepsState] | None = None,
-) -> tuple[list[str], discord.CategoryChannel]:
-    """Delete what the team has in Discord and set it up again; returns what was deleted and the new category. With
-    progress the delete counts as a step, so a retry keeps what the first attempt built."""
-    deleted: list[str] = []
-    gone: set[int] = set()
-    if not (progress and progress.done) or team.channels_need_clearing:
-        old = {"role": find_team_role(guild, team), "category": find_team_category(guild, team)}
-        deleted = await delete_team_infrastructure(guild, team, reason=reason)
-        if team.channels_need_clearing:
-            raise TeamInfrastructureError(f"Could not delete team {team.team_number}'s old role or category")
-        gone = {item.id for kind, item in old.items() if item and kind in deleted}
-        if progress:
-            await progress.advance()
-    category = await setup_team_infrastructure(guild, team, bot=bot, gone=gone)
-    if category is None:
-        raise TeamInfrastructureError(f"Could not delete team {team.team_number}'s old role or category")
-    return deleted, category
-
-
 async def setup_team_infrastructure(
     guild: discord.Guild, team: Team, bot: discord.Client | None = None, *, gone: Collection[int] = ()
-) -> discord.CategoryChannel | None:
+) -> None:
     """Give a team its role and its category with chat and voice channels, reusing what exists (never the IDs in
     gone) and recording each ID once created; then deliver its queued announcements and sync its members' roles.
 
@@ -162,7 +142,7 @@ async def setup_team_infrastructure(
     team_number = team.team_number
     if team.channels_need_clearing:
         logger.info(f"Team {team_number} is set up once its old role and category are removed")
-        return None
+        return
 
     async def step[T](what: str, work: Awaitable[T]) -> T:
         try:
@@ -217,8 +197,6 @@ async def setup_team_infrastructure(
             member = guild.get_member(link.discord_id)
             if member:
                 await sync_member_roles(guild, member)
-
-    return category
 
 
 async def _record(team: Team, **ids: int) -> None:

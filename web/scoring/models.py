@@ -100,6 +100,7 @@ class ScoringTemplate(models.Model):
 
     class Meta:
         db_table = "scoring_template"
+        get_latest_by = "pk"
         verbose_name = "Scoring Template"
         verbose_name_plural = "Scoring Templates"
 
@@ -608,6 +609,9 @@ class OrangeTeamScore(Approvable):
         related_name="orange_scores",
         help_text="Orange check this score was created from",
     )
+    independent_adjustment = models.BooleanField(
+        default=True, help_text="Confirm this score is separate from a new assignment for this team and check."
+    )
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -766,6 +770,11 @@ class ScorecardDispatch(models.Model):
     paused_at = models.DateTimeField(null=True, blank=True)
     revision = models.PositiveIntegerField(default=0)
 
+    @classmethod
+    def with_history(cls) -> models.QuerySet[ScorecardDispatch]:
+        """Dispatches other than the empty legacy markers seeded for every existing event."""
+        return cls.objects.exclude(legacy=True, paused_at__isnull=True, revision=0, deliveries__isnull=True)
+
 
 class ScorecardDelivery(models.Model):
     """The history for a school in a team slot at one event, even if the slot is later reassigned."""
@@ -837,6 +846,7 @@ class ScorecardAttempt(models.Model):
     address = models.EmailField()
     requested_by = models.CharField(max_length=255)
     requested_at = models.DateTimeField(auto_now_add=True)
+    message_id = models.TextField(blank=True, db_default="")
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     status = models.CharField(max_length=8, choices=Status.choices, default=Status.QUEUED)

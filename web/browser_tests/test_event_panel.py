@@ -40,7 +40,7 @@ def _controls(page):
     }
 
 
-def test_with_no_event_the_event_section_sends_you_to_the_import(live_server, pw_browser):
+def test_with_no_event_the_event_section_sends_you_to_seasons(live_server, pw_browser):
     user = role_user("gold_team")
     context = create_session_context(pw_browser, live_server, user)
     manager = MagicMock()
@@ -54,10 +54,10 @@ def test_with_no_event_the_event_section_sends_you_to_the_import(live_server, pw
             action = panel.locator("a.button").first
             assert status == 200
             assert "No event open" in text
-            assert "Import the next school list to open an event." in text
+            assert "Open the next event from Seasons to set up its roster." in text
             assert (action.inner_text(), action.get_attribute("href")) == (
-                "Import the school list",
-                "/ops/school-info/import/",
+                "Open an event",
+                reverse("registration_season_list"),
             )
             assert _controls(page) == {"start": 1, "stop": 1, "close out": 0}
             assert page.locator("#controls").get_by_role("button", name="Start Competition").is_enabled()
@@ -79,7 +79,7 @@ def test_played_and_stopped_the_page_checks_unfinished_work(live_server, pw_brow
             page, status, errors = visit_and_capture_errors(context, f"{live_server.url}/ops/admin/competition/")
             panel = page.locator("#event-panel")
             # The close-out check loads after the page and lists the unfinished work in the section below
-            advisory = page.locator("#close-out").get_by_role("link", name="No bulk scorecard send")
+            advisory = page.locator("#close-out").get_by_role("link", name="No per-address scorecard history")
             advisory.wait_for(state="visible")
             assert advisory.get_attribute("href") == reverse("scoring:email_scorecards")
             text = panel.inner_text()

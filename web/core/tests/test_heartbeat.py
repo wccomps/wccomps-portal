@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -190,25 +190,46 @@ def test_health_imports_no_django(hb_dir):
     assert out.stdout.strip() == "False", out.stdout + out.stderr
 
 
-async def test_a_queue_processor_beats_through_its_hooks(monkeypatch):
-    """Wired as the worker process wires it, with no Discord client: each poll advances queue-worker."""
+@pytest.mark.parametrize("name", [heartbeat.QUEUE_WORKER, heartbeat.QUEUE_ZULIP])
+async def test_an_idle_queue_beats_after_a_successful_poll(name, monkeypatch):
+    from chat.zulip.outgoing import ZulipQueueProcessor
     from core import task_queue
     from core.worker_tasks import WorkerQueueProcessor
 
+    retrying = asyncio.Event()
+    release = asyncio.Event()
+    credited = asyncio.Event()
     beats: list[str] = []
-    monkeypatch.setattr(heartbeat, "record", lambda name, alive: beats.append(name))
-    processor = WorkerQueueProcessor(on_start=heartbeat.beat_for, on_pass=heartbeat.beat)
+
+    async def poll() -> list[object]:
+        if not retrying.is_set():
+            retrying.set()
+            raise RuntimeError("db down")
+        await release.wait()
+        release.clear()
+        return []
+
+    def record(name, alive):
+        if alive():
+            beats.append(name)
+            credited.set()
+
+    monkeypatch.setattr(heartbeat, "record", record)
+    processor = WorkerQueueProcessor() if name == heartbeat.QUEUE_WORKER else ZulipQueueProcessor(MagicMock())
     monkeypatch.setattr(task_queue, "recycle_db_connection", AsyncMock())
     monkeypatch.setattr(processor, "recover_stranded", AsyncMock())
-    monkeypatch.setattr(task_queue, "sync_to_async", lambda func: lambda: _no_rows())
-    processor.QUEUE_POLL_INTERVAL_SECONDS = 0.01
+    monkeypatch.setattr(task_queue, "sync_to_async", lambda func: poll)
+    processor.QUEUE_POLL_INTERVAL_SECONDS = 0
 
     processor.start()
-    await asyncio.sleep(0.05)
-    processor.stop()
+    try:
+        await asyncio.wait_for(retrying.wait(), 5)
+        assert not beats
+        release.set()
+        await asyncio.wait_for(credited.wait(), 5)
+    finally:
+        processor.stop()
+        with pytest.raises(asyncio.CancelledError):
+            await processor.task
 
-    assert beats and set(beats) == {"queue-worker"}
-
-
-async def _no_rows() -> list[object]:
-    return []
+    assert beats == [name]

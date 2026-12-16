@@ -1,18 +1,17 @@
 {% extends "registration/admin_base.html" %}
 {% load cotton status_variants %}
 {% block title %}
-    {{ event.name }} - WCComps Portal
+    {{ event.name }} - {{ SITE_NAME }}
 {% endblock title %}
 {% block registration_content %}
     <div id="content-main">
         <c-page_header title="{{ event.name }}"
-                       subtitle="{{ event.season.name }}"
                        parent_url="{% url 'registration_event_list' season_id=event.season_id %}"
                        parent_label="{{ event.season.name }} Events" />
         <c-module>
             <c-slot name="toolbar">
                 <c-link href="{% url 'registration_event_edit' event_id=event.id %}"
-                        variant="change">Edit Event</c-link>
+                        variant="secondary">Edit Event</c-link>
                 {% if has_archive %}
                     <c-link href="{% url 'registration_event_archive' event_id=event.id %}">Download Close Out Archive (ZIP)</c-link>
                 {% endif %}
@@ -41,6 +40,34 @@
             </c-detail_grid>
         </c-module>
         <c-module title="Teams">
+            {% if can_open %}
+                {% if open_problem %}
+                    <p class="help-text">{{ open_problem }}</p>
+                {% else %}
+                    <p>Open this event to set its roster. This does not start the competition or change public registration.</p>
+                    <c-alert variant="warning">
+                        {{ opening_cleanup_warning }}
+                    </c-alert>
+                    <c-form action="{% url 'registration_event_open' event_id=event.id %}"
+                            class="mb-20">
+                        {% csrf_token %}
+                        <input type="hidden" name="revision" value="{{ event_revision }}">
+                        <c-button type="submit" variant="primary">
+                            Open Event for Roster Setup
+                        </c-button>
+                    </c-form>
+                {% endif %}
+            {% endif %}
+            {% if not event.is_finalized and not event.roster_is_locked and event.season.is_active %}
+                <p>
+                    {% if event.is_active %}
+                        <a href="{% url 'school_info_add' %}">Add a school manually</a> ·
+                    {% elif open_problem %}
+                        <a href="{% url 'school_info' %}">Review School Information</a> ·
+                    {% endif %}
+                    <a href="{% url 'school_info_import' %}?event={{ event.pk }}">Import schools from CSV</a>
+                </p>
+            {% endif %}
             <p>
                 <strong>{{ total_enrolled }}</strong> enrolled,
                 <strong>{{ total_assigned }}</strong> teams assigned,
@@ -49,7 +76,7 @@
             {% if event.is_active and event.roster_is_locked %}
                 <p>Team numbers are locked for this event. Stopping the competition does not unlock them.</p>
             {% elif packets_sent %}
-                <p class="text-success">Packets sent for this event, so its teams can no longer be unassigned here.</p>
+                <p>Packets were released. Teams can no longer be unassigned here.</p>
             {% endif %}
             {% if assignable_count > 0 %}
                 <c-form action="{% url 'registration_assign_teams' event_id=event.id %}"
@@ -107,9 +134,6 @@
                         <td>
                             {% if item.assignment %}
                                 <strong>Team {{ item.assignment.team.team_number|stringformat:"02d" }}</strong>
-                                {% if item.assignment.prestart_score_evidence %}
-                                    <p>This team number had activity before Start. Verify which school earned the scores before sharing them.</p>
-                                {% endif %}
                             {% elif item.can_assign %}
                                 <span class="text-muted">Ready to assign</span>
                             {% else %}

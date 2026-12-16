@@ -68,6 +68,10 @@
                 font-weight: bold;
             }
 
+            .row-total strong {
+                font-weight: inherit;
+            }
+
             .score-negative {
                 color: #c0392b;
             }
@@ -86,7 +90,7 @@
                 margin: 5px 0 15px 0;
             }
 
-            .outcomes {
+            #inject_details td[colspan] {
                 color: #666;
                 font-size: 12px;
                 padding-left: 16px;
@@ -334,155 +338,7 @@
             | Orange Checks: {{ scaling.orange_raw|floatformat:0 }} raw × {{ scaling.orange_modifier|floatformat:2 }}
         </p>
         {% include "scoring/_service_correction_lines.html" %}
-        {% if stats.service_stats %}
-            <h2>Service Uptime Detail</h2>
-            <table>
-                <thead>
-                    <tr>
-                        <th>Service</th>
-                        <th class="text-right">Points</th>
-                        <th class="text-right">SLA Violations</th>
-                        <th class="text-right">vs Avg</th>
-                        <th class="text-right">Rank</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for svc in stats.service_stats %}
-                        <tr {% if svc.below_avg %}class="row-danger"{% endif %}>
-                            <td>{{ svc.name }}</td>
-                            <td class="text-right">{{ svc.points|floatformat:0 }}</td>
-                            <td class="text-right">{{ svc.sla_violations }}</td>
-                            <td class="text-right">
-                                {% if svc.delta > 0 %}
-                                    <span class="score-positive">+{{ svc.delta }}</span>
-                                {% elif svc.delta < 0 %}
-                                    <span class="score-negative">{{ svc.delta }}</span>
-                                {% else %}
-                                    0
-                                {% endif %}
-                            </td>
-                            <td class="text-right">#{{ svc.rank }}</td>
-                        </tr>
-                    {% endfor %}
-                    <tr class="row-total">
-                        <td>Total</td>
-                        <td class="text-right">{{ service_total|floatformat:0 }}</td>
-                        <td class="text-right">{{ service_sla_total }}</td>
-                        <td></td>
-                        <td></td>
-                    </tr>
-                </tbody>
-            </table>
-        {% endif %}
-        <h2>Red Team Detail</h2>
-        {% if red_scores %}
-            <table>
-                <thead>
-                    <tr>
-                        <th>Attack Type</th>
-                        <th>Target</th>
-                        <th>Breakdown</th>
-                        <th class="text-right">Deduction</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for finding in red_scores %}
-                        <tr>
-                            <td>{{ finding.attack_type.name|default:"Unknown" }}</td>
-                            <td>
-                                {% if finding.affected_boxes_display %}{{ finding.affected_boxes_display }}{% endif %}
-                                {% if finding.affected_service %}({{ finding.affected_service }}){% endif %}
-                            </td>
-                            <td>{{ finding.outcomes_display|join:", " }}</td>
-                            <td class="text-right">
-                                <span class="score-negative">-{{ finding.points_per_team|floatformat:0 }}</span>
-                            </td>
-                        </tr>
-                    {% endfor %}
-                    <tr class="row-total">
-                        <td>Total</td>
-                        <td></td>
-                        <td></td>
-                        <td class="text-right">
-                            <span class="score-negative">-{{ red_total|floatformat:0 }}</span>
-                        </td>
-                    </tr>
-                </tbody>
-            </table>
-        {% else %}
-            <p>No red team deductions.</p>
-        {% endif %}
-        {% if stats.inject_stats %}
-            <h2>Inject Detail</h2>
-            <table>
-                <thead>
-                    <tr>
-                        <th>Inject</th>
-                        <th class="text-right">Points</th>
-                        <th class="text-right">vs Avg</th>
-                        <th class="text-right">Rank</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for inj in stats.inject_stats %}
-                        <tr {% if inj.below_avg %}class="row-danger"{% endif %}>
-                            <td>{{ inj.name }}</td>
-                            <td class="text-right">
-                                {{ inj.points|floatformat:0 }}{% if inj.max_points is not None %} / {{ inj.max_points|floatformat:0 }}{% endif %}
-                            </td>
-                            <td class="text-right">
-                                {% if inj.delta > 0 %}
-                                    <span class="score-positive">+{{ inj.delta }}</span>
-                                {% elif inj.delta < 0 %}
-                                    <span class="score-negative">{{ inj.delta }}</span>
-                                {% else %}
-                                    0
-                                {% endif %}
-                            </td>
-                            <td class="text-right">#{{ inj.rank }}</td>
-                        </tr>
-                        {% if inj.feedback %}
-                            <tr>
-                                <td colspan="4" class="outcomes">
-                                    <em>{{ inj.feedback }}</em>
-                                </td>
-                            </tr>
-                        {% endif %}
-                    {% endfor %}
-                    <tr class="row-total">
-                        <td>Total</td>
-                        <td class="text-right">{{ inject_total|floatformat:0 }}</td>
-                        <td></td>
-                        <td></td>
-                    </tr>
-                </tbody>
-            </table>
-        {% endif %}
-        {% if orange_scores %}
-            <h2>Orange Team Detail</h2>
-            <table>
-                <thead>
-                    <tr>
-                        <th>Check</th>
-                        <th class="text-right">Points</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for o in orange_scores %}
-                        <tr>
-                            <td>{{ o.description }}</td>
-                            <td class="text-right">
-                                {{ o.points_awarded|floatformat:0 }}{% if o.max_points is not None %} / {{ o.max_points|floatformat:0 }}{% endif %}
-                            </td>
-                        </tr>
-                    {% endfor %}
-                    <tr class="row-total">
-                        <td>Total</td>
-                        <td class="text-right">{{ orange_total|floatformat:0 }}</td>
-                    </tr>
-                </tbody>
-            </table>
-        {% endif %}
+        {% include "scoring/_scorecard_details.html" with print_layout="true" %}
         <div class="footer">
             Generated on {% now "Y-m-d H:i" %} | {{ ORG_SHORT_NAME }} Scoring System
         </div>

@@ -4,7 +4,7 @@ from typing import NamedTuple
 
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.db.models.base import ModelBase
 from django.utils import timezone
@@ -55,15 +55,6 @@ class UnassignedActivationError(ValueError):
     """The open event's locked roster has no school for a slot being activated."""
 
 
-def frozen_activation_problem(team_numbers: Iterable[int]) -> str:
-    from registration.models import Event
-
-    event = Event.objects.with_locked_roster().filter(is_active=True).first()
-    if event is not None and (numbers := event.unassigned_slots_text(team_numbers)):
-        return f"Cannot activate team slots {numbers}: no school is assigned in the open event."
-    return ""
-
-
 class TeamQuerySet(models.QuerySet["Team"]):
     def held_by(self, groups: Iterable[str]) -> TeamQuerySet:
         """The teams these Authentik groups put an account on (Team.is_held_by, as a query)."""
@@ -76,14 +67,28 @@ class TeamQuerySet(models.QuerySet["Team"]):
         return list(self.select_for_update(no_key=True).order_by("pk").values_list("pk", flat=True))
 
     @transaction.atomic
-    def set_active(self, active: bool) -> int:
+    def set_active(self, active: bool) -> dict[int, int]:
+        """Return the changed slots' IDs and team numbers under the same locks as the update."""
         from registration.locks import school_list_lock
+        from registration.models import Event
 
         school_list_lock()
-        teams = Team.objects.filter(pk__in=self.lock())
-        if active and (problem := frozen_activation_problem(teams.values_list("team_number", flat=True))):
-            raise UnassignedActivationError(problem)
-        return teams.update(is_active=active)
+        changed = dict(
+            self.filter(is_active=not active)
+            .select_for_update(no_key=True)
+            .order_by("pk")
+            .values_list("pk", "team_number")
+        )
+        if not changed:
+            return {}
+        if active:
+            event = Event.objects.with_locked_roster().filter(is_active=True).first()
+            if event and (missing := event.unassigned_slots_text(changed.values())):
+                raise UnassignedActivationError(
+                    f"Cannot activate team slots {missing}: no school is assigned in the open event."
+                )
+        Team.objects.filter(pk__in=changed).update(is_active=active)
+        return changed
 
     def with_active_member_count(self) -> TeamQuerySet:
         return self.annotate(
@@ -108,6 +113,8 @@ class Team(models.Model):
     )
 
     ticket_counter = models.IntegerField(default=0)
+    # A slot can change schools and change back while a grader or a score sync is in flight.
+    school_revision = models.PositiveBigIntegerField(db_default=0, default=0, editable=False)
 
     is_active = models.BooleanField(default=True)
 
@@ -167,14 +174,6 @@ class Team(models.Model):
 
     def is_held_by(self, groups: Iterable[str]) -> bool:
         return self.is_active and self.authentik_group in groups
-
-    @property
-    def school_emails(self) -> list[str]:
-        """Contact emails for this team from SchoolInfo, or empty list if none."""
-        try:
-            return self.school_info.emails
-        except ObjectDoesNotExist:
-            return []
 
 
 class Seat(NamedTuple):

@@ -15,13 +15,12 @@ from bot.permissions import has_permission
 from bot.utils import (
     DISCORD_EMBED_FIELD_CHAR_LIMIT,
     add_field,
-    fit,
     fit_lines,
     log_to_ops_channel,
 )
 from core.heartbeat import DASHBOARD, beat, beat_for
 from core.models import BotState
-from core.utils import recycle_db_connection, shorten
+from core.utils import fit, recycle_db_connection, shorten
 from ticketing.models import Ticket
 
 logger = logging.getLogger(__name__)
@@ -40,7 +39,6 @@ class UnifiedDashboard:
 
     def __init__(self, bot: discord.Client) -> None:
         self.bot = bot
-        self.running = False
         self.task: asyncio.Task[None] | None = None
         self.message: discord.PartialMessage | None = None
         self._reported_problems: set[tuple[str, int | None, int | None]] = set()
@@ -49,12 +47,10 @@ class UnifiedDashboard:
         self._needs_update = False
 
     def start(self) -> None:
-        self.running = True
         self.task = asyncio.create_task(self._dashboard_loop())
         logger.info("Unified dashboard started")
 
     def stop(self) -> None:
-        self.running = False
         if self.task:
             self.task.cancel()
         logger.info("Unified dashboard stopped")
@@ -64,7 +60,7 @@ class UnifiedDashboard:
         await self.bot.wait_until_ready()
 
         beat_for(DASHBOARD, lambda: not self.bot.is_closed())
-        while self.running:
+        while True:
             try:
                 await recycle_db_connection()
                 await self._pass()

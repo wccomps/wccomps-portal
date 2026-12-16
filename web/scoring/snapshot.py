@@ -12,7 +12,8 @@ from itertools import pairwise
 from typing import cast
 
 from .calculator import SCORE_COMPONENT_FIELDS, Standing
-from .models import OrangeTeamScore, RedTeamScore
+from .models import RedTeamScore
+from .orange_scores import OrangeScoreRow
 
 SNAPSHOT_VERSION = 1
 # Stored v1 contract, independent of the live calculator and current writer version.
@@ -72,11 +73,11 @@ def serialize_scorecard(context: dict[str, object]) -> dict[str, object]:
         ],
         "orange_scores": [
             {
-                "description": check.description,
-                "points_awarded": check.points_awarded,
-                "max_points": check.max_points,
+                "description": check["description"],
+                "points_awarded": check["points_awarded"],
+                "max_points": check["max_points"],
             }
-            for check in cast(Iterable[OrangeTeamScore], context["orange_scores"])
+            for check in cast(Iterable[OrangeScoreRow], context["orange_scores"])
         ],
         **{
             key: context[key]

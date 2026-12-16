@@ -10,9 +10,9 @@ from bot.utils import (
     DISCORD_EMBED_TITLE_CHAR_LIMIT,
     DISCORD_EMBED_TOTAL_CHAR_LIMIT,
     add_fields,
-    fit,
 )
 from core.chat_notices import category_name, ticket_fields
+from core.utils import fit
 from ticketing.access import TICKET_STAFF
 from ticketing.models import Ticket
 

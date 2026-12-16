@@ -12,11 +12,10 @@ def seed_table_data(viewer: User) -> dict:
     from django.utils import timezone
     from orange_team.models import OrangeAssignment, OrangeCheckIn, OrangeFollowUp
     from packets.models import Packet, PacketDistribution
-    from registration.models import Event, Season
-    from registration.services import set_team_school
+    from registration.models import Event, School, Season
     from scoring.models import IncidentReport, InjectScore, OrangeTeamScore, RedTeamIPPool, RedTeamScore
 
-    from team.models import DiscordLink
+    from team.models import DiscordLink, SchoolInfo
     from ticketing.models import Ticket, TicketHistory
 
     data = make_test_data()
@@ -60,17 +59,19 @@ def seed_table_data(viewer: User) -> dict:
     OrangeCheckIn.objects.create(user=member)
     OrangeFollowUp.objects.create(user=viewer, assignment=assignment, remind_at=now)
 
-    # The packets list shows the draft/distributing packet on its own and the rest as history
     packet = data["packet"]
-    packet.status = "distributing"
+    packet.status = "completed"
     packet.web_access_enabled = True
     # Teams see only the open event's packets
     season = Season.objects.create(name="2026", year=2026, is_active=True)
-    packet.event = Event.objects.create(
+    event = Event.objects.create(
         season=season, name="Invitational", event_type="invitational", date=timezone.now().date(), is_active=True
     )
+    packet.event = event
     packet.save()
-    set_team_school(team, "Example U", contact_email="c@example.edu")
+    school = School.for_name("Example U")
+    SchoolInfo.objects.create(team=team, school=school, contact_email="c@example.edu")
+    event.team_assignments.create(team=team, school=school)
     PacketDistribution.objects.create(packet=packet, team=team, web_access_enabled=True)
     Packet.objects.create(
         title="Earlier packet",

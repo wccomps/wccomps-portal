@@ -70,9 +70,8 @@ def template_name(path: Path) -> str:
 
 @cache
 def is_standalone_document(path: Path) -> bool:
-    """A template with its own <html>, or a part only such a page renders (registration/public/): neither loads the
-    portal's base template or app.css."""
-    return template_name(path).startswith("registration/public/") or any(tag.name == "html" for tag in elements(path))
+    """A document with its own <html> instead of the portal's stylesheets."""
+    return any(tag.name == "html" for tag in elements(path))
 
 
 def fail_with(

@@ -41,7 +41,7 @@ class UserGroupsQuerySet(models.QuerySet["UserGroups"]):
 
 class UserGroups(models.Model):
     """
-    Stores Authentik groups for a user. Refreshed on every login and by the bot every 5 minutes.
+    Stores Authentik groups for a user. Refreshed on every login and by the worker every 5 minutes.
 
     This is the single source of truth for user permissions. A disabled account keeps its groups (they decide its
     team's Discord roles) but holds no permission_groups.
@@ -159,16 +159,6 @@ class QueuedTask(models.Model):
     def __str__(self) -> str:
         return f"{self.task_type} ({self.status})"
 
-    def clean(self) -> None:
-        from django.core.exceptions import ValidationError
-
-        if self.task_type not in queued_tasks.PAYLOAD_TYPES:
-            return  # task_type's choices report it
-        try:
-            self.typed_payload()
-        except InvalidPayloadError as e:
-            raise ValidationError(f"Payload for {self.task_type} is invalid: {e}") from e
-
     def typed_payload(self) -> queued_tasks.TaskPayload:
         """The payload built from the stored row; raises InvalidPayloadError when it can't be.
 
@@ -197,7 +187,7 @@ class QueuedTask(models.Model):
             elif _matches(values[f.name], f.type):
                 kwargs[f.name] = values[f.name]
             else:
-                raise InvalidPayloadError(f"{self.task_type} field {f.name} should be {f.type}, not {values[f.name]!r}")
+                raise InvalidPayloadError(f"{self.task_type} field {f.name} should be {f.type}")
         return cls(**kwargs)
 
     @classmethod

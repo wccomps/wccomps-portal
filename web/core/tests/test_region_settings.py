@@ -227,16 +227,12 @@ def test_readiness_fails_a_team_with_no_account_and_names_skipped(settings):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("action", "message"),
-    [("reset_password", f"Password reset failed: {SEVERAL_ACCOUNTS}"), ("reset", SEVERAL_ACCOUNTS)],
-)
-def test_password_reset_refused_with_several_accounts(admin_client, settings, action, message):
+def test_password_reset_refused_with_several_accounts(admin_client, settings):
     settings.TEAM_ACCOUNT_PATTERN = "team{number}[a-i]"
     Team.objects.create(team_number=3, team_name="Team 3", is_active=True)
     with patch("core.authentik_utils.AuthentikManager") as manager:
-        response = admin_client.post(reverse("admin_team_action", args=[3]), {"action": action})
-    assert response.json() == {"success": False, "message": message}
+        response = admin_client.post(reverse("admin_team_action", args=[3]), {"action": "reset_password"})
+    assert response.json() == {"success": False, "message": f"Password reset failed: {SEVERAL_ACCOUNTS}"}
     manager.assert_not_called()
     assert not AuditLog.objects.exists()
     assert not QueuedTask.objects.exists()
@@ -440,8 +436,6 @@ def test_services_refuse_resets_with_several_accounts(settings):
     """The services answer Refused, which the bot shows, and ask Authentik nothing."""
     from core.authentik_utils import (
         Refused,
-        TeamReset,
-        reset_team,
         reset_team_credentials,
         reset_teams_credentials,
         set_team_password,
@@ -451,8 +445,6 @@ def test_services_refuse_resets_with_several_accounts(settings):
     settings.TEAM_ACCOUNT_PATTERN = "team{number}[a-i]"
     with patch("core.authentik_utils.AuthentikManager") as manager:
         assert reset_team_credentials(3, actor="admin") == Refused(SEVERAL_ACCOUNTS)
-        refused = TeamReset(Refused(SEVERAL_ACCOUNTS), recreation_queued=False)
-        assert reset_team(3, actor="admin", recreate_channels=True) == refused  # No recreation promised
         bulk = drain(reset_teams_credentials([3, 4], "admin"))
         assert list(reset_teams_credentials([], "admin")) == []  # No empty batch for the bot to name
         assert set_team_password(3, actor="packets") == (None, SEVERAL_ACCOUNTS)

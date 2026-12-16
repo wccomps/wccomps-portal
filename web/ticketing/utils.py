@@ -13,15 +13,15 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, QuerySet
 from django.urls import reverse
 from django.utils import timezone
 
-from core.models import QueuedTask
+from core.models import AuditLog, QueuedTask
 from core.queued_tasks import TicketCreated
 from core.utils import split_message
 from team.models import DiscordLink, Team
-from ticketing.models import Ticket, TicketCategory, TicketHistory
+from ticketing.models import Ticket, TicketAttachment, TicketCategory, TicketComment, TicketHistory
 
 # What create_ticket_atomic numbers a ticket: T, the team's number and the team's ticket count, each at least 3 digits
 TICKET_NUMBER_RE = re.compile(r"T\d{3,}-\d{3,}")
@@ -153,25 +153,34 @@ def create_ticket_atomic(
     return ticket
 
 
+def used_ticket_counters() -> QuerySet[Team]:
+    return Team.objects.filter(ticket_counter__gt=0)
+
+
+def purge_tickets() -> tuple[dict[str, int], int]:
+    """In the caller's transaction, lock teams, delete tickets and their dependents, and reset numbering.
+
+    Returns Django's per-model deletion counts and the number of team counters reset.
+    """
+    Team.objects.all().lock()
+    _, deleted = Ticket.objects.all().delete()
+    return deleted, used_ticket_counters().update(ticket_counter=0)
+
+
 def clear_all_tickets(actor: str) -> dict[str, int]:
     """Delete every ticket (comments, attachments and history cascade) and reset team counters.
 
     Audited as clear_tickets; returns what was removed.
     """
-    from core.models import AuditLog
-    from ticketing.models import TicketAttachment, TicketComment
-
     with transaction.atomic():
-        Team.objects.all().lock()
+        deleted, teams_reset = purge_tickets()
         counts = {
-            "tickets_deleted": Ticket.objects.count(),
-            "attachments_deleted": TicketAttachment.objects.count(),
-            "comments_deleted": TicketComment.objects.count(),
-            "history_deleted": TicketHistory.objects.count(),
-            "teams_reset": Team.objects.filter(ticket_counter__gt=0).count(),
+            "tickets_deleted": deleted.get(Ticket._meta.label, 0),
+            "attachments_deleted": deleted.get(TicketAttachment._meta.label, 0),
+            "comments_deleted": deleted.get(TicketComment._meta.label, 0),
+            "history_deleted": deleted.get(TicketHistory._meta.label, 0),
+            "teams_reset": teams_reset,
         }
-        Ticket.objects.all().delete()
-        Team.objects.filter(ticket_counter__gt=0).update(ticket_counter=0)
         AuditLog.objects.create(
             action="clear_tickets", admin_user=actor, target_entity="tickets", target_id=0, details=counts
         )

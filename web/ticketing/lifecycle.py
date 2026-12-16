@@ -132,9 +132,7 @@ def _invite(ticket: Ticket, assignee: User, discord_id: int | None) -> None:
         link = DiscordLink.objects.filter(user=assignee, is_active=True).first()
         discord_id = link.discord_id if link else None
     if discord_id:
-        QueuedTask.enqueue(
-            AddUserToThread(ticket_id=ticket.id, discord_id=discord_id, thread_id=ticket.discord_thread_id)
-        )
+        QueuedTask.enqueue(AddUserToThread(ticket_id=ticket.id, discord_id=discord_id))
 
 
 def _give(
@@ -424,7 +422,7 @@ areopen_ticket = _make_async(reopen_ticket)
 
 def unassigned_charge_problem(team_id: int, ticket_number: str) -> str | None:
     """Call under the school-list lock before making a nonzero charge count."""
-    if Event.objects.with_locked_roster().filter(is_active=True).exclude(team_assignments__team_id=team_id).exists():
+    if Event.objects.omitted_slots().filter(pk=team_id).exists():
         return f"Cannot charge ticket {ticket_number}: its team slot has no school in the locked event roster."
     return None
 

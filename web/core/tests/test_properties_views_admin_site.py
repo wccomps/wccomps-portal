@@ -121,7 +121,7 @@ AUTOCOMPLETE = ViewCase(
     ADMINS,
     covers="url:admin/",
     query=_site_query,
-    # The one field an admin form searches (scoring's RedTeamScoreAdmin autocomplete_fields)
+    # A foreign key to an admin with searchable rows; Django validates autocomplete requests independently of forms.
     entry_query=lambda w: {"app_label": ["scoring"], "model_name": ["redteamscore"], "field_name": ["attack_type"]},
 )
 CASES = [

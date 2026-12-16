@@ -112,17 +112,10 @@ PAGES: list[PageDef] = [
         url_name="scoring:submit_red_score",
     ),
     PageDef(
-        url_name="scoring:red_team_scores",
-    ),
-    PageDef(
         url_name="scoring:red_team_findings",
     ),
     PageDef(
         url_name="scoring:view_red_score",
-        needs_data="finding",
-    ),
-    PageDef(
-        url_name="scoring:review_red_finding",
         needs_data="finding",
     ),
     PageDef(

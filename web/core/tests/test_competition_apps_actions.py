@@ -5,6 +5,7 @@ from unittest.mock import patch
 import pytest
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 
 from core.authentik_manager import AuthentikAPIError
 from core.models import AuditLog, CompetitionConfig
@@ -59,6 +60,21 @@ def test_edit_from_stale_page_keeps_apps_added_since(admin_client, config):
 
     config.refresh_from_db()
     assert config.controlled_applications == ["scoring", "netbird", "containerssh", "quotient2"]
+
+
+def test_add_app_keeps_a_start_the_timer_recorded_meanwhile(admin_client, config):
+    config.competition_start_time = timezone.now()
+    config.save(update_fields=["competition_start_time"])
+    CompetitionConfig.objects.filter(pk=config.pk).update(applications_enabled=True, competition_start_time=None)
+
+    with patch.object(CompetitionConfig, "get_config", return_value=config):
+        response = _post(admin_client, "add_app", app_slug="containerssh")
+
+    assert response.status_code == 200
+    config.refresh_from_db()
+    assert config.applications_enabled
+    assert config.competition_start_time is None
+    assert config.controlled_applications == ["scoring", "netbird", "containerssh"]
 
 
 def test_add_app_normalizes_and_ignores_duplicates(admin_client, config):

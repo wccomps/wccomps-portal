@@ -72,8 +72,7 @@
                     {% if filtered %}
                         <c-no_matches items="registrations" href="{% url 'registration_review_list' %}" />
                     {% else %}
-                        <c-empty_state title="No registrations found"
-                                       description="Registration requests will appear here" />
+                        <c-empty_state title="No registrations yet" />
                     {% endif %}
                 </td>
             </tr>

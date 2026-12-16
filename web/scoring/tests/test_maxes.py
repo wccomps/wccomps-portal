@@ -109,39 +109,27 @@ def test_service_max_is_zero_when_every_service_explicitly_reports_zero() -> Non
 
 
 def test_set_template_max_writes_when_present() -> None:
-    ScoringTemplate.objects.create(
-        service_weight=Decimal("40"), inject_weight=Decimal("40"), orange_weight=Decimal("20")
-    )
     set_template_max("inject_max", Decimal("2180"))
-    assert ScoringTemplate.objects.first().inject_max == Decimal("2180")
+    assert ScoringTemplate.objects.get().inject_max == Decimal("2180")
 
 
 def test_set_template_max_skips_none() -> None:
-    t = ScoringTemplate.objects.create(
-        service_weight=Decimal("40"), inject_weight=Decimal("40"), orange_weight=Decimal("20"), inject_max=Decimal("99")
-    )
+    ScoringTemplate.objects.update(inject_max=Decimal("99"))
     set_template_max("inject_max", None)
-    t.refresh_from_db()
-    assert t.inject_max == Decimal("99")  # unchanged
+    assert ScoringTemplate.objects.get().inject_max == Decimal("99")
 
 
 def test_set_template_max_skips_a_value_the_column_cannot_hold() -> None:
-    t = ScoringTemplate.objects.create(inject_max=Decimal("99"))
+    ScoringTemplate.objects.update(inject_max=Decimal("99"))
     set_template_max("inject_max", Decimal("1000000000"))
-    t.refresh_from_db()
-    assert t.inject_max == Decimal("99")
+    assert ScoringTemplate.objects.get().inject_max == Decimal("99")
 
 
 def test_set_template_max_is_not_recorded_as_a_human_edit(admin_user) -> None:
-    t = ScoringTemplate.objects.create(updated_by=admin_user)
+    ScoringTemplate.objects.update(updated_by=admin_user)
     set_template_max("service_max", Decimal("500"))
-    t.refresh_from_db()
+    t = ScoringTemplate.objects.get()
     assert (t.service_max, t.updated_by) == (Decimal("500"), None)
-
-
-def test_set_template_max_skips_without_template() -> None:
-    set_template_max("inject_max", Decimal("2180"))
-    assert ScoringTemplate.objects.first() is None  # nothing created
 
 
 def test_orange_max_sums_check_max_scores() -> None:
@@ -157,14 +145,13 @@ def test_orange_max_is_zero_without_checks() -> None:
 
 
 def test_orange_max_follows_every_change_to_the_checks() -> None:
-    template = ScoringTemplate.objects.create()
     check = OrangeCheck.objects.create(title="A", max_points=50)
     assert ScoringTemplate.objects.get().orange_max == Decimal("50")
     OrangeCheck.objects.filter(pk=check.pk).update(max_points=70)
     OrangeCheck.objects.bulk_create([OrangeCheck(title="B", max_points=5)])
-    assert ScoringTemplate.objects.get(pk=template.pk).orange_max == Decimal("75")
+    assert ScoringTemplate.objects.get().orange_max == Decimal("75")
     OrangeCheck.objects.all().delete()
-    assert ScoringTemplate.objects.get(pk=template.pk).orange_max == Decimal("0")
+    assert ScoringTemplate.objects.get().orange_max == Decimal("0")
 
 
 def test_config_form_shows_maxes_read_only() -> None:

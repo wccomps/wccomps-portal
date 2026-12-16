@@ -49,7 +49,6 @@ PAGES_WITH_TABLES = {
     "admin_categories",
     "school_info",
     "leaderboard_page",
-    "scoring:red_team_scores",
     "scoring:red_team_findings",
     "scoring:ip_pool_list",
     "scoring:incident_list",
@@ -108,21 +107,21 @@ def test_table_headers_line_up_on_every_page(live_server, pw_browser):
             for name, url in urls:
                 page.goto(live_server.url + url, wait_until="networkidle")
                 # Collapsed sections (e.g. ticket history) hide their tables until opened
-                for toggle in page.query_selector_all('.fieldset-toggle-btn[aria-expanded="false"]'):
+                for toggle in page.query_selector_all("fieldset > details:not([open]) > summary"):
                     toggle.click()
-                # x-collapse animates an opened section's height, ending at auto
-                page.wait_for_function(
-                    "() => [...document.querySelectorAll('[x-collapse]')]"
-                    ".every(el => ['', 'auto'].includes(el.style.height))"
-                )
                 tables = page.evaluate(MEASURE)
                 if any(t["rows"] for t in tables):
                     measured.add(name)
                 problems += _problems(name, tables)
                 if name == "leaderboard_page":
-                    page.get_by_role("button", name="Toggle school names").click()
-                    page.get_by_role("columnheader", name="School", exact=True).wait_for()
+                    schools = page.get_by_role("checkbox", name="Show School Names")
+                    column = page.get_by_role("columnheader", name="School", exact=True)
+                    assert not column.is_visible()
+                    schools.check()
+                    column.wait_for()
                     problems += _problems(f"{name} (with schools)", page.evaluate(MEASURE))
+                    schools.uncheck()
+                    assert not column.is_visible()
     finally:
         context.close()
     assert measured >= PAGES_WITH_TABLES, f"No table with rows on {sorted(PAGES_WITH_TABLES - measured)}"

@@ -62,7 +62,7 @@ class TestRedTeamFindingFlow:
     def test_red_team_can_access_findings_view(self, red_team_user, mock_quotient_client):
         client = Client()
         client.force_login(red_team_user)
-        response = client.get(reverse("scoring:red_team_scores"))
+        response = client.get(reverse("scoring:red_team_findings"))
         assert response.status_code == 200
 
     def test_gold_team_can_access_red_team_findings(self, gold_team_user, mock_quotient_client):

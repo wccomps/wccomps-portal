@@ -7,7 +7,8 @@ import pytest
 from django.urls import reverse
 from hypothesis import given
 from hypothesis import strategies as st
-from registration.forms import ShownSchoolForm
+from registration.forms import OpenEventForm, ShownSchoolForm
+from registration.services import event_revision
 
 from core.admin_views.competition import _COMPETITION_ACTION_HANDLERS
 from core.forms import (
@@ -15,6 +16,7 @@ from core.forms import (
     AppSlugForm,
     BroadcastForm,
     CloseOutForm,
+    CloseOutPreviewForm,
     LinkConfirmForm,
     ResetPasswordsForm,
     SchoolInfoEditForm,
@@ -68,7 +70,10 @@ def _competition_action(w: World) -> Fields:
         SetScheduleForm(),
         ResetPasswordsForm(),
         CloseOutForm(),
+        CloseOutPreviewForm(),
         action=st.sampled_from(sorted(_COMPETITION_ACTION_HANDLERS)),
+        event=st.just(str(w.event.pk)),
+        revision=st.just(event_revision(w.event)),
     )
 
 
@@ -115,7 +120,11 @@ CASES = [
     ViewCase("school_info_export", GOLD),
     ViewCase("school_info_clear", GOLD),
     ViewCase("school_info_import", GOLD, post=_school_import),
-    ViewCase("school_info_add", GOLD, post=lambda w: _fields(SchoolInfoEditForm())),
+    ViewCase(
+        "school_info_add",
+        GOLD,
+        post=lambda w: _fields(SchoolInfoEditForm(), OpenEventForm(), revision=st.just(event_revision(w.event))),
+    ),
     ViewCase(
         "school_info_edit",
         GOLD,
@@ -152,7 +161,11 @@ CASES = [
     ViewCase(
         "admin_teams_bulk_action",
         OPS,
-        post=lambda w: _fields(TeamsBulkActionForm()),
+        post=lambda w: _fields(
+            TeamsBulkActionForm(),
+            action=st.one_of(st.sampled_from(("activate", "deactivate", "recreate")), hostile_text()),
+            team_numbers=st.one_of(st.sampled_from(("1", "1-2")), hostile_text()),
+        ),
         methods=("POST",),
         idempotent=(Team,),
     ),
@@ -160,7 +173,11 @@ CASES = [
     ViewCase(
         "admin_team_action",
         OPS,
-        post=lambda w: _fields(TeamActionForm(), discord_id=st.sampled_from([str(7_000_000_002), "1"])),
+        post=lambda w: _fields(
+            TeamActionForm(),
+            action=st.one_of(st.sampled_from(("activate", "deactivate")), hostile_text()),
+            discord_id=st.sampled_from([str(7_000_000_002), "1"]),
+        ),
         methods=("POST",),
     ),
     ViewCase("admin_broadcast", OPS),

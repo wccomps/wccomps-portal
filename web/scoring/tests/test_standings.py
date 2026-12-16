@@ -36,7 +36,7 @@ def test_leaderboard_reflects_an_approval_without_recalculating(unit_modifiers, 
 def test_zero_weights_do_not_crash_modifiers():
     team = Team.objects.create(team_number=1, team_name="Team 1", is_active=True)
     ServiceScore.objects.create(team=team, service_points=Decimal("100"))
-    ScoringTemplate.objects.create(
+    ScoringTemplate.objects.update(
         service_weight=Decimal("0"),
         inject_weight=Decimal("0"),
         orange_weight=Decimal("0"),
