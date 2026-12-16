@@ -114,9 +114,14 @@ def test_table_headers_line_up_on_every_page(live_server, pw_browser):
                     measured.add(name)
                 problems += _problems(name, tables)
                 if name == "leaderboard_page":
-                    page.get_by_role("button", name="Toggle school names").click()
-                    page.get_by_role("columnheader", name="School", exact=True).wait_for()
+                    schools = page.get_by_role("checkbox", name="Show School Names")
+                    column = page.get_by_role("columnheader", name="School", exact=True)
+                    assert not column.is_visible()
+                    schools.check()
+                    column.wait_for()
                     problems += _problems(f"{name} (with schools)", page.evaluate(MEASURE))
+                    schools.uncheck()
+                    assert not column.is_visible()
     finally:
         context.close()
     assert measured >= PAGES_WITH_TABLES, f"No table with rows on {sorted(PAGES_WITH_TABLES - measured)}"

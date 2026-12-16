@@ -326,7 +326,6 @@ class TestLeaderboardAccess:
         assert "Leaderboard" in content
 
     def test_discord_admin_can_toggle_school_names(self, create_user_with_groups) -> None:
-        """Discord admin sees the school names toggle button and school name markup."""
         team = Team.objects.create(team_number=1, team_name="Team 1")
         SchoolInfo.objects.create(
             team=team, school=School.for_name("Test University"), contact_email="test@example.edu"
@@ -340,9 +339,7 @@ class TestLeaderboardAccess:
         response = client.get(reverse("leaderboard_page"))
         assert response.status_code == 200
         content = response.content.decode()
-        assert "toggle-names-btn" in content
         assert "Show School Names" in content
-        assert "Hide School Names" in content
         assert "Test University" in content
         assert "Team 1" in content
 
@@ -370,6 +367,7 @@ class TestLeaderboardAccess:
                 assert held
                 contended = client.get(url)
                 assertContains(contended, "School names are temporarily unavailable.")
+                assert b"Show School Names" not in contended.content
                 assert b"Current School" not in contended.content
                 assert b"Previous School" not in contended.content
                 assert reverse("leaderboard_scorecard", args=[assigned.team_number]).encode() in contended.content
@@ -395,7 +393,6 @@ class TestLeaderboardAccess:
         assert response.context["show_schools"] is True
 
     def test_non_admin_cannot_toggle_school_names(self, create_user_with_groups) -> None:
-        """Non-admin roles should not see the toggle button or school names."""
         team = Team.objects.create(team_number=1, team_name="Team 1")
         SchoolInfo.objects.create(
             team=team, school=School.for_name("Test University"), contact_email="test@example.edu"
@@ -410,7 +407,6 @@ class TestLeaderboardAccess:
         assert response.status_code == 200
         assert response.context.get("show_schools", False) is False
         content = response.content.decode()
-        assert "toggle-names-btn" not in content
         assert "Show School Names" not in content
         assert "Test University" not in content
 
@@ -442,6 +438,7 @@ class TestLeaderboardAccess:
         content = response.content.decode()
         assert "Download All PDFs" in content
         assert "JSON" in content
+        assert "Show School Names" not in content
         assert "Scorecard Delivery" in content
         assert "Sync Service Scores" in content
         assert reverse("scoring:email_scorecards") in content
