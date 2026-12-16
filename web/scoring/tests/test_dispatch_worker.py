@@ -14,6 +14,7 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.core.mail.backends.smtp import EmailBackend
 from django.db import OperationalError
+from django.db.models import QuerySet
 from django.test import override_settings
 from django.utils import timezone
 from registration.models import Event, EventTeamAssignment, School, Season
@@ -21,7 +22,7 @@ from registration.services import set_team_school
 
 from core import heartbeat
 from core.models import QueuedTask
-from core.queued_tasks import SendScorecardTeam
+from core.queued_tasks import SendScorecardTeam, SyncQuotientMetadata
 from core.worker_tasks import WorkerQueueProcessor
 from scoring import dispatch_worker
 from scoring.dispatch import delivery_action, dispatch_overview, resume_dispatch, scorecard_wire_address
@@ -216,8 +217,11 @@ async def test_smtp_submission_outcomes_and_frozen_contents(dispatch, relay, cap
         "original@example.test",
         "second@example.test",
     ]
+    ids = {a.address: a.message_id async for a in ScorecardAttempt.objects.exclude(message_id="")}
+    assert len(set(ids.values())) == len(ids) == len(relay.received)
     for address, raw in relay.received:
         message = message_from_bytes(raw, policy=policy.default)
+        assert message.get_all("Message-ID") == [ids[address]]
         assert message["To"] == address
         assert message["From"] == "corrected-sender@example.test"
         assert message["Subject"] == "Approved Example school 1"
@@ -318,6 +322,8 @@ async def test_queue_retry_after_smtp_acceptance_does_not_submit_again(dispatch,
     processor = WorkerQueueProcessor()
     await processor.process_pending()
     assert (await _statuses())["uncertain@example.test"] == Status.SENDING
+    attempt = await ScorecardAttempt.objects.aget(address="uncertain@example.test")
+    assert attempt.message_id == message_from_bytes(relay.received[0][1])["Message-ID"]
     await task.arefresh_from_db()
     assert task.retry_count == 1
     assert task.status == "pending"
@@ -333,6 +339,8 @@ async def test_lost_outcome_and_retry_writes_recover_only_own_claim_after_batch_
     other = await _queue(dispatch, 3, "other-claim")
     await QueuedTask.objects.filter(pk=other.pk).aupdate(status="processing")
     await ScorecardAttempt.objects.filter(task_id=other.pk).aupdate(status=Status.SENDING, started_at=timezone.now())
+    (ordinary,) = await sync_to_async(QueuedTask.enqueue)(SyncQuotientMetadata(requested_by="fixture"))
+    await QueuedTask.objects.filter(pk=ordinary.pk).aupdate(status="processing")
     processor = WorkerQueueProcessor()
     finish = dispatch_worker._finish
     record = processor._record
@@ -378,11 +386,27 @@ async def test_lost_outcome_and_retry_writes_recover_only_own_claim_after_batch_
             relay.release_data.set()
             release_sibling.set()
 
+    settle = processor._on_recover_claims
+
+    def interrupted_recovery(task_ids):
+        settle(task_ids)
+        raise OperationalError("fixture lost the recovery transaction")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(processor, "_on_recover_claims", interrupted_recovery)
+        with pytest.raises(OperationalError, match="lost the recovery transaction"):
+            await processor.process_pending()
+    await lost.arefresh_from_db()
+    assert lost.status == "processing"
+    assert (await _statuses())["uncertain@example.test"] == Status.SENDING
+
     await processor.process_pending()
     await lost.arefresh_from_db()
     await other.arefresh_from_db()
+    await ordinary.arefresh_from_db()
     assert lost.status == "completed"
     assert other.status == "processing"
+    assert ordinary.status == "processing"
     assert await _statuses() == {
         "uncertain@example.test": Status.UNKNOWN,
         "untouched@example.test": Status.ACCEPTED,
@@ -394,6 +418,33 @@ async def test_lost_outcome_and_retry_writes_recover_only_own_claim_after_batch_
         "uncertain@example.test",
         "untouched@example.test",
     ]
+
+
+@pytest.mark.parametrize("committed", [False, True])
+async def test_claim_acknowledgement_loss_does_not_strand_scorecard(dispatch, relay, monkeypatch, committed):
+    task = await _queue(dispatch, 1, "one")
+    processor = WorkerQueueProcessor()
+    update = QuerySet.aupdate
+
+    async def lost_claim_ack(queryset, **changes):
+        if changes == {"status": "processing"}:
+            if committed:
+                await update(queryset, **changes)
+            raise OperationalError("fixture claim write interrupted")
+        return await update(queryset, **changes)
+
+    with monkeypatch.context() as outage:
+        outage.setattr(QuerySet, "aupdate", lost_claim_ack)
+        with pytest.raises(OperationalError, match="claim write interrupted"):
+            await processor.process_pending()
+
+    assert relay.received == []
+    await processor.process_pending()
+    await task.arefresh_from_db()
+    assert task.status == "completed"
+    assert task.retry_count == 0
+    assert await _statuses() == {"one@example.test": Status.ACCEPTED}
+    assert [address for address, _ in relay.received] == ["one@example.test"]
 
 
 async def test_relay_without_auth_pauses_all_queued_addresses(dispatch, relay):
@@ -550,7 +601,7 @@ async def test_worker_heartbeat_advances_between_slow_smtp_phases(dispatch, rela
 
     async def process():
         heartbeat.beat_for(heartbeat.QUEUE_WORKER)
-        await WorkerQueueProcessor(on_pass=heartbeat.beat).process_pending()
+        await WorkerQueueProcessor().process_pending()
 
     relay.release_login.clear()
     relay.release_354.clear()
@@ -680,6 +731,7 @@ async def test_malformed_job_fails_its_attempt_without_disclosing_payload(dispat
     assert task.status == "failed"
     assert (await _statuses())["one@example.test"] == Status.FAILED
     assert relay.received == []
+    assert "card_id should be" in task.error_message
     assert unexpected not in task.error_message
     assert unexpected not in caplog.text
 

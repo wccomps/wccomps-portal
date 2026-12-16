@@ -8,93 +8,64 @@
         <c-page_header title="Team {{ team.team_number }}"
                        parent_url="{% url 'admin_teams' %}"
                        parent_label="Teams" />
-        <div class="grid-2">
-            <c-module>
-                <c-slot name="title">
-                    Team Information
-                </c-slot>
-                <c-detail_grid>
-                    <c-detail_row label="Team Number">
-                        {{ team.team_number }}
-                    </c-detail_row>
-                    <c-detail_row label="Status">
-                        {% if team.is_active %}
-                            <c-badge variant="success">
-                                Active
-                            </c-badge>
-                        {% else %}
-                            <c-badge variant="danger">
-                                Inactive
-                            </c-badge>
-                        {% endif %}
-                    </c-detail_row>
-                    <c-detail_row label="Max Members">
-                        {{ team.max_members }}
-                    </c-detail_row>
-                    <c-detail_row label="Current Members">
-                        {{ members|length }}/{{ team.max_members }}
-                    </c-detail_row>
-                    {% if discord_enabled %}
-                        <c-detail_row label="Discord Category">
-                            {{ team.discord_category_id|default:"Not set" }}
-                        </c-detail_row>
-                        <c-detail_row label="Discord Role">
-                            {{ team.discord_role_id|default:"Not set" }}
-                        </c-detail_row>
-                    {% endif %}
-                    <c-detail_row label="Authentik Group">
-                        {{ team.authentik_group }}
-                    </c-detail_row>
-                </c-detail_grid>
-            </c-module>
-            <c-module>
-                <c-slot name="title">
-                    Actions
-                </c-slot>
-                <c-button_row class="flex-wrap" boxed="true">
-                    {% if team.is_active %}
-                        <c-button variant="warning"
-                                  @click="teamAction"
-                                  data-action="deactivate"
-                                  data-confirm="Are you sure you want to deactivate this team?"
-                                  ::disabled="loading">
-                            Deactivate Team
-                        </c-button>
-                    {% else %}
-                        <c-button variant="primary"
-                                  @click="teamAction"
-                                  data-action="activate"
-                                  data-confirm="Are you sure you want to activate this team?"
-                                  ::disabled="loading">
-                            Activate Team
-                        </c-button>
-                    {% endif %}
-                    {% if single_account %}
-                        <c-button variant="danger" @click="resetTeam" ::disabled="loading" data-confirm="Reset this team? This unlinks all members, generates a new Authentik password and ends the team account's Authentik and portal sessions. It cannot be undone.">
-                            Reset Team
-                        </c-button>
-                    {% endif %}
-                    {% if discord_enabled %}
-                        <c-button variant="default"
-                                  @click="teamAction"
-                                  data-action="recreate_channels"
-                                  data-confirm="Are you sure you want to recreate Discord channels for this team?"
-                                  ::disabled="loading">
-                            Recreate Discord Channels
-                        </c-button>
-                    {% endif %}
-                    {% if single_account %}
-                        {% include "admin/includes/team_password_reset.html" with team_number=team.team_number %}
-                    {% endif %}
-                </c-button_row>
-                <template x-if="newPassword">
-                    <c-action_box heading="New Password" variant="warning" class="mt-20">
-                        <code class="text-lg" x-text="newPassword"></code>
-                        <p class="help-text mt-10">Copy it now. If the team has school info, it's also stored there, and packet resends send it.</p>
-                    </c-action_box>
-                </template>
-            </c-module>
-        </div>
+        <c-detail_grid>
+            <c-detail_row label="Status">
+                {% if team.is_active %}
+                    <c-badge variant="success">
+                        Active
+                    </c-badge>
+                {% else %}
+                    <c-badge variant="danger">
+                        Inactive
+                    </c-badge>
+                {% endif %}
+            </c-detail_row>
+            <c-detail_row label="Members">
+                {{ members|length }} of {{ team.max_members }}
+            </c-detail_row>
+            {% if discord_enabled %}
+                <c-detail_row label="Discord Category">
+                    {{ team.discord_category_id|default:"Not set" }}
+                </c-detail_row>
+                <c-detail_row label="Discord Role">
+                    {{ team.discord_role_id|default:"Not set" }}
+                </c-detail_row>
+            {% endif %}
+            <c-detail_row label="Authentik Group">
+                {{ team.authentik_group }}
+            </c-detail_row>
+        </c-detail_grid>
+        <c-button_row class="flex-wrap" boxed="true">
+            {% if team.is_active %}
+                <c-button variant="warning"
+                          @click="teamAction"
+                          data-action="deactivate"
+                          data-confirm="Are you sure you want to deactivate this team?"
+                          ::disabled="loading">
+                    Deactivate Team
+                </c-button>
+            {% else %}
+                <c-button variant="primary"
+                          @click="teamAction"
+                          data-action="activate"
+                          data-confirm="Are you sure you want to activate this team?"
+                          ::disabled="loading">
+                    Activate Team
+                </c-button>
+            {% endif %}
+            {% if discord_enabled %}
+                <c-button variant="danger"
+                          @click="teamAction"
+                          data-action="recreate_channels"
+                          data-confirm="Replace this team's Discord role and channels? Existing messages and ticket threads will be lost."
+                          ::disabled="loading">
+                    Recreate Discord Channels
+                </c-button>
+            {% endif %}
+            {% if single_account %}
+                {% include "admin/includes/team_password_reset.html" with team_number=team.team_number %}
+            {% endif %}
+        </c-button_row>
         {% if discord_enabled %}
             <c-module class="mt-20">
                 <c-slot name="title">
@@ -129,7 +100,7 @@
                                 <td>{{ member.discord_id }}</td>
                                 <td>{{ member.linked_at|timesince }} ago</td>
                                 <td>
-                                    <c-button variant="danger"
+                                    <c-button variant="secondary"
                                               @click="unlinkUser"
                                               data-discord-id="{{ member.discord_id }}"
                                               data-confirm="Unlink {{ member.discord_username }} from this team?"
@@ -141,8 +112,7 @@
                         {% endfor %}
                     </c-table>
                 {% else %}
-                    <c-empty_state title="No members linked"
-                                   description="Members will appear here when they link their Discord accounts." />
+                    <c-empty_state title="No members linked" />
                 {% endif %}
             </c-module>
         {% endif %}
@@ -151,21 +121,13 @@
     <script>
     document.addEventListener('alpine:init', () => {
         Alpine.data('teamDetail', () => compose(actionMixin('{% url "admin_team_action" team.team_number %}'), {
-                newPassword: '',
                 membersUnlinked: false,
                 get membersShown() { return !this.membersUnlinked; },
 
-                teamAction(e) {
-                    this.newPassword = '';
-                    this.doAction(e.currentTarget.dataset.action);
-                },
-
-                async resetTeam() {
-                    this.newPassword = '';
-                    // No reload: it would wipe the new password before anyone copied it
-                    const result = await this.doAction('reset', {}, { reload: false });
-                    if (result && result.password) this.newPassword = result.password;
-                    if (result && result.members_unlinked) this.membersUnlinked = true;
+                async teamAction(e) {
+                    const action = e.currentTarget.dataset.action;
+                    const result = await this.doAction(action, {}, { reload: action !== 'recreate_channels' });
+                    if (result?.status_url) location.assign(result.status_url);
                 },
 
                 markMembersUnlinked() {

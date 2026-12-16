@@ -5,7 +5,7 @@
               @click="runReadinessChecks"
               ::disabled="readinessLoading">
         <span x-show="notReadinessLoading">Run Checks</span>
-        <span x-show="readinessLoading">Running...</span>
+        <span x-show="readinessLoading">Running checks…</span>
     </c-button>
 </c-button_row>
 <template x-if="hasReadinessResults">

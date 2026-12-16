@@ -85,11 +85,9 @@ def _worker_queue() -> object:
 def _dashboard() -> object:
     from bot.unified_dashboard import UnifiedDashboard
 
-    dashboard = UnifiedDashboard.__new__(UnifiedDashboard)
-    dashboard.bot = MagicMock()
-    dashboard.bot.wait_until_ready = AsyncMock()
-    dashboard.running = True
-    return dashboard
+    bot = MagicMock()
+    bot.wait_until_ready = AsyncMock()
+    return UnifiedDashboard(bot)
 
 
 @pytest.mark.parametrize(

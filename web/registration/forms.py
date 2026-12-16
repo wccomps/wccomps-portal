@@ -5,10 +5,11 @@ from django import forms
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import QuerySet
+from django.utils.formats import date_format
 from django.utils.html import format_html
 
+from .locks import school_list_lock
 from .models import Event, RegistrationContact, RegistrationEventEnrollment, Season, TeamRegistration
-from .services import NewEvent, NewSeason, new_event_problem
 
 CONTACT_EMAIL_MAX_LENGTH = RegistrationContact._meta.get_field("email").max_length
 RESTRICTED_EVENT_TYPES = ("qualifier", "regional")
@@ -18,6 +19,9 @@ EMAIL = "name@school.edu"
 
 class OpenEventsField(forms.ModelMultipleChoiceField[Event]):
     """Names a ticked event that isn't open, where Django's invalid choice error gives only the posted id."""
+
+    def label_from_instance(self, obj: Event) -> str:
+        return f"{obj.name} ({date_format(obj.date, 'F j, Y')}, {obj.get_event_type_display()})"
 
     def clean(self, value: object) -> QuerySet[Event]:
         try:
@@ -64,7 +68,7 @@ class RegistrationForm(forms.ModelForm[TeamRegistration]):
         queryset=Event.objects.open_for_registration().order_by("date"),
         widget=forms.CheckboxSelectMultiple,
         required=True,
-        label="Select all events your team plans to participate in",
+        label="Select all events your team plans to participate in (select at least one)",
         error_messages={"required": "Select at least one event."},
     )
 
@@ -166,8 +170,18 @@ class SeasonForm(forms.ModelForm[Season]):
     @transaction.atomic
     def save(self, commit: bool = True) -> Season:
         """Save the season and, when checked, activate it, together."""
-        season = super().save(commit=commit)
-        if commit and self.cleaned_data["is_active"] and not season.is_active:
+        season = super().save(commit=False)
+        if not commit:
+            return season
+        activate = self.cleaned_data["is_active"] and not self.fields["is_active"].disabled
+        if activate:
+            # Event transitions lock the school list before locking the season row.
+            school_list_lock()
+        if season._state.adding:
+            season.save()
+        else:
+            season.save(update_fields=self.Meta.fields)
+        if activate:
             season.activate()
         return season
 
@@ -219,8 +233,16 @@ class EventForm(forms.ModelForm[Event]):
             self.add_error("event_number", clash.messages)
 
 
+class OpenEventForm(forms.Form):
+    revision = forms.CharField(max_length=64)
+
+
 class RejectRegistrationForm(forms.Form):
-    reason = forms.CharField()
+    reason = forms.CharField(
+        label="Rejection Reason",
+        widget=forms.Textarea(attrs={"rows": 4}),
+        error_messages={"required": "Please provide a reason for rejection."},
+    )
 
 
 class ShownSchoolForm(forms.Form):
@@ -231,42 +253,3 @@ class ShownSchoolForm(forms.Form):
     def expected_school_id(self) -> int:
         """The posted school, or 0 (no school) when missing, so the removal is refused as a change."""
         return self.cleaned_data["school"] if self.is_valid() else 0
-
-
-class NewEventFields(forms.Form):
-    """An event to create and the season the page showed as active; new_event() raises the problems no single field
-    holds."""
-
-    MISSING = "Give the new event a name, a date and a type."
-
-    new_name = forms.CharField(
-        max_length=255, required=False, error_messages={"max_length": "The event name must be at most 255 characters."}
-    )
-    new_date = forms.DateField(required=False, error_messages={"invalid": "Give the new event a valid date."})
-    new_type = forms.ChoiceField(
-        choices=Event.EVENT_TYPE_CHOICES,
-        required=False,
-        error_messages={"invalid_choice": "Choose a valid event type."},
-    )
-    # The id of the season the page showed as active, empty when none was
-    current_season = forms.IntegerField(required=False, widget=forms.HiddenInput)
-
-    def new_season(self) -> NewSeason | None:
-        """The new season for the event; only the import starts one."""
-        return None
-
-    def new_event(self) -> NewEvent:
-        """The event to create; call from clean() once the fields it reads have no errors of their own."""
-        data = self.cleaned_data
-        if not (data.get("new_name") and data.get("new_date") and data.get("new_type")):
-            raise forms.ValidationError(self.MISSING)
-        new_event = NewEvent(
-            name=data["new_name"],
-            date=data["new_date"],
-            event_type=data["new_type"],
-            seen_season=data.get("current_season"),
-            season=self.new_season(),
-        )
-        if problem := new_event_problem(new_event):
-            raise forms.ValidationError(problem)
-        return new_event

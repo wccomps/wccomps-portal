@@ -9,10 +9,8 @@ urlpatterns = [
     path("team/<int:team_number>/scorecard/", views.scorecard, name="scorecard"),
     path("team/<int:team_number>/scorecard/pdf/", views.scorecard_pdf, name="scorecard_pdf"),
     path("red-team/", views.submit_red_score, name="submit_red_score"),
-    path("red-team/scores/", views.red_team_scores, name="red_team_scores"),
     path("red-team/score/<int:finding_id>/", views.view_red_score, name="view_red_score"),
     path("red/", views.red_team_findings, name="red_team_findings"),
-    path("red/<int:finding_id>/", views.review_red_finding, name="review_red_finding"),
     path("red-team/<int:finding_id>/delete/", views.delete_red_score, name="delete_red_score"),
     path("red-team/bulk-approve/", views.bulk_approve_red_scores, name="bulk_approve_red_scores"),
     path("red-team/screenshot/<int:screenshot_id>/", views.red_screenshot_download, name="red_screenshot"),
@@ -37,7 +35,6 @@ urlpatterns = [
     path("orange/", views.review_orange, name="review_orange"),
     path("gold-team/inject-feedback/", views.review_inject_feedback, name="review_inject_feedback"),
     path("gold-team/inject-feedback/save/", views.save_inject_feedback, name="save_inject_feedback"),
-    path("gold-team/inject-feedback/approve/", views.approve_inject_feedback, name="approve_inject_feedback"),
     path(
         "gold-team/inject-feedback/bulk-approve/",
         views.bulk_approve_inject_feedback,
@@ -64,17 +61,11 @@ urlpatterns = [
     path("email-scorecards/<int:event_id>/", views.email_scorecards, name="event_scorecard_delivery"),
     path("email-scorecards/send/", views.queue_scorecard_delivery, name="queue_scorecard_delivery"),
     path("email-scorecards/resume/", views.resume_scorecard_delivery, name="resume_scorecard_delivery"),
-    path("email-scorecards/<int:event_id>/status/", views.scorecard_delivery_status, name="scorecard_delivery_status"),
     path("team/<int:team_number>/scorecard/email/", views.email_scorecard, name="email_scorecard"),
     path(
         "email-scorecards/<int:event_id>/team/<int:team_number>/school/<int:school_id>/",
         views.email_scorecard,
         name="event_team_scorecard_delivery",
-    ),
-    path(
-        "team/<int:team_number>/school/<int:school_id>/scorecard/email/send/",
-        views.queue_scorecard_delivery,
-        name="queue_team_scorecard_delivery",
     ),
     path(
         "team/<int:team_number>/scorecard/email/address/",

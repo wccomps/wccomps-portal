@@ -69,26 +69,21 @@
                     </td>
                 {% endif %}
                 <th>
-                    {% if reviewing %}
-                        <c-link href="{% url 'scoring:review_red_finding' finding.id %}">#{{ finding.id }}</c-link>
-                    {% else %}
-                        <c-link href="{% url 'scoring:view_red_score' finding.id %}">#{{ finding.id }}</c-link>
-                    {% endif %}
+                    <c-link href="{% url 'scoring:view_red_score' finding.id %}">#{{ finding.id }}</c-link>
                 </th>
                 <td>{{ finding.attack_type.name|default:"Unknown" }}</td>
                 <td>{{ finding.affected_boxes_display }}</td>
                 <td>{{ finding.affected_service }}</td>
                 <td>
-                    <c-badge>
-                        {{ finding.affected_teams.all|length }} teams
-                    </c-badge>
-                    <div class="text-sm text-muted">
-                        {% for team in finding.affected_teams.all|slice:":3" %}
-                            Team {{ team.team_number }}
-                            {% if not forloop.last %},{% endif %}
-                        {% endfor %}
-                        {% if finding.affected_teams.all|length > 3 %}...{% endif %}
-                    </div>
+                    {% with teams=finding.affected_teams.all %}
+                        {{ teams|length }} team{{ teams|length|pluralize }}
+                        <div class="text-sm text-muted">
+                            {% for team in teams|slice:":3" %}
+                                Team {{ team.team_number }}{% if not forloop.last %},{% endif %}
+                            {% endfor %}
+                            {% if teams|length > 3 %}…{% endif %}
+                        </div>
+                    {% endwith %}
                 </td>
                 <td>
                     {{ finding.created_at|timesince }} ago
@@ -96,9 +91,7 @@
                 </td>
                 <td>
                     {% if finding.screenshots.all %}
-                        <c-badge variant="success">
-                            {{ finding.screenshots.all|length }} files
-                        </c-badge>
+                        {{ finding.screenshots.all|length }} files
                     {% else %}
                         <span class="text-muted">No evidence</span>
                     {% endif %}
@@ -126,7 +119,7 @@
                     {% endif %}
                 </td>
                 <td class="field-actions">
-                    {% if finding.submitted_by == user and not finding.is_approved %}
+                    {% if is_red_team and finding.submitted_by == user and not finding.is_approved %}
                         <c-form action="{% url 'scoring:delete_red_score' finding.id %}"
                                 class="d-inline"
                                 data-confirm="Delete this finding?">
@@ -145,7 +138,7 @@
                     {% if filtered %}
                         <c-no_matches items="findings" href="{{ request.path }}" />
                     {% elif filters.status == "pending" %}
-                        No pending findings. All red team findings have been approved.
+                        No pending findings.
                     {% else %}
                         No findings yet.
                     {% endif %}

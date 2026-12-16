@@ -69,7 +69,6 @@ SHARED_COMPONENTS = {
     "form_errors.html",
     "form_field.html",
     "image_grid.html",
-    "info_box.html",
     "link.html",
     "messages.html",
     "module.html",
@@ -79,6 +78,7 @@ SHARED_COMPONENTS = {
     "page_header.html",
     "pagination.html",
     "progress_bar.html",
+    "scorecard_section.html",
     "score_value.html",
     "table.html",
     "table_header.html",
@@ -94,7 +94,6 @@ RAW_MARKUP = [
     ("div", "module", "<c-module>"),
     ("div", "submit-row", "<c-button_row>"),
     ("div", "action-box", "<c-action_box>"),
-    ("div", "info-box", "<c-info_box>"),
     ("div", "alert", "<c-alert>"),
     ("div", "progress-bar", "<c-progress_bar>"),
     ("div", "form-row", "<c-form_field>"),
@@ -172,8 +171,8 @@ PAGE_STYLE_EXCEPTIONS: dict[str, str] = {
     "scoring/_scorecard_body.html:neighbor-current": "The scorecard's own team in that column",
     "scoring/_scorecard_body.html:scorecard-insights": "The scorecard's notes under each section",
     "scoring/_scorecard_body.html:row-total": "The scorecard's total row",
+    "scoring/_scorecard_details.html:row-total": "The scorecard's total row",
     "scoring/scorecard.html:scorecard": "The scorecard's print layout (font size, no page breaks inside tables)",
-    "scoring/leaderboard.html:show-schools": "Reveals the leaderboard's separate School column",
     "scoring/partials/inject_feedback_table.html:click-to-edit": "Feedback edited in place; no other table does",
     "scoring/scoring_config.html:max-points-grid": (
         "The weight and maximum fields side by side, wrapping below 200px each; grid-2 and grid-4 have fixed columns"
@@ -395,8 +394,7 @@ def page_uses() -> dict[str, set[str]]:
 
 @cache
 def component_uses() -> dict[str, set[str]]:
-    """Class -> the shared components that render it, in their markup or through the getters their :class
-    bindings read (fieldset's iconClass)."""
+    """Class -> the shared components that render it in markup or through :class bindings."""
     found: dict[str, set[str]] = {}
     for path in shared_component_paths():
         add(found, template_name(path), written_classes(path) | bound_classes(path))
@@ -545,6 +543,7 @@ STANDALONE_HEADER_EXCEPTIONS = {
     "link_confirm.html": "Discord link token flow page outside the section hierarchy",
     "link_error.html": "Discord link token flow page outside the section hierarchy",
     "link_success.html": "Discord link token flow page outside the section hierarchy",
+    "registration/register.html": "Public registration has no parent in the signed-in navigation",
 }
 URL_TAG_NAME_RE = re.compile(r"""{%\s*url\s+["']([^"']+)["']""")
 VAR_PLACEHOLDER_RE = re.compile(r"{{.*?}}")
@@ -592,7 +591,6 @@ FIELDSET_PADDED_TAGS = {
     "c-empty_state",
     "c-form_field",
     "c-image_grid",
-    "c-info_box",
     "c-progress_bar",
     "c-slot",
     "c-table",
@@ -616,7 +614,6 @@ FIELDSET_PADDED_CLASSES = {
     "p-20",
     "playbook-steps",
     "px-10",
-    "status-bar",
 }
 
 

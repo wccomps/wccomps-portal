@@ -8,7 +8,6 @@ from unittest.mock import patch
 import pytest
 from hypothesis import strategies as st
 from scoring.forms import (
-    ApproveInjectFeedbackForm,
     IncidentMatchForm,
     IncidentReportForm,
     InjectGradingForm,
@@ -19,6 +18,7 @@ from scoring.forms import (
     ScoringTemplateForm,
 )
 from scoring.models import IncidentReport, InjectScore, OrangeTeamScore, RedTeamScore, ScoringTemplate
+from scoring.school_binding import school_binding
 
 from core.tests.strategies import rolled_back
 from core.tests.views_harness import (
@@ -76,7 +76,10 @@ def _match(w: World) -> Fields:
 
 
 def _grading(w: World) -> Fields:
-    return form_fields(InjectGradingForm(team_numbers=w.ids("team_number")), {"inject_id": st.just("1")})
+    return form_fields(
+        InjectGradingForm(team_numbers=w.ids("team_number")),
+        {"inject_id": st.just("1"), "school_binding": st.just(school_binding(w.event.pk, w.teams))},
+    )
 
 
 def _injects(w: World) -> ExitStack:
@@ -105,8 +108,8 @@ def _scores(w: World) -> ExitStack:
     return stack
 
 
-def _feedback(form: Any) -> Any:
-    return lambda w: form_fields(form, {"score_id": st.sampled_from([str(g) for g in w.ids("grade_id")])})
+def _feedback(w: World) -> Any:
+    return form_fields(SaveInjectFeedbackForm(), {"score_id": st.sampled_from([str(g) for g in w.ids("grade_id")])})
 
 
 EXPORTS = [
@@ -127,10 +130,8 @@ CASES = [
     ViewCase("scoring:scorecard", STAFF),
     ViewCase("scoring:scorecard_pdf", STAFF, methods=("GET",)),
     ViewCase("scoring:submit_red_score", RED, post=_red_score),
-    ViewCase("scoring:red_team_scores", RED, query=_filters),
     ViewCase("scoring:view_red_score", may("red_team", "gold_team")),
     ViewCase("scoring:red_team_findings", may("red_team", "gold_team"), query=_filters),
-    ViewCase("scoring:review_red_finding", GOLD),
     ViewCase("scoring:delete_red_score", RED),
     ViewCase(
         "scoring:bulk_approve_red_scores",
@@ -188,15 +189,7 @@ CASES = [
     ViewCase("scoring:match_incident", GOLD_WHITE, post=_match),
     ViewCase("scoring:review_orange", may("orange_team"), query=_filters),
     ViewCase("scoring:review_inject_feedback", GOLD_WHITE, query=_filters),
-    ViewCase(
-        "scoring:save_inject_feedback", GOLD_WHITE, post=_feedback(SaveInjectFeedbackForm()), idempotent=(InjectScore,)
-    ),
-    ViewCase(
-        "scoring:approve_inject_feedback",
-        may("gold_team", "white_team_lead"),
-        post=_feedback(ApproveInjectFeedbackForm()),
-        idempotent=(InjectScore,),
-    ),
+    ViewCase("scoring:save_inject_feedback", GOLD_WHITE, post=_feedback, idempotent=(InjectScore,)),
     ViewCase(
         "scoring:bulk_approve_inject_feedback",
         may("gold_team", "white_team_lead"),
@@ -206,7 +199,7 @@ CASES = [
     ViewCase(
         "scoring:scoring_config",
         GOLD,
-        post=lambda w: form_fields(ScoringTemplateForm(instance=ScoringTemplate.objects.first())),
+        post=lambda w: form_fields(ScoringTemplateForm(instance=ScoringTemplate.objects.get())),
         idempotent=(ScoringTemplate,),
     ),
     ViewCase("scoring:sync_scores", GOLD, patches=_scores),
@@ -217,7 +210,6 @@ CASES = [
     ViewCase("scoring:export_scorecards", GOLD, methods=("GET",)),
     ViewCase("scoring:email_scorecards", GOLD, methods=("GET",)),
     ViewCase("scoring:event_scorecard_delivery", GOLD, methods=("GET",)),
-    ViewCase("scoring:scorecard_delivery_status", GOLD, methods=("GET",)),
     ViewCase("scoring:email_scorecard", GOLD, methods=("GET",)),
     ViewCase(
         "scoring:event_team_scorecard_delivery",

@@ -29,6 +29,7 @@ from django.urls import reverse
 from django.utils import timezone
 from hypothesis import given
 from hypothesis import strategies as st
+from orange_team.admin import _AssignmentAdminForm, _grading_version
 from orange_team.forms import (
     AssignmentRejectForm,
     CriterionForm,
@@ -43,16 +44,15 @@ from packets.models import Packet, PacketDistribution
 from registration.final_reports import FinalReportActionForm, FinalReportGrantForm
 from registration.forms import (
     EventForm,
-    NewEventFields,
+    OpenEventForm,
     RegistrationForm,
     RejectRegistrationForm,
     SeasonForm,
     ShownSchoolForm,
 )
 from registration.models import Event, School, Season, TeamRegistration, collapse_whitespace, normalize_school_name
-from registration.services import NewEvent, SchoolTakenError, set_team_school
+from registration.services import SchoolChange, SchoolTakenError, event_revision, set_team_school
 from scoring.forms import (
-    ApproveInjectFeedbackForm,
     IncidentMatchForm,
     IncidentReportForm,
     InjectGradingForm,
@@ -73,6 +73,7 @@ from scoring.models import (
     RedTeamScore,
     ScoringTemplate,
 )
+from scoring.school_binding import school_binding
 from scoring.views.red_team import _create_red_score
 
 from core.authentik_utils import MAX_TEAMS
@@ -82,6 +83,8 @@ from core.forms import (
     BroadcastForm,
     CancelEventForm,
     CloseOutForm,
+    CloseOutPreviewForm,
+    CloseOutTargetForm,
     LinkConfirmForm,
     ResetPasswordsForm,
     SchoolInfoEditForm,
@@ -106,7 +109,6 @@ from core.tests.strategies import (
     rolled_back,
 )
 from core.utils import TIMEZONE_CHOICES
-from team.admin import TeamAdminForm
 from team.forms import CSVUploadForm, ImportConfirmForm, ImportEventForm, parse_csv_file
 from team.models import DiscordLink, LinkToken, Team
 from ticketing.admin import _TicketAdminForm
@@ -167,6 +169,7 @@ def world(db: Any, create_user_with_groups: Callable[..., User]) -> World:
         season=season, name="Qualifier", event_type="qualifier", event_number=1, date=date(2026, 11, 7)
     )
     teams = [Team.objects.create(team_number=n, team_name=f"Team {n:02d}") for n in (1, 2, 3)]
+    set_team_school(teams[0], "School One", contact_email="coach@example.edu")
     QuotientMetadataCache.objects.create(
         boxes=[{"name": "web", "ip": "10.0.0.5", "services": [{"name": "web-http", "display_name": "HTTP"}]}],
     )
@@ -180,7 +183,7 @@ def world(db: Any, create_user_with_groups: Callable[..., User]) -> World:
     incident = IncidentReport.objects.create(
         team=teams[0], source_ip="10.0.0.9", attack_detected_at=timezone.now(), attack_description="Seen"
     )
-    template = ScoringTemplate.objects.first() or ScoringTemplate.objects.create()
+    template = ScoringTemplate.objects.get()
     registration = TeamRegistration.objects.create(school_name="Registered School")
     check = OrangeCheck.objects.create(title="Phones", description="", max_points=10)
     pending = OrangeAssignment.objects.create(orange_check=check, user=user, team=teams[0])
@@ -196,7 +199,6 @@ def world(db: Any, create_user_with_groups: Callable[..., User]) -> World:
     grade = InjectScore.objects.create(
         team=teams[0], inject_id="1", inject_name="Inject 01", points_awarded=0, graded_by=user
     )
-    set_team_school(teams[0], "School One", contact_email="coach@example.edu")
     packet = Packet.objects.create(
         title="Packet",
         file_data=b"%PDF-1.7",
@@ -295,15 +297,6 @@ TEAM_RANGES = st.one_of(
 )
 
 
-def NEW_EVENT_HINTS(w: World) -> dict[str, st.SearchStrategy[Any]]:  # noqa: N802
-    return {
-        "new_name": st.text(min_size=1, max_size=255),
-        "new_date": st.dates().map(date.isoformat),
-        "new_type": st.sampled_from([t for t, _ in Event.EVENT_TYPE_CHOICES]),
-        "current_season": st.just(str(w.season.pk)),
-    }
-
-
 def _school_info_use(w: World, form: Any) -> None:
     cd = form.cleaned_data
     with contextlib.suppress(SchoolTakenError):  # the view shows that error
@@ -314,22 +307,15 @@ def _school_info_use(w: World, form: Any) -> None:
             secondary_email=cd.get("secondary_email", ""),
             notes=cd.get("notes", ""),
             updated_by="gold",
+            change=SchoolChange.RENAME,
         )
 
 
-def _frozen_admin_edit(w: World, obj: Team | Ticket) -> Factory:
+def _frozen_admin_edit(w: World, obj: Ticket | OrangeAssignment) -> Factory:
     Event.objects.filter(pk=w.open_event.pk).update(roster_state=Event.RosterState.FROZEN)
     model = type(obj)
     form = admin.site.get_model_admin(model).get_form(request_for(w.user), obj, change=True)
     return lambda data, files: form(data, files, instance=model.objects.get(pk=obj.pk))
-
-
-def _team_admin_use(w: World, form: Any) -> None:
-    team = form.save()
-    team.refresh_from_db()
-    assert team.team_name == form.cleaned_data["team_name"]
-    assert team.team_number == w.teams[1].team_number
-    assert not team.is_active  # This slot has no school in the frozen event.
 
 
 def _ticket_admin_use(w: World, form: Any) -> None:
@@ -337,7 +323,15 @@ def _ticket_admin_use(w: World, form: Any) -> None:
     ticket.refresh_from_db()
     assert ticket.team_id == w.resolved.team_id
     assert ticket.title == form.cleaned_data["title"]
-    assert ticket.points_charged == form.cleaned_data["points_charged"]
+    assert ticket.status == w.resolved.status
+    assert ticket.points_charged == w.resolved.points_charged
+
+
+def _orange_admin_use(w: World, form: Any) -> None:
+    assignment = form.save()
+    assignment.refresh_from_db()
+    assert assignment.team_id == w.pending.team_id
+    assert assignment.score == form.cleaned_data["score"]
 
 
 def _category_use(w: World, form: Any) -> None:
@@ -345,42 +339,6 @@ def _category_use(w: World, form: Any) -> None:
     # The playbook is shown as steps: each one non-empty, stripped, and taken from the playbook's text
     for step in category.steps:
         assert step and step == step.strip() and step in category.playbook
-
-
-def _new_event_use(w: World, form: Any) -> None:
-    if isinstance(form, CloseOutForm):
-        target = form.target()
-        cleaned = form.cleaned_data
-        if cleaned["open_event"] is not None:
-            assert target == cleaned["open_event"]
-            return
-        assert target == NewEvent(
-            name=cleaned["new_name"],
-            date=cleaned["new_date"],
-            event_type=cleaned["new_type"],
-            seen_season=w.season.pk,
-        )
-    else:
-        target = form.event_to_import
-    if isinstance(target, NewEvent):
-        store(
-            (column(Event, "name"), target.name),
-            (column(Event, "date"), target.date),
-            (column(Event, "event_type"), target.event_type),
-        )
-        if target.season is not None:
-            store((column(Season, "name"), target.season.name), (column(Season, "year"), target.season.year))
-
-
-def _close_out_without_open_event(w: World) -> Post:
-    Event.objects.get(pk=w.open_event.pk).close()
-    return {
-        "confirm": "yolo",
-        "current_season": str(w.season.pk),
-        "new_name": "Regional",
-        "new_date": "2026-12-05",
-        "new_type": "qualifier",
-    }
 
 
 def _team_numbers_check(w: World, form: Any) -> None:
@@ -456,14 +414,6 @@ def _save_pool(w: World, form: Any) -> None:
     pool.save()
 
 
-def _new_event_fields_use(w: World, form: Any) -> None:
-    try:
-        new_event = form.new_event()
-    except forms.ValidationError:
-        return
-    store((column(Event, "name"), new_event.name), (column(Event, "date"), new_event.date))
-
-
 def _import_event_make(w: World, draw: st.DataObject) -> Factory:
     season = draw.draw(st.sampled_from([w.season, None]), label="season") if draw else w.season
     return lambda data, files: ImportEventForm(data, files, season=season)
@@ -520,19 +470,21 @@ CASES = [
         CancelEventForm,
         hints=lambda w: {"confirm": YOLO, "open_event": st.just(str(w.open_event.pk))},
     ),
+    FormCase(CloseOutTargetForm, hints=lambda w: {"event": st.just(str(w.open_event.pk))}),
+    FormCase(
+        CloseOutPreviewForm,
+        use=competition_action("close_out_check"),
+        hints=lambda w: {"event": st.just(str(w.open_event.pk)), "revision": st.just(event_revision(w.open_event))},
+        valid_examples=(lambda w: {"event": str(w.open_event.pk), "revision": event_revision(w.open_event)},),
+    ),
     FormCase(
         CloseOutForm,
         hints=lambda w: {
-            "confirm": YOLO,
-            "open_event": st.sampled_from(("", str(w.open_event.pk))),
+            "confirm": st.one_of(YOLO, st.sampled_from(("schools verified", " SCHOOLS VERIFIED "))),
+            "event": st.sampled_from(("", str(w.open_event.pk))),
             "preview": st.one_of(st.just(""), st.text(alphabet="0123456789abcdef", min_size=64, max_size=64)),
-            **NEW_EVENT_HINTS(w),
         },
-        use=_new_event_use,
-        valid_examples=(
-            lambda w: {"confirm": "yolo", "open_event": str(w.open_event.pk), "preview": "a" * 64},
-            _close_out_without_open_event,
-        ),
+        valid_examples=(lambda w: {"confirm": "yolo", "event": str(w.open_event.pk), "preview": "a" * 64},),
     ),
     FormCase(
         FinalReportActionForm,
@@ -625,7 +577,7 @@ CASES = [
     ),
     FormCase(
         PacketResendForm,
-        examples=({"primary_email": long_email(255)},),
+        examples=({"primary_email": long_email(255), "review_token": "stale"},),
         use=posts_to(lambda w: reverse("packet_resend_team", args=[w.packet.pk, w.teams[0].pk])),
     ),
     FormCase(
@@ -661,11 +613,7 @@ CASES = [
     ),
     FormCase(RejectRegistrationForm, use=lambda w, f: w.registration.reject(f.cleaned_data["reason"])),
     FormCase(ShownSchoolForm, use=lambda w, f: School.objects.filter(pk=f.expected_school_id()).exists()),
-    FormCase(
-        NewEventFields,
-        hints=NEW_EVENT_HINTS,
-        use=lambda w, f: _new_event_fields_use(w, f),
-    ),
+    FormCase(OpenEventForm, hints=lambda w: {"revision": st.just(event_revision(w.open_event))}),
     FormCase(
         RedTeamIPPoolForm,
         make=lambda w, draw: lambda data, files: RedTeamIPPoolForm(data, user=w.user),
@@ -716,6 +664,10 @@ CASES = [
     FormCase(
         InjectGradingForm,
         make=lambda w, draw: lambda data, files: InjectGradingForm(data, team_numbers=[t.team_number for t in w.teams]),
+        hints=lambda w: {
+            "inject_id": st.just("1"),
+            "school_binding": st.just(school_binding(w.open_event.pk, w.teams)),
+        },
         use=_inject_grading_through_the_view,
     ),
     FormCase(
@@ -724,15 +676,23 @@ CASES = [
         use=posts_to(lambda w: reverse("scoring:save_inject_feedback")),
     ),
     FormCase(
-        ApproveInjectFeedbackForm, use=lambda w, f: InjectScore.objects.filter(pk=f.cleaned_data["score_id"]).exists()
-    ),
-    FormCase(
         ScorecardDispatchForm,
         use=posts_to(lambda w: reverse("scoring:queue_scorecard_delivery")),
         example_scope=isolated_scorecard_ledger,
     ),
     FormCase(
         ScorecardDeliveryActionForm,
+        valid_examples=(
+            {
+                "event_id": "1",
+                "school_id": "1",
+                "token": "reviewed-row",
+                "confirm": "1",
+                "action": "send_team",
+                "address_count": "3",
+                "addresses": ["coach@example.edu", "", "alternate@example.edu"],
+            },
+        ),
         use=posts_to(lambda w: reverse("scoring:scorecard_delivery_action", args=[w.teams[0].team_number])),
         example_scope=isolated_scorecard_ledger,
     ),
@@ -747,41 +707,32 @@ CASES = [
         ImportEventForm,
         make=_import_event_make,
         hints=lambda w: {
-            "event": st.sampled_from(("new", str(w.open_event.pk), str(w.open_event.pk), "")),
+            "event": st.sampled_from((str(w.open_event.pk), "new", "")),
             "mode": st.sampled_from(("replace", "add", "")),
-            "new_season_name": st.one_of(st.just(""), st.just(""), st.text(min_size=1, max_size=100)),
-            "new_season_year": st.one_of(st.just(""), st.just(""), st.integers(1990, 2110).map(str)),
-            **NEW_EVENT_HINTS(w),
         },
-        use=_new_event_use,
-        not_idempotent="the season the page showed is not posted; the view passes it",
-        # One valid post, so the valid branch is reached whatever the generated examples are: Hypothesis draws text
-        # from string constants in the loaded code, so a change anywhere can change them
-        examples=(lambda w: {"event": str(w.open_event.pk), "current_season": str(w.season.pk)},),
+        valid_examples=(lambda w: {"event": str(w.open_event.pk)},),
     ),
     FormCase(ImportConfirmForm),
     FormCase(
-        TeamAdminForm,
-        make=lambda w, draw: _frozen_admin_edit(w, w.teams[1]),
-        use=_team_admin_use,
-        valid_examples=({"team_name": "Unused slot"},),
-        examples=({"team_name": "Unused slot", "is_active": "on"},),
+        _AssignmentAdminForm,
+        make=lambda w, draw: _frozen_admin_edit(w, w.pending),
+        use=_orange_admin_use,
+        valid_examples=(
+            lambda w: {
+                "team": str(w.pending.team_id),
+                "user": str(w.pending.user_id),
+                "orange_check": str(w.pending.orange_check_id),
+                "score": "0",
+                "roster": _grading_version(w.pending),
+            },
+        ),
     ),
     FormCase(
         _TicketAdminForm,
         make=lambda w, draw: _frozen_admin_edit(w, w.resolved),
         use=_ticket_admin_use,
-        valid_examples=(
-            lambda w: {
-                "team": str(w.resolved.team_id),
-                "title": "Updated",
-                "status": "resolved",
-                "points_charged": "3",
-            },
-        ),
-        examples=(
-            lambda w: {"team": str(w.teams[1].pk), "title": "Moved", "status": "resolved", "points_charged": "3"},
-        ),
+        valid_examples=(lambda w: {"team": str(w.resolved.team_id), "title": "Updated"},),
+        examples=(lambda w: {"team": str(w.teams[1].pk), "title": "Moved"},),
     ),
     FormCase(CreateTicketForm, hints=_ticket_hints, use=lambda w, f: _create_ticket(w, f)),
     FormCase(

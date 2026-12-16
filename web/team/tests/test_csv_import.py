@@ -1,12 +1,10 @@
 """Tests for CSV import functionality."""
 
-from datetime import date
-
 import pytest
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
-from registration.models import Event, EventTeamAssignment, School
-from registration.services import NewEvent, SchoolListRow, import_school_list
+from registration.models import EventTeamAssignment, School
+from registration.services import SchoolListRow, import_school_list, school_list_revision
 
 from team.forms import parse_csv_file, validate_csv_data
 from team.models import SchoolInfo, Team
@@ -353,31 +351,29 @@ class TestCSVValidation:
             },
         ]
 
-        result = validate_csv_data(rows)
+        result = validate_csv_data(rows, _open_event())
 
         assert len(result["errors"]) == 0
-        assert len(result["teams_to_create"]) == 2
-        # Each row should have a team assigned
-        for row in result["teams_to_create"]:
-            assert "team_number" in row
+        assert sorted(row.team_number for row, _ in result["teams_to_create"]) == [1, 2]
 
-    def test_validate_uses_teams_one_to_n_and_reports_what_it_replaces(self) -> None:
-        """The CSV is the whole school list: teams 1..N regardless of state, existing info replaced."""
-        for i in range(1, 5):
+    def test_validate_uses_the_lowest_existing_team_numbers_and_reports_what_it_replaces(self) -> None:
+        for i in (1, 3, 5, 7):
             Team.objects.create(team_name=f"Team {i}", team_number=i, is_active=i == 1)
         SchoolInfo.objects.create(
             team=Team.objects.get(team_number=1), school=School.for_name("Old"), contact_email="o@x.edu"
         )
 
-        result = validate_csv_data([_row("University One"), _row("University Two"), _row("University Three")])
+        result = validate_csv_data(
+            [_row("University One"), _row("University Two"), _row("University Three")], _open_event()
+        )
 
         assert result["errors"] == []
-        assert sorted(r["team_number"] for r in result["teams_to_create"]) == [1, 2, 3]
+        assert sorted(row.team_number for row, _ in result["teams_to_create"]) == [1, 3, 5]
         assert "Replaces the 1 existing school record(s)." in result["warnings"]
-        assert "Activates team(s) 2, 3." in result["warnings"]
+        assert "Activates team(s) 3, 5." in result["warnings"]
 
     def test_validate_not_enough_teams(self, setup_teams: list[Team]) -> None:
-        result = validate_csv_data([_row(f"University {i}") for i in range(6)])
+        result = validate_csv_data([_row(f"University {i}") for i in range(6)], _open_event())
 
         assert result == {
             "teams_to_create": [],
@@ -396,7 +392,7 @@ class TestCSVValidation:
     def test_validate_names_every_repeated_school(
         self, setup_teams: list[Team], names: list[str], repeated: str
     ) -> None:
-        result = validate_csv_data([_row(name) for name in names])
+        result = validate_csv_data([_row(name) for name in names], _open_event())
 
         assert result["errors"] == [f"Each school can appear only once; repeated: {repeated}"]
 
@@ -444,7 +440,7 @@ class TestCSVImport:
         ]
 
         event = _open_event()
-        result = import_school_list(event, teams_to_create, "testuser")
+        result = import_school_list(event.pk, teams_to_create, "testuser", reviewed_roster=school_list_revision(event))
 
         assert result["created"] == 2
 
@@ -457,12 +453,12 @@ class TestCSVImport:
         assert school_info1.notes == "Test note"
         assert school_info1.updated_by == "testuser"
 
-    def test_apply_replaces_school_info_activates_teams_and_reassigns_the_event(self) -> None:
+    def test_apply_replaces_school_info_and_makes_only_imported_teams_active(self) -> None:
         from datetime import date
 
         from registration.models import Event, EventTeamAssignment, Season
 
-        teams = [Team.objects.create(team_name=f"Team {i}", team_number=i, is_active=i == 1) for i in (1, 2, 3)]
+        teams = [Team.objects.create(team_name=f"Team {i}", team_number=i, is_active=i != 2) for i in (1, 2, 3)]
         SchoolInfo.objects.create(team=teams[2], school=School.for_name("Old"), contact_email="o@x.edu")
         season = Season.objects.create(name="2026", year=2026, is_active=True)
         event = Event.objects.create(
@@ -472,12 +468,13 @@ class TestCSVImport:
         EventTeamAssignment.objects.create(event=event, team=teams[2], school=School.for_name("University One"))
 
         result = import_school_list(
-            event,
+            event.pk,
             [_list_row("University One", teams[0]), _list_row("University Two", teams[1])],
             "gold",
+            reviewed_roster=school_list_revision(event),
         )
 
-        assert result == {"created": 2, "activated": 1}
+        assert result == {"created": 2, "activated": 1, "deactivated": 1}
         assert sorted(SchoolInfo.objects.values_list("school__name", flat=True)) == ["University One", "University Two"]
         assert sorted(Team.objects.filter(is_active=True).values_list("team_number", flat=True)) == [1, 2]
         assert sorted(
@@ -492,7 +489,10 @@ class TestTeamNamesReset:
         renamed = Team.objects.create(team_name="Old Shortname", team_number=1)
         untouched_slot = Team.objects.create(team_name="Old Shortname", team_number=2)
 
-        import_school_list(_open_event(), [_list_row("Example University", renamed)], "gold")
+        event = _open_event()
+        import_school_list(
+            event.pk, [_list_row("Example University", renamed)], "gold", reviewed_roster=school_list_revision(event)
+        )
 
         renamed.refresh_from_db()
         untouched_slot.refresh_from_db()
@@ -503,7 +503,7 @@ class TestTeamNamesReset:
         Team.objects.create(team_name="BlueTeam02", team_number=2)
         Team.objects.create(team_name="Another Name", team_number=3)
 
-        result = validate_csv_data([_row("Example University")])
+        result = validate_csv_data([_row("Example University")], _open_event())
 
         assert "Resets 2 team name(s) from the last event (Old Shortname, Another Name)." in result["warnings"]
 
@@ -531,7 +531,9 @@ class TestImportOpensEvent:
         new = self._event(season, "New")
         teams = list(Team.objects.order_by("team_number"))
 
-        import_school_list(new, [_list_row("University One", teams[0])], "gold")
+        import_school_list(
+            new.pk, [_list_row("University One", teams[0])], "gold", reviewed_roster=school_list_revision(new)
+        )
 
         assert list(Event.objects.filter(is_active=True)) == [new]
         assert EventTeamAssignment.objects.get(event=new).school.name == "University One"
@@ -541,9 +543,13 @@ class TestImportOpensEvent:
 
         event = self._event(season, "Invitational", active=True)
         teams = list(Team.objects.order_by("team_number"))
-        import_school_list(event, [_list_row("University One", teams[0])], "gold")
+        import_school_list(
+            event.pk, [_list_row("University One", teams[0])], "gold", reviewed_roster=school_list_revision(event)
+        )
 
-        import_school_list(event, [_list_row("University One", teams[1])], "gold")
+        import_school_list(
+            event.pk, [_list_row("University One", teams[1])], "gold", reviewed_roster=school_list_revision(event)
+        )
 
         assignment = EventTeamAssignment.objects.get(event=event)
         assert assignment.team == teams[1]
@@ -552,9 +558,9 @@ class TestImportOpensEvent:
         past = self._event(season, "Past")
         _assign(past, 1, "University One")
 
-        result = validate_csv_data([_row("university one"), _row("University Two")])
+        result = validate_csv_data([_row("university one"), _row("University Two")], self._event(season, "Upcoming"))
 
-        marks = {row["school_name"]: row["returning_events"] for row in result["teams_to_create"]}
+        marks = {row.school_name: past for row, past in result["teams_to_create"]}
         assert marks == {"university one": 1, "University Two": None}
 
     def test_reimporting_for_the_same_event_marks_its_only_school_as_new(self, setup_teams, season):
@@ -563,7 +569,7 @@ class TestImportOpensEvent:
 
         result = validate_csv_data([_row("University One")], event)
 
-        assert result["teams_to_create"][0]["returning_events"] is None
+        assert result["teams_to_create"][0][1] is None
 
     def test_a_school_with_a_different_past_event_is_returning_when_reimporting(self, setup_teams, season):
         past = self._event(season, "Past")
@@ -573,15 +579,14 @@ class TestImportOpensEvent:
 
         result = validate_csv_data([_row("University One")], event)
 
-        assert result["teams_to_create"][0]["returning_events"] == 1
+        assert result["teams_to_create"][0][1] == 1
 
-    def test_a_school_without_assignments_is_new(self, setup_teams):
-
+    def test_a_school_without_assignments_is_new(self, setup_teams, season):
         School.for_name("University One")
 
-        result = validate_csv_data([_row("University One")])
+        result = validate_csv_data([_row("University One")], self._event(season, "Upcoming"))
 
-        assert result["teams_to_create"][0]["returning_events"] is None
+        assert result["teams_to_create"][0][1] is None
 
     def test_preview_warns_when_the_event_already_has_assignments(self, setup_teams, season):
         event = self._event(season, "Invitational", active=True)
@@ -591,40 +596,18 @@ class TestImportOpensEvent:
 
         assert f"Replaces the 1 team assignment(s) for {event}." in result["warnings"]
 
-    def test_preview_has_no_assignment_warning_for_a_new_event(self, setup_teams):
-        result = validate_csv_data([_row("University Two")])
+    def test_preview_has_no_assignment_warning_for_an_empty_event(self, setup_teams, season):
+        result = validate_csv_data([_row("University Two")], self._event(season, "Upcoming"))
 
         assert not any("team assignment" in w for w in result["warnings"])
-
-
-def test_a_new_event_from_the_import_form_is_created_only_by_the_import():
-    from registration.models import Season
-
-    from team.forms import ImportEventForm
-
-    season = Season.objects.create(name="2026", year=2026, is_active=True)
-    form = ImportEventForm(
-        {
-            "event": "new",
-            "new_name": "Qualifier",
-            "new_date": "2026-11-07",
-            "new_type": "qualifier",
-            "current_season": str(season.pk),
-        },
-        season=season,
-    )
-
-    assert form.is_valid()
-    assert form.event_to_import == NewEvent("Qualifier", date(2026, 11, 7), "qualifier", season.pk)
-    assert not Event.objects.exists()
 
 
 @pytest.mark.parametrize(
     ("choice", "error"),
     [
-        ("²", "That event was closed out or removed: pick another."),
-        ("abc", "That event was closed out or removed: pick another."),
-        ("-1", "That event was closed out or removed: pick another."),
+        ("²", "Choose an existing event in the active season that has not been closed out."),
+        ("abc", "Choose an existing event in the active season that has not been closed out."),
+        ("-1", "Choose an existing event in the active season that has not been closed out."),
         ("", "Pick the event this school list is for."),
     ],
 )
@@ -641,39 +624,15 @@ def test_an_event_choice_that_is_not_an_event_is_an_error_on_the_event(choice, e
 
 
 @pytest.mark.parametrize("choice", ["", "7"])
-def test_with_no_season_active_any_event_choice_but_new_says_so(choice):
+def test_with_no_active_season_an_event_choice_points_at_seasons(choice):
     from team.forms import ImportEventForm
 
     form = ImportEventForm({"event": choice}, season=None)
 
     assert not form.is_valid()
-    assert form.errors["event"] == ["No season is active: import into a new event, with a new season."]
-
-
-@pytest.mark.parametrize("half", [{"new_season_name": "2027"}, {"new_season_year": "2027"}])
-def test_a_new_season_given_by_half_is_refused(half):
-    from registration.models import Season
-
-    from team.forms import ImportEventForm
-
-    season = Season.objects.create(name="2026", year=2026, is_active=True)
-    new = {"event": "new", "new_name": "Qualifier", "new_date": "2026-11-07", "new_type": "qualifier"}
-    form = ImportEventForm(new | {"current_season": season.pk} | half, season=season)
-
-    assert not form.is_valid()
-    assert form.errors == {"__all__": ["Give the new season a name and a year."]}
-
-
-def test_a_new_season_for_an_existing_event_is_refused():
-    from team.forms import ImportEventForm
-
-    event = _open_event()
-    form = ImportEventForm({"event": str(event.pk), "new_season_name": "2027"}, season=event.season)
-
-    assert not form.is_valid()
-    assert form.errors == {
-        "__all__": ["A new season needs a new event: choose New event, or leave the new season empty."]
-    }
+    assert form.errors["event"] == [
+        "No season is active. Set up the season and event on the Seasons page before importing."
+    ]
 
 
 def test_an_upload_that_is_not_named_csv_is_refused():
@@ -694,19 +653,3 @@ def test_an_upload_may_be_10_mib_and_no_more(size, errors):
     form = CSVUploadForm(files={"csv_file": SimpleUploadedFile("schools.csv", b"x" * size)})
 
     assert form.errors == errors
-
-
-def test_the_import_form_labels_its_event_choice_and_new_event_fields():
-    """With no event open the Add mode names "the open event"; the new event's date is a date picker."""
-    from team.forms import ImportEventForm
-
-    form = ImportEventForm(season=None)
-
-    assert form.fields["event"].choices[0] == ("", "Choose an event")
-    assert dict(form.fields["mode"].choices)["add"] == "Add schools to the open event"
-    assert [(form[name].label, form[name].help_text) for name in ("new_name", "new_date", "new_type")] == [
-        ("New event name", "Only for a new event."),
-        ("New event date", ""),
-        ("New event type", ""),
-    ]
-    assert form.fields["new_date"].widget.input_type == "date"

@@ -40,8 +40,8 @@ def _inject(team: Team, inject_id: str, points: str) -> InjectScore:
     )
 
 
-def _template(service: str, inject: str, orange: str, service_max: str, inject_max: str) -> ScoringTemplate:
-    return ScoringTemplate.objects.create(
+def _set_scoring_template(service: str, inject: str, orange: str, service_max: str, inject_max: str) -> None:
+    ScoringTemplate.objects.update(
         service_weight=Decimal(service),
         inject_weight=Decimal(inject),
         orange_weight=Decimal(orange),
@@ -118,7 +118,7 @@ def test_inject_points_total_rounds_half_up_to_whole_points(points: tuple[str, s
 def test_each_category_scales_to_its_share_of_the_pool(
     weights_and_maxes: tuple[str, str, str, str, str], service: str, inject: str, expected: tuple[str, str, str]
 ) -> None:
-    _template(*weights_and_maxes)
+    _set_scoring_template(*weights_and_maxes)
     team = _team(1, service)
     _inject(team, "inj", inject)
 
@@ -155,7 +155,7 @@ def test_scaled_points_round_half_up_to_the_cent(
     expected: str,
 ) -> None:
     OrangeCheck.objects.create(title="Orange", max_points=100)
-    _template(*weights_and_maxes)
+    _set_scoring_template(*weights_and_maxes)
     team = _team(1)
     score(team)
 

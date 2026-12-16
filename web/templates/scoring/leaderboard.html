@@ -4,45 +4,43 @@
     Leaderboard
 {% endblock title %}
 {% block content %}
-    {% if is_admin %}
-        <script>
-        function registerLeaderboardNames() {
-            Alpine.data('leaderboardNames', () => ({
-                showSchools: {% if show_schools %}true{% else %}false{% endif %},
-                get namesClass() { return { 'show-schools': this.showSchools }; },
-                toggle() { this.showSchools = !this.showSchools; },
-            }));
-        }
-        if (window.Alpine) {
-            registerLeaderboardNames();
-        } else {
-            document.addEventListener('alpine:init', registerLeaderboardNames);
-        }
-        </script>
-    {% endif %}
-    <div id="content-main"
-         class="{% if show_schools %}show-schools{% endif %}"
-         {% if is_admin %}x-data="leaderboardNames" :class="namesClass"{% endif %}>
-        <c-page_header title="Leaderboard" />
+    <div id="content-main">
+        <div class="d-flex flex-wrap items-center justify-between gap-10">
+            <c-page_header title="Leaderboard" />
+            {% if rows and schools_available %}
+                <div class="no-print">
+                    <c-form_field id="show-schools" label="Show School Names" layout="checkbox" data-school-toggle>
+                        <input type="checkbox"
+                               id="show-schools"
+                               autocomplete="off"
+                               aria-controls="result_list"
+                               {% if show_schools %}checked{% endif %}>
+                    </c-form_field>
+                </div>
+            {% endif %}
+        </div>
         <c-module>
             {% if rows %}
                 {% if is_admin and not schools_available %}
-                    <p data-school>School names are temporarily unavailable. Reload after the roster update finishes.</p>
+                    <c-alert variant="info" class="mb-10">
+                        School names are temporarily unavailable. Reload after the roster update finishes.
+                    </c-alert>
                 {% endif %}
                 <c-table id="result_list"
                          data-standings
                          role="region"
-                         aria-label="Score leaderboard"
+                         aria-label="Leaderboard"
+                         aria_label="Team standings"
                          tabindex="0">
                     <c-slot name="headers">
                         <tr>
                             <c-table_header sortable="false" class="text-right">
                                 Rank
                             </c-table_header>
-                            <c-table_header sortable="false">
+                            <c-table_header sortable="false" data-team>
                                 Team
                             </c-table_header>
-                            {% if is_admin %}
+                            {% if schools_available %}
                                 <c-table_header sortable="false" data-school>School</c-table_header>
                             {% endif %}
                             <c-table_header sortable="false"
@@ -94,18 +92,14 @@
                             <td class="text-right">
                                 <strong>{{ score.rank }}</strong>
                             </td>
-                            <td>
-                                <a href="{% url 'leaderboard_scorecard' score.team.team_number %}"
-                                   title="View scorecard">
-                                    Team {{ score.team.team_number }}
+                            <th scope="row" data-team>
+                                <a href="{% url 'leaderboard_scorecard' score.team.team_number %}" title="View scorecard">
+                                    Team {{ score.team.team_number }} <span class="sr-only">scorecard</span>
                                 </a>
-                            </td>
-                            {% if is_admin %}
+                            </th>
+                            {% if schools_available %}
                                 <td data-school>
-                                    {% if row.school %}
-                                        <a href="{% url 'leaderboard_scorecard' score.team.team_number %}"
-                                           title="View scorecard">{{ row.school }}</a>
-                                    {% endif %}
+                                    {{ row.school|default_if_none:"" }}
                                 </td>
                             {% endif %}
                             <td class="text-right" data-palette="services" data-heat="{{ heat.service_points }}" data-divider>
@@ -139,47 +133,29 @@
             {% else %}
                 <c-empty_state title="No scores yet">
                     {% if is_gold_team or is_admin %}
-                        <ol class="mt-5 mb-10 d-inline-block text-left">
-                            <li>
-                                Sync the scoring engine's box list with Sync Now on the <a href="{{ scoring_engine_url }}">Competition setup</a> page
-                            </li>
-                            <li>
-                                Click <strong>Sync Service Scores</strong> below to pull latest data
-                            </li>
-                        </ol>
+                        <p>In <a href="{{ scoring_engine_url }}">Competition setup</a>, use <strong>Sync Now</strong> to sync the box list. Then sync service scores here.</p>
                     {% else %}
                         <p>Scores will appear here once the competition is underway.</p>
                     {% endif %}
                 </c-empty_state>
             {% endif %}
-            <c-button_row class="mt-10 justify-end">
-                {% if is_gold_team or is_admin %}
-                    <c-link href="{% url 'scoring:export_scorecards' %}" variant="primary">Download All PDFs</c-link>
-                {% endif %}
-                {% if is_gold_team or is_white_team or is_ticketing_admin or is_admin %}
-                    <c-link href="{% url 'scoring:api_scores' %}" variant="secondary">JSON</c-link>
-                {% endif %}
-                {% if is_gold_team or is_admin %}
-                    <c-link href="{% url 'scoring:email_scorecards' %}" variant="primary">{% page_title 'scoring:email_scorecards' %}</c-link>
-                    <c-form action="{% url 'scoring:sync_scores' %}" class="m-0">
-                        {% csrf_token %}
-                        <c-button type="submit" variant="default">
-                            Sync Service Scores
-                        </c-button>
-                    </c-form>
-                {% endif %}
-                {% if is_admin %}
-                    <c-button type="button"
-                              variant="default"
-                              id="toggle-names-btn"
-                              class="no-print"
-                              aria-label="Toggle school names"
-                              @click="toggle">
-                        <span data-show-schools-label>Show School Names</span>
-                        <span data-hide-schools-label>Hide School Names</span>
-                    </c-button>
-                {% endif %}
-            </c-button_row>
+            {% if is_gold_team or is_white_team or is_ticketing_admin or is_admin %}
+                <c-button_row class="mt-10 flex-wrap justify-end">
+                    <a href="{% url 'scoring:api_scores' %}">View JSON</a>
+                    {% if is_gold_team or is_admin %}
+                        <a href="{% url 'scoring:export_scorecards' %}">Download All PDFs</a>
+                        <c-link href="{% url 'scoring:email_scorecards' %}" variant="secondary">
+                            {% page_title 'scoring:email_scorecards' %}
+                        </c-link>
+                        <c-form action="{% url 'scoring:sync_scores' %}" class="m-0">
+                            {% csrf_token %}
+                            <c-button type="submit" variant="primary">
+                                Sync Service Scores
+                            </c-button>
+                        </c-form>
+                    {% endif %}
+                </c-button_row>
+            {% endif %}
         </c-module>
     </div>
 {% endblock content %}

@@ -1,6 +1,5 @@
 import logging
 import secrets
-from contextlib import suppress
 from dataclasses import asdict
 from typing import cast
 from urllib.parse import urlencode
@@ -11,26 +10,31 @@ from django.core.exceptions import BadRequest, PermissionDenied
 from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
 from django.db.models import Q
+from django.forms import HiddenInput
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from registration.forms import ShownSchoolForm
+from registration.forms import OpenEventForm, ShownSchoolForm
 from registration.locks import school_list_lock
-from registration.models import Event, EventRosterLockedError, Season, normalize_school_name
+from registration.models import Event, EventRosterLockedError, Season
 from registration.services import (
     ADD_NEEDS_OPEN_EVENT,
+    ORPHANED_SCORE_ADVICE,
     ImportBlockedError,
-    NewEvent,
     PacketsSentError,
+    SchoolChange,
     SchoolChangedError,
+    SchoolChangeRequiredError,
+    SchoolHasPrivateRecordsError,
     SchoolListRow,
     SchoolTakenError,
     TeamLinkedError,
     add_to_school_list,
     clear_school_list,
-    edit_team_school,
+    event_revision,
     free_teams,
     remove_team_school,
     roster_edit_problem,
+    set_team_school,
 )
 
 from core.authentik_utils import Changed, Refused, reset_team_credentials
@@ -48,7 +52,6 @@ from team.forms import (
     CSVUploadForm,
     ImportConfirmForm,
     ImportEventForm,
-    ImportMode,
     parse_csv_file,
 )
 from team.models import SchoolInfo, Team, single_account
@@ -66,8 +69,6 @@ from .forms import LinkConfirmForm, SchoolInfoEditForm
 from .utils import list_filters, optional_int, requested_sort, stable_order
 
 logger = logging.getLogger(__name__)
-
-SAY_RENAME_OR_NEW = "The school name changed: say whether it is a rename of the same school or a different school."
 
 
 def home(request: HttpRequest) -> HttpResponse:
@@ -268,42 +269,52 @@ def school_info(request: HttpRequest) -> HttpResponse:
 @require_permission("gold_team")
 def school_info_add(request: HttpRequest) -> HttpResponse:
     """Add one school to the open event on the lowest free team, as the import's Add mode does for a file."""
-    values = {"school_name": "", "contact_email": "", "secondary_email": "", "notes": ""}
-    error = ""
-    if request.method == "POST":
-        form = SchoolInfoEditForm(request.POST)
-        values = {name: form.data.get(name, "") for name in values}
-        event = Event.objects.open()
-        if not form.is_valid():
-            error = " ".join(str(e) for errors in form.errors.values() for e in errors)
-        elif event is None:
-            error = ADD_NEEDS_OPEN_EVENT
-        elif problem := roster_edit_problem(event):
-            error = problem
-        elif (team := free_teams(event).order_by("team_number").first()) is None:
-            error = "No team is free to give this school."
-        else:
-            row = SchoolListRow(
-                team_number=team.team_number,
-                school_name=form.cleaned_data["school_name"],
-                contact_email=form.cleaned_data["contact_email"],
-                secondary_email=form.cleaned_data["secondary_email"],
-                notes=form.cleaned_data["notes"],
-            )
-            try:
-                add_to_school_list(event, [row], updated_by=cast(User, request.user).username)
-            except ImportBlockedError as blocked:
-                error = str(blocked).removesuffix(" Upload the file again.")
+    event = Event.objects.open()
+    revision = event_revision(event) if event else ""
+    form = SchoolInfoEditForm(request.POST if request.method == "POST" else None)
+    # The rename choice has no row on Add; validation errors for it belong in the summary.
+    form.fields["change"].widget = HiddenInput()
+    if form.is_bound and event is not None:
+        shown = OpenEventForm(request.POST)
+        if not shown.is_valid() or shown.cleaned_data["revision"] != revision:
+            form.add_error(None, "The event changed. Check the event before adding this school.")
+        elif form.is_valid():
+            if problem := roster_edit_problem(event):
+                form.add_error(None, problem)
+            elif (team := free_teams(event).order_by("team_number").first()) is None:
+                form.add_error(None, f"No team is free to give this school. {ORPHANED_SCORE_ADVICE}")
             else:
-                logger.info(f"School added as Team {team.team_number} by {request.user.username}")
-                messages.success(
-                    request,
-                    f"Added {row.school_name} as Team {team.team_number}. Send it the packet from the packet's page; "
-                    "the first packet email sets the team's password.",
+                row = SchoolListRow(
+                    team_number=team.team_number,
+                    school_name=form.cleaned_data["school_name"],
+                    contact_email=form.cleaned_data["contact_email"],
+                    secondary_email=form.cleaned_data["secondary_email"],
+                    notes=form.cleaned_data["notes"],
                 )
-                return redirect("school_info")
+                try:
+                    add_to_school_list(
+                        event.pk, [row], updated_by=cast(User, request.user).username, reviewed_event=revision
+                    )
+                except ImportBlockedError as blocked:
+                    form.add_error(None, str(blocked).removesuffix(" Upload the file again."))
+                else:
+                    logger.info(f"School added as Team {team.team_number} by {request.user.username}")
+                    messages.success(
+                        request,
+                        f"Added {row.school_name} as Team {team.team_number}. Send it the packet from Packets.",
+                    )
+                    return redirect("school_info")
 
-    return render(request, "school_info_add.html", {"values": values, "page_error": error})
+    return render(
+        request,
+        "school_info_add.html",
+        {
+            "form": form,
+            "event": event,
+            "revision": revision,
+            "page_error": ADD_NEEDS_OPEN_EVENT if event is None else "",
+        },
+    )
 
 
 @require_permission("gold_team")
@@ -377,6 +388,8 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
         roster_locked = event is not None and event.roster_is_locked
         if roster_locked:
             form.fields["school_name"].widget.attrs["readonly"] = True
+        if school_info is None or roster_locked:
+            form.fields["change"].widget = HiddenInput()
         return render(
             request,
             "school_info_edit.html",
@@ -394,39 +407,30 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
         notes = form.cleaned_data.get("notes", "")
         change = form.cleaned_data["change"]
         shown_id, shown_key = form.cleaned_data["shown_school"], form.cleaned_data["shown_key"]
-        new_school = False
         try:
-            with transaction.atomic():
-                # The school list lock before the team row's, in the order an import or Close Out takes them
-                school_list_lock()
-                current = SchoolInfo.objects.filter(team=team).select_related("school").first()
-                renamed = current is not None and normalize_school_name(school_name) != current.school.name_key
-                if (renamed or current is None) and (problem := roster_edit_problem(Event.objects.open())):
-                    raise EventRosterLockedError(problem)
-                if renamed and not change:
-                    form.add_error("change", SAY_RENAME_OR_NEW)
-                    return page(form)
-                new_school = renamed and change == SchoolInfoEditForm.NEW_SCHOOL
-                # A team given its first school here may still have members linked from an earlier one.
-                unlinked, signed_out = edit_team_school(
-                    team,
-                    school_name,
-                    contact_email=contact_email,
-                    secondary_email=secondary_email,
-                    notes=notes,
-                    updated_by=authentik_username,
-                    rename=renamed and change == SchoolInfoEditForm.RENAME,
-                    shown_school=(shown_id, shown_key) if shown_id else None,
-                    unlink_members=new_school or current is None,
-                )
+            result = set_team_school(
+                team,
+                school_name,
+                contact_email=contact_email,
+                secondary_email=secondary_email,
+                notes=notes,
+                updated_by=authentik_username,
+                change=SchoolChange(change),
+                shown_school=(shown_id, shown_key) if shown_id else None,
+            )
+        except SchoolChangeRequiredError as required:
+            form.add_error("change", str(required))
+            return page(form)
         except SchoolTakenError as taken:
             form.add_error("school_name", str(taken))
             return page(form)
-        except (EventRosterLockedError, SchoolChangedError) as changed:
+        except (EventRosterLockedError, SchoolChangedError, SchoolHasPrivateRecordsError) as changed:
             form.add_error(None, str(changed))
             return page(form)
-        if new_school or unlinked:
-            _report_new_school(request, team, school_name, unlinked, signed_out, authentik_username)
+        if result.reset_credentials:
+            _report_new_school(
+                request, team, result.info.school_name, result.unlinked, result.signed_out, authentik_username
+            )
 
         logger.info(f"School info updated for Team {team_number} by {authentik_username}")
 
@@ -448,12 +452,6 @@ def school_info_edit(request: HttpRequest, team_number: int) -> HttpResponse:
     )
 
 
-RESET_TEAM_INSTEAD = (
-    "Use Reset Team on the team page, which also unlinks any member who linked meanwhile (its Reset Password keeps "
-    "links)."
-)
-
-
 def _report_new_school(
     request: HttpRequest, team: Team, school_name: str, unlinked: int, signed_out: int, actor: str
 ) -> None:
@@ -469,13 +467,14 @@ def _report_new_school(
         )
         return
     reset = reset_team_credentials(team_number, actor=actor)
+    retry = f"Use Reset Password on the Team {team_number} page before handing over the account."
     match reset:
         case Refused(error=error):
-            messages.error(request, f"{done}, but the password reset failed: {error}. {RESET_TEAM_INSTEAD}")
+            messages.error(request, f"{done}, but the password reset failed: {error}. {retry}")
         case Changed() if not reset.complete:
             messages.warning(
                 request,
-                f"{done}; new password stored for the packet email, but {reset.describe()}. {RESET_TEAM_INSTEAD}",
+                f"{done}; password changed, but {reset.describe()}. {retry}",
             )
         case Changed():
             messages.success(
@@ -483,45 +482,35 @@ def _report_new_school(
             )
 
 
-def _parse_school_info_csv(
-    csv_file: UploadedFile[bytes], event: Event | NewEvent, mode: ImportMode
-) -> tuple[dict[str, object] | None, list[dict[str, object]]]:
-    """Parse and validate a school-info CSV for the import mode into (preview data, session rows; empty on errors)."""
-    parse_result = parse_csv_file(csv_file)
+def _school_info_preview(
+    request: HttpRequest, csv_file: UploadedFile[bytes], event: Event, mode_key: str
+) -> dict[str, object]:
+    parsed = parse_csv_file(csv_file)
+    if parsed["errors"]:
+        return {"errors": parsed["errors"], "warnings": parsed["warnings"]}
 
-    if parse_result["errors"]:
-        return {
-            "errors": parse_result["errors"],
-            "warnings": parse_result["warnings"],
-            "rows": [],
-        }, []
-
-    validation_result = mode.validate(parse_result["rows"], event)
-
-    preview_data: dict[str, object] = {
-        "summary": "" if validation_result["errors"] else mode.preview(event, validation_result["teams_to_create"]),
-        "errors": validation_result["errors"],
-        "warnings": parse_result["warnings"] + validation_result["warnings"],
-        "teams_to_create": validation_result["teams_to_create"],
-        "can_import": not validation_result["errors"],
-    }
-
-    session_rows: list[dict[str, object]] = []
-    if preview_data["can_import"]:
-        session_rows = [
-            asdict(
-                SchoolListRow(
-                    team_number=row["team_number"],
-                    school_name=row["school_name"],
-                    contact_email=row["contact_email"],
-                    secondary_email=row.get("secondary_email", ""),
-                    notes=row.get("notes", ""),
-                )
-            )
-            for row in validation_result["teams_to_create"]
-        ]
-
-    return preview_data, session_rows
+    mode = IMPORT_MODES[mode_key]
+    with transaction.atomic():
+        school_list_lock()
+        checked = mode.validate(parsed["rows"], event)
+        summary = mode.preview(event, len(checked["teams_to_create"])) if not checked["errors"] else ""
+    preview: dict[str, object] = {"errors": checked["errors"], "warnings": parsed["warnings"] + checked["warnings"]}
+    if not checked["errors"]:
+        rows = checked["teams_to_create"]
+        plan: dict[str, object] = {
+            "event": event.pk,
+            "revision": checked["revision"],
+            "mode": mode_key,
+            "teams_to_create": [asdict(row) for row, _ in rows],
+        }
+        preview.update(
+            token=_store_preview(request, plan),
+            event_label=str(event),
+            mode_label=mode.label.format(event=event),
+            summary=summary,
+            teams_to_create=rows,
+        )
+    return preview
 
 
 # The session's import previews by token, so a confirm runs the preview on its page and not another tab's
@@ -529,50 +518,31 @@ PREVIEWS_KEY = "school_list_previews"
 PREVIEWS_KEPT = 5
 
 
-def _store_preview(request: HttpRequest, import_data: dict[str, object]) -> str:
-    """Keep the preview's rows and event fields for its confirm, dropping the oldest beyond PREVIEWS_KEPT; its token."""
+def _store_preview(request: HttpRequest, plan: dict[str, object]) -> str:
     token = secrets.token_urlsafe(16)
     previews = request.session.get(PREVIEWS_KEY)
     previews = dict(previews) if isinstance(previews, dict) else {}
-    previews[token] = import_data
+    previews[token] = plan
     request.session[PREVIEWS_KEY] = dict(list(previews.items())[-PREVIEWS_KEPT:])
     return token
 
 
-def _import_error(*errors: str) -> dict[str, object]:
-    return {"errors": list(errors), "warnings": [], "can_import": False}
-
-
-def _upload_again(*problems: str) -> tuple[dict[str, object], None]:
-    return _import_error(*problems, "Upload the file again."), None
-
-
-def _apply_school_info_import(
-    import_data: dict[str, object], authentik_username: str
-) -> tuple[dict[str, object] | None, dict[str, object] | None]:
-    """Re-check the event fields, then apply the stored mode (its service re-checks the event and the teams under the
-    school list lock): (preview_data, None) on errors, else (None, results)."""
-    stored_rows = import_data.get("teams_to_create")
-    event_fields = import_data.get("event")
-    rows = None
-    if isinstance(stored_rows, list):
-        with suppress(TypeError):
-            rows = [SchoolListRow(**row) for row in stored_rows]
-    if rows is None or not isinstance(event_fields, dict):
-        return _upload_again("The uploaded file is no longer available.")
-    event_form = ImportEventForm(event_fields, season=Season.objects.active())
-    if not event_form.is_valid():
-        return _upload_again(*(str(e) for errors in event_form.errors.values() for e in errors))
-    event = event_form.event_to_import
-    mode = IMPORT_MODES[event_form.import_mode]
+def _apply_school_info_import(plan: dict[str, object], actor: str) -> dict[str, object]:
+    target = plan.get("event")
+    stored_rows = plan.get("teams_to_create")
     try:
-        counts = mode.apply(event, rows, authentik_username)
-    except ImportBlockedError as blocked:
-        return _import_error(str(blocked)), None
-    lines = mode.result(event, counts)
-    if isinstance(event, NewEvent) and event.season is not None:
-        lines.append(f"Created the {event.season} season and made it the active one.")
-    return None, {"lines": lines, **counts}
+        mode = IMPORT_MODES[cast(str, plan["mode"])]
+        revision = plan["revision"]
+        if not isinstance(revision, str) or not revision:
+            raise ValueError
+        if type(target) is not int or not isinstance(stored_rows, list) or not stored_rows:
+            raise ValueError
+        rows = [SchoolListRow(**row) for row in stored_rows]
+    except KeyError, TypeError, ValueError:
+        raise ImportBlockedError("The uploaded file is no longer available. Upload the file again.") from None
+
+    counts = mode.apply(target, rows, actor, revision)
+    return {"lines": mode.result(counts), **counts}
 
 
 @require_permission("gold_team")
@@ -582,7 +552,7 @@ def school_info_import(request: HttpRequest) -> HttpResponse:
 
     season = Season.objects.active()
     form = CSVUploadForm()
-    event_form = ImportEventForm(season=season)
+    event_form = ImportEventForm(season=season, initial={"event": request.GET.get("event")})
     preview_data: dict[str, object] | None = None
     import_results: dict[str, object] | None = None
     error = ""
@@ -593,23 +563,14 @@ def school_info_import(request: HttpRequest) -> HttpResponse:
             event_form = ImportEventForm(request.POST, season=season)
             event_valid = event_form.is_valid()
             if form.is_valid() and event_valid:
-                event = event_form.event_to_import
-                mode = IMPORT_MODES[event_form.import_mode]
+                event = cast(Event, event_form.cleaned_data["event"])
+                mode_key = cast(str, event_form.cleaned_data["mode"])
+                mode = IMPORT_MODES[mode_key]
                 if problem := mode.problem(event):
                     event_form.add_error(None, problem)
                 else:
                     csv_file = cast(UploadedFile[bytes], request.FILES["csv_file"])
-                    preview_data, session_rows = _parse_school_info_csv(csv_file, event, mode)
-                    if preview_data is not None and session_rows:
-                        preview_data["token"] = _store_preview(
-                            request,
-                            {
-                                "teams_to_create": session_rows,
-                                "event": {name: event_form.data.get(name, "") for name in event_form.fields},
-                            },
-                        )
-                        preview_data["event_label"] = str(event)
-                        preview_data["mode_label"] = mode.label.format(event=event)
+                    preview_data = _school_info_preview(request, csv_file, event, mode_key)
             if preview_data is None:
                 ask_for_the_file_again(form, "csv_file")
 
@@ -618,10 +579,13 @@ def school_info_import(request: HttpRequest) -> HttpResponse:
             previews: dict[str, object] = stored if isinstance(stored, dict) else {}
             confirm_form = ImportConfirmForm(request.POST)
             token = confirm_form.cleaned_data["preview"] if confirm_form.is_valid() else ""
-            import_data = previews.get(token)
-            if isinstance(import_data, dict):
-                preview_data, import_results = _apply_school_info_import(import_data, authentik_username)
-                if import_results is not None:
+            plan = previews.get(token)
+            if isinstance(plan, dict):
+                try:
+                    import_results = _apply_school_info_import(plan, authentik_username)
+                except ImportBlockedError as blocked:
+                    preview_data = {"errors": [str(blocked)]}
+                else:
                     del previews[token]
                     request.session.modified = True
             else:
@@ -635,7 +599,6 @@ def school_info_import(request: HttpRequest) -> HttpResponse:
         {
             "form": form,
             "event_form": event_form,
-            "active_season": season,
             "preview_data": preview_data,
             "import_results": import_results,
             "page_error": error,

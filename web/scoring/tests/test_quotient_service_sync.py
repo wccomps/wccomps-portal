@@ -1,12 +1,13 @@
 """Service sync matches Quotient's export and uptime series to portal teams by the number in the team name."""
 
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from unittest.mock import MagicMock, Mock, patch
 
 import httpx
 import pytest
 from django.core.cache import cache
-from django.db import DatabaseError
+from django.db import DatabaseError, connection
 from django.test import Client
 from django.urls import reverse
 from quotient import client as client_module
@@ -70,7 +71,8 @@ def _quotient(settings, monkeypatch):
 
 @pytest.fixture
 def template():
-    return ScoringTemplate.objects.create(service_max=777, inject_max=90)
+    ScoringTemplate.objects.update(service_max=777, inject_max=90)
+    return ScoringTemplate.objects.get()
 
 
 def _stored_snapshot():
@@ -122,6 +124,47 @@ def test_sync_attaches_scores_and_uptimes_to_the_named_team(django_user_model, t
     assert detail.team == team3
     assert detail.uptime == Decimal("0.9000")
     assert detail.sla_violations == 1
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("change", ["no-event", "same-event", "closed-event", "restored-school", "vacated"])
+def test_sync_rejects_a_roster_change_during_fetch(monkeypatch, request, template, change):
+    event = None if change == "no-event" else request.getfixturevalue("current_event")
+    team = Team.objects.create(team_number=3, team_name="Three")
+    if change != "vacated":
+        set_team_school(team, "School One", contact_email="coach@example.test")
+    before = _stored_snapshot()
+    fetch_uptimes = client_module.QuotientClient.get_uptimes
+
+    def change_roster():
+        try:
+            if change == "closed-event":
+                assert event is not None
+                event.close()
+            else:
+                set_team_school(team, "School Two", contact_email="coach@example.test")
+                if change == "restored-school":
+                    set_team_school(team, "School One", contact_email="coach@example.test")
+                elif change == "vacated":
+                    from registration.services import remove_team_school
+
+                    remove_team_school(team)
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def get_uptimes(client):
+            # The school edit must be able to commit while the fetch is still in progress.
+            pool.submit(change_roster).result(timeout=5)
+            return fetch_uptimes(client)
+
+        monkeypatch.setattr(client_module.QuotientClient, "get_uptimes", get_uptimes)
+        why = "The active event changed" if change == "closed-event" else "The school roster changed"
+        with pytest.raises(ValueError, match=why):
+            sync_service_scores()
+
+    assert _stored_snapshot() == before
 
 
 @pytest.mark.django_db
@@ -192,20 +235,20 @@ def test_losing_a_previously_scored_active_team_holds_every_teams_scores(monkeyp
 
 
 @pytest.mark.django_db
-def test_sync_says_when_there_is_no_scoring_setup_to_store_the_maximum_in() -> None:
-    Team.objects.create(team_number=3, team_name="Three")
+def test_sync_publishes_scores_before_gold_visits_scoring_setup() -> None:
+    team = Team.objects.create(team_number=3, team_name="Three")
 
-    with pytest.raises(ValueError, match="Scoring setup"):
-        sync_service_scores()
-    assert not ServiceDetail.objects.exists()
-    assert not ServiceScore.objects.exists()
+    sync_service_scores()
+
+    assert ServiceScore.objects.get(team=team).service_points == Decimal("40")
+    assert ScoringTemplate.objects.get().service_max == Decimal("45")
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(("max_points", "why"), [(10**30, "the service maximum"), (39, "Failed to retrieve")])
 def test_a_maximum_too_large_or_below_the_points_earned_refuses_the_sync(monkeypatch, max_points, why) -> None:
     Team.objects.create(team_number=3, team_name="Three")
-    ScoringTemplate.objects.create(service_max=Decimal("777"))
+    ScoringTemplate.objects.update(service_max=Decimal("777"))
     monkeypatch.setitem(EXPORT[0]["services"][0], "max_points", max_points)
 
     with pytest.raises(ValueError, match=why):
@@ -223,7 +266,6 @@ def test_only_competing_teams_set_the_service_maximum(monkeypatch, has_inactive_
     Team.objects.create(team_number=3, team_name="Three")
     if has_inactive_team:
         Team.objects.create(team_number=48, team_name="Forty-Eight", is_active=False)
-    ScoringTemplate.objects.create()
     outsider = _team_export(48, {"web": 90})
     monkeypatch.setattr("scoring.tests.test_quotient_service_sync.EXPORT", [*EXPORT, outsider])
 
@@ -336,7 +378,7 @@ def test_scores_and_the_maximum_are_stored_together(monkeypatch) -> None:
     """One transaction: a reader (Close Out) never sees the new scores with the old maximum, so a maximum that
     fails to store takes the scores with it."""
     Team.objects.create(team_number=3, team_name="Three")
-    ScoringTemplate.objects.create(service_max=Decimal("777"))
+    ScoringTemplate.objects.update(service_max=Decimal("777"))
     monkeypatch.setattr(ScoringTemplate, "save", Mock(side_effect=DatabaseError("lost")))
 
     with pytest.raises(DatabaseError):
@@ -351,7 +393,6 @@ def test_scores_and_the_maximum_are_stored_together(monkeypatch) -> None:
 @pytest.mark.parametrize("exported", [True, False])
 def test_gold_sees_whether_the_snapshot_was_published(client, gold_team_user, monkeypatch, exported):
     Team.objects.create(team_number=3, team_name="Three")
-    ScoringTemplate.objects.create()
     if not exported:
         monkeypatch.delitem(EXPORT[0]["services"][0], "max_points")
     client.force_login(gold_team_user)

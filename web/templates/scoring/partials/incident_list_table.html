@@ -50,10 +50,7 @@
                     {% if filtered %}
                         <c-no_matches items="incidents" href="{% url 'scoring:incident_list' %}" />
                     {% else %}
-                        <c-empty_state title="No incidents reported yet"
-                                       description="Either you haven't been attacked, or you haven't noticed yet. We're hoping it's the first one.">
-                            <c-link href="{% url 'scoring:submit_incident_report' %}" variant="add">Report an incident</c-link>
-                        </c-empty_state>
+                        <c-empty_state title="No incidents reported yet" />
                     {% endif %}
                 </td>
             </tr>

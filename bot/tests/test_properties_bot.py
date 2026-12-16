@@ -13,7 +13,6 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from bot.cogs.admin import AdminCog
 from bot.cogs.admin_competition import AdminCompetitionCog
 from bot.cogs.admin_teams import AdminTeamsCog
 from bot.cogs.admin_tickets import AdminTicketsCog
@@ -27,7 +26,6 @@ from bot.cogs.help_panels import (
     TicketModal,
 )
 from bot.cogs.linking import LinkingCog
-from bot.cogs.scoring import ScoringCog
 from bot.cogs.ticketing import TicketingCog
 from bot.tests.bot_harness import (
     EVERYONE,
@@ -56,7 +54,6 @@ from bot.tests.bot_harness import (
 from bot.ticket_dashboard import ResolveTicketModal, TicketActionView
 from bot.unified_dashboard import DashboardControlView
 from bot.utils import CancelButton, ConfirmButton, ConfirmView
-from core.tests.strategies import datetime_text
 from core.tests.views_harness import views_profile
 from ticketing.access import TICKET_STAFF
 from ticketing.models import TicketCategory
@@ -72,14 +69,6 @@ def teams(world: World) -> st.SearchStrategy[int]:
 
 def user_ids(world: World) -> st.SearchStrategy[str]:
     return st.sampled_from([str(i) for i in world.discord_ids.values()] + ["123", "not a user"])
-
-
-def slugs(_: World) -> st.SearchStrategy[str]:
-    return st.sampled_from(("netbird", "netbird,scoring", " , ", ",,", "a" * 300))
-
-
-def broadcast_targets(_: World) -> st.SearchStrategy[str]:
-    return st.one_of(st.sampled_from(("announcements", " ANNOUNCEMENTS ", "all-teams")), team_ranges())
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -131,39 +120,16 @@ def help_modal(run: Run, data: Draws) -> TicketModal:
 
 CASES: list[BotCase] = [
     # Slash commands
-    Command(AdminCog, AdminCog.admin_sync_roles.callback, ADMIN),
-    Command(AdminCompetitionCog, AdminCompetitionCog.admin_broadcast.callback, ADMIN, {"target": broadcast_targets}),
     Command(AdminCompetitionCog, AdminCompetitionCog.admin_cleanup_competition.callback, ADMIN),
-    Command(AdminCompetitionCog, AdminCompetitionCog.admin_clear_start_time.callback, ADMIN),
-    Command(AdminCompetitionCog, AdminCompetitionCog.admin_competition_set_apps.callback, ADMIN, {"app_slugs": slugs}),
     Command(
         AdminCompetitionCog,
         AdminCompetitionCog.admin_reset_blueteam_passwords.callback,
         may("gold_team"),
         {"team_numbers": lambda w: team_ranges()},
     ),
-    Command(
-        AdminCompetitionCog,
-        AdminCompetitionCog.admin_set_end_time.callback,
-        ADMIN,
-        {"datetime_str": lambda w: datetime_text()},
-    ),
-    Command(AdminCompetitionCog, AdminCompetitionCog.admin_set_max_members.callback, ADMIN),
-    Command(
-        AdminCompetitionCog,
-        AdminCompetitionCog.admin_set_start_time.callback,
-        ADMIN,
-        {"datetime_str": lambda w: datetime_text()},
-    ),
     Command(AdminCompetitionCog, AdminCompetitionCog.admin_start_competition.callback, ADMIN),
     Command(AdminCompetitionCog, AdminCompetitionCog.admin_stop_competition.callback, ADMIN),
-    Command(AdminTeamsCog, AdminTeamsCog.admin_activate_teams.callback, ADMIN, {"teams": lambda w: team_ranges()}),
-    Command(AdminTeamsCog, AdminTeamsCog.admin_deactivate_teams.callback, ADMIN, {"teams": lambda w: team_ranges()}),
-    Command(AdminTeamsCog, AdminTeamsCog.admin_recreate_teams.callback, ADMIN, {"teams": lambda w: team_ranges()}),
     Command(AdminTeamsCog, AdminTeamsCog.admin_remove_team.callback, ADMIN, {"team_number": teams}),
-    Command(AdminTeamsCog, AdminTeamsCog.admin_reset_team.callback, ADMIN, {"team_number": teams}),
-    Command(AdminTeamsCog, AdminTeamsCog.admin_team_info.callback, ADMIN, {"team_number": teams}),
-    Command(AdminTeamsCog, AdminTeamsCog.admin_teams.callback, ADMIN),
     Command(AdminTeamsCog, AdminTeamsCog.admin_unlink.callback, ADMIN, {"users": mentions_of}),
     Command(
         AdminTicketsCog,
@@ -199,7 +165,7 @@ CASES: list[BotCase] = [
     ),
     Command(AdminTicketsCog, AdminTicketsCog.admin_ticket_resolve.callback, STAFF, {"ticket_number": ticket_numbers}),
     Command(LinkingCog, LinkingCog.link_command.callback, EVERYONE),
-    Command(ScoringCog, ScoringCog.incident_report.callback, TEAM_MEMBERS),
+    Command(HelpPanelsCog, HelpPanelsCog.incident_report.callback, TEAM_MEMBERS),
     Command(TicketingCog, TicketingCog.create_ticket.callback, TEAM_MEMBERS, {"category": category_ids}),
     # Buttons and the select
     Item("button", LinkButton, help_view, EVERYONE),

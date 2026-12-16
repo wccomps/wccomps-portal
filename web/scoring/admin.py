@@ -3,11 +3,12 @@ from typing import Protocol
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
 from django.db.models import Count, JSONField, QuerySet
-from django.http import HttpRequest, HttpResponse
+from django.forms import ModelForm
+from django.http import HttpRequest
 from django.utils.html import format_html
+from orange_team.services import save_manual_score
 
-from core.admin import PortalModelAdmin, PortalTabularInline
-from core.services.competition import run_lock
+from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 from core.status_variants import score_class
 from core.utils import shorten
 
@@ -23,7 +24,6 @@ from .models import (
     RedTeamScreenshot,
     ScoringExclusion,
     ScoringTemplate,
-    ServiceCorrectionBatch,
     ServiceScore,
 )
 
@@ -54,18 +54,15 @@ class AttackTypeAdmin(PortalModelAdmin[AttackType]):
         return obj.findings_total
 
 
-class RedTeamScreenshotInline(PortalTabularInline[RedTeamScreenshot, RedTeamScore]):
+class RedTeamScreenshotInline(InspectionOnly[RedTeamScore], PortalTabularInline[RedTeamScreenshot, RedTeamScore]):
     model = RedTeamScreenshot
     extra = 0
     fields = ["filename"]
     readonly_fields = ["filename"]
 
-    def has_add_permission(self, request: HttpRequest, obj: RedTeamScore | None = None) -> bool:
-        return False
-
 
 @admin.register(RedTeamScore)
-class RedTeamScoreAdmin(PortalModelAdmin[RedTeamScore]):
+class RedTeamScoreAdmin(InspectionOnly[RedTeamScore], PortalModelAdmin[RedTeamScore]):
     list_display = [
         "id",
         "attack_type",
@@ -78,8 +75,6 @@ class RedTeamScoreAdmin(PortalModelAdmin[RedTeamScore]):
     ]
     list_filter = ["attack_type", "universally_attempted", "is_approved", "created_at"]
     search_fields = ["attack_type__name", "affected_service", "notes"]
-    autocomplete_fields = ["attack_type"]
-    filter_horizontal = ["affected_teams"]
     inlines = [RedTeamScreenshotInline]
     readonly_fields = ["created_at", "updated_at"]
 
@@ -115,18 +110,15 @@ class RedTeamScoreAdmin(PortalModelAdmin[RedTeamScore]):
         return obj.affected_teams.count()
 
 
-class IncidentScreenshotInline(PortalTabularInline[IncidentScreenshot, IncidentReport]):
+class IncidentScreenshotInline(InspectionOnly[IncidentReport], PortalTabularInline[IncidentScreenshot, IncidentReport]):
     model = IncidentScreenshot
     extra = 0
     fields = ["filename"]
     readonly_fields = ["filename"]
 
-    def has_add_permission(self, request: HttpRequest, obj: IncidentReport | None = None) -> bool:
-        return False
-
 
 @admin.register(IncidentReport)
-class IncidentReportAdmin(PortalModelAdmin[IncidentReport]):
+class IncidentReportAdmin(InspectionOnly[IncidentReport], PortalModelAdmin[IncidentReport]):
     list_display = [
         "id",
         "team",
@@ -194,7 +186,7 @@ class IncidentReportAdmin(PortalModelAdmin[IncidentReport]):
 
 
 @admin.register(InjectScore)
-class InjectScoreAdmin(PortalModelAdmin[InjectScore]):
+class InjectScoreAdmin(InspectionOnly[InjectScore], PortalModelAdmin[InjectScore]):
     list_display = [
         "team",
         "inject_name",
@@ -214,6 +206,9 @@ class InjectScoreAdmin(PortalModelAdmin[InjectScore]):
         ("Grading", {"fields": ["points_awarded"]}),
         ("Audit", {"fields": ["graded_by", "graded_at", "updated_at"]}),
     ]
+
+    def has_delete_permission(self, request: HttpRequest, obj: InjectScore | None = None) -> bool:
+        return PortalModelAdmin.has_delete_permission(self, request, obj)
 
     @admin.display(description="%")
     def percentage(self, obj: InjectScore) -> str:
@@ -236,7 +231,23 @@ class OrangeTeamScoreAdmin(PortalModelAdmin[OrangeTeamScore]):
     ]
     list_filter = ["created_at"]
     search_fields = ["team__team_name", "description"]
-    readonly_fields = ["created_at", "updated_at"]
+
+    def has_delete_permission(self, request: HttpRequest, obj: OrangeTeamScore | None = None) -> bool:
+        return False
+
+    def get_readonly_fields(self, request: HttpRequest, obj: OrangeTeamScore | None = None) -> tuple[str, ...]:
+        fields: tuple[str, ...] = ("created_at", "updated_at", "is_approved", "approved_by", "approved_at")
+        if obj and (obj.is_approved or not obj.independent_adjustment):
+            fields += ("team", "orange_check", "submitted_by")
+        if obj and obj.is_approved:
+            fields += ("points_awarded",)
+        return fields if obj and not obj.independent_adjustment else (*fields, "independent_adjustment")
+
+    def save_model(
+        self, request: HttpRequest, obj: OrangeTeamScore, form: ModelForm[OrangeTeamScore], change: bool
+    ) -> None:
+        if problem := save_manual_score(obj, form.changed_data):
+            raise PermissionDenied(problem)
 
     @admin.display(description="Description")
     def description_short(self, obj: OrangeTeamScore) -> str:
@@ -244,7 +255,7 @@ class OrangeTeamScoreAdmin(PortalModelAdmin[OrangeTeamScore]):
 
 
 @admin.register(ServiceScore)
-class ServiceScoreAdmin(PortalModelAdmin[ServiceScore]):
+class ServiceScoreAdmin(InspectionOnly[ServiceScore], PortalModelAdmin[ServiceScore]):
     list_display = [
         "team",
         "service_points",
@@ -256,47 +267,6 @@ class ServiceScoreAdmin(PortalModelAdmin[ServiceScore]):
     list_filter = ["synced_at"]
     search_fields = ["team__team_name"]
     readonly_fields = ["synced_at"]
-
-    @staticmethod
-    def _check_import_writable(locked: bool) -> None:
-        if (
-            not locked
-            or ServiceCorrectionBatch.objects.filter(
-                event__is_active=True,
-                revoked_at__isnull=True,
-            ).exists()
-        ):
-            raise PermissionDenied("Imported service scores are locked by a competition transition or correction.")
-
-    def changeform_view(
-        self,
-        request: HttpRequest,
-        object_id: str | None = None,
-        form_url: str = "",
-        extra_context: dict[str, object] | None = None,
-    ) -> HttpResponse:
-        if request.method == "POST":
-            with run_lock() as locked:
-                self._check_import_writable(locked)
-                return super().changeform_view(request, object_id, form_url, extra_context)
-        return super().changeform_view(request, object_id, form_url, extra_context)
-
-    def delete_view(
-        self,
-        request: HttpRequest,
-        object_id: str,
-        extra_context: dict[str, object] | None = None,
-    ) -> HttpResponse:
-        if request.method == "POST":
-            with run_lock() as locked:
-                self._check_import_writable(locked)
-                return super().delete_view(request, object_id, extra_context)
-        return super().delete_view(request, object_id, extra_context)
-
-    def delete_queryset(self, request: HttpRequest, queryset: QuerySet[ServiceScore]) -> None:
-        with run_lock() as locked:
-            self._check_import_writable(locked)
-            super().delete_queryset(request, queryset)
 
     @admin.display(description="Net")
     def net_score(self, obj: ServiceScore) -> str:
@@ -312,48 +282,14 @@ class ScoringExclusionAdmin(PortalModelAdmin[ScoringExclusion]):
 
 
 @admin.register(ScoringTemplate)
-class ScoringTemplateAdmin(PortalModelAdmin[ScoringTemplate]):
-    list_display = [
-        "service_weight",
-        "inject_weight",
-        "orange_weight",
-        "updated_at",
-    ]
-    # The maxima are derived from competition data (service sync, inject grade/metadata
-    # sync, orange checks), not hand-edited, so they are read-only here too.
-    readonly_fields = ["service_max", "inject_max", "orange_max", "created_at", "updated_at"]
-
+class ScoringTemplateAdmin(InspectionOnly[ScoringTemplate], PortalModelAdmin[ScoringTemplate]):
+    list_display = ["service_weight", "inject_weight", "orange_weight", "updated_at"]
+    readonly_fields = ["orange_max", "created_at", "updated_at"]
     fieldsets = [
-        (
-            "Category Weights",
-            {
-                "fields": [
-                    "service_weight",
-                    "inject_weight",
-                    "orange_weight",
-                ],
-                "description": "Percentage weights for each category (must sum to 100).",
-            },
-        ),
-        (
-            "Raw Maximums",
-            {
-                "fields": [
-                    "service_max",
-                    "inject_max",
-                    "orange_max",
-                ]
-            },
-        ),
+        ("Category Weights", {"fields": ["service_weight", "inject_weight", "orange_weight"]}),
+        ("Raw Maximums", {"fields": ["service_max", "inject_max", "orange_max"]}),
         ("Audit", {"fields": ["updated_by", "created_at", "updated_at"]}),
     ]
-
-    def save_model(self, request: HttpRequest, obj: ScoringTemplate, form: object, change: bool) -> None:
-        if change:
-            # A sync can publish a new maximum while the admin is saving weights.
-            obj.save(update_fields=["service_weight", "inject_weight", "orange_weight", "updated_by", "updated_at"])
-        else:
-            obj.save()
 
 
 @admin.register(QuotientMetadataCache)

@@ -113,7 +113,7 @@ def test_bulk_assignment_and_rebalancing_lock_a_checks_assignments_in_pk_order(
     for run in (
         lambda: auto_assign_check(check, [volunteer], teams),
         lambda: rebalance_unstarted(check, [volunteer]),
-        lambda: update_check_criteria(check, []),
+        lambda: update_check_criteria(check, [], {}),
     ):
         with CaptureQueriesContext(connection) as queries:
             run()

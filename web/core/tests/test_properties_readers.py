@@ -957,7 +957,7 @@ def _fix_groups() -> object:
 
 
 CALLERS = [
-    Caller("sync_quotient_metadata", _sync_metadata, (DONE, METADATA, PROXMOX_POOL, INJECTS), (ValueError,)),
+    Caller("sync_quotient_metadata", _sync_metadata, (DONE, INJECTS, METADATA, PROXMOX_POOL), (ValueError,)),
     Caller("sync_service_scores", _sync_scores, (DONE, EXPORT, UPTIMES), (ValueError,)),
     Caller("refresh_user_groups", _refresh_groups, (GROUPS, USERS), (Exception,)),
     Caller("reset_team_credentials", _reset_credentials, (USERS, SESSIONS, DONE, SESSIONS, DONE)),
@@ -1001,14 +1001,14 @@ STRETCHED_EXPORT = [{**EXPORT[0], "services": [{**EXPORT[0]["services"][0], "max
 @example(
     data=[Answer(200, b"{}"), Answer(200, json.dumps(HUGE_EXPORT).encode()), Answer(200, json.dumps(UPTIMES).encode())]
 )
-@example(data=[Answer(200, b"{}"), Answer(200, json.dumps(NUL_METADATA).encode())])
-@example(data=[Answer(200, b"{}"), Answer(200, json.dumps(SURROGATE_METADATA).encode())])
+@example(data=[Answer(200, b"{}"), Answer(200, b"[]"), Answer(200, json.dumps(NUL_METADATA).encode())])
+@example(data=[Answer(200, b"{}"), Answer(200, b"[]"), Answer(200, json.dumps(SURROGATE_METADATA).encode())])
 @example(
     data=[
         Answer(200, b"{}"),
+        Answer(200, json.dumps(HUGE_INJECTS).encode()),
         Answer(200, json.dumps(METADATA).encode()),
         Answer(200, json.dumps(PROXMOX_POOL).encode()),
-        Answer(200, json.dumps(HUGE_INJECTS).encode()),
     ]
 )
 @example(
@@ -1021,14 +1021,10 @@ STRETCHED_EXPORT = [{**EXPORT[0], "services": [{**EXPORT[0]["services"][0], "max
 def test_callers_answer_or_log_whatever_the_service_says(caller: Caller, data: st.DataObject | list[Answer]) -> None:
     """The caller returns, or raises only its documented error (refresh_user_groups: anything, as its callers catch
     every error), and leaves the database usable: a database error it swallowed would break the transaction."""
-    from scoring.models import ScoringTemplate
-
     from team.models import Team
 
     if not Team.objects.filter(team_number=1).exists():
         Team.objects.create(team_number=1, team_name="Team 01", authentik_group="WCComps_BlueTeam01")
-    if not ScoringTemplate.objects.exists():
-        ScoringTemplate.objects.create()  # the syncs store the maximums they work out only on a template
     answers = data if isinstance(data, list) else data.draw(answer_lists(*caller.examples), label="answers")
     with rolled_back(), override_settings(**SERVICES), serving(answers):
         cache.clear()

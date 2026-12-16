@@ -1,9 +1,9 @@
 from django.contrib import admin, messages
 from django.db.models import QuerySet
 from django.forms import ModelForm
-from django.http import HttpRequest
+from django.http import Http404, HttpRequest
 
-from core.admin import PortalModelAdmin, PortalTabularInline
+from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 
 from .models import (
     Event,
@@ -37,10 +37,28 @@ class TeamRegistrationAdmin(PortalModelAdmin[TeamRegistration]):
     ]
     list_filter = ["status", "submitted_at", "approved_at"]
     search_fields = ["school_name", "contacts__email", "contacts__name"]
-    # The school is set with the team's school through registration.services
-    readonly_fields = ["school", "submitted_at", "approved_at"]
+    readonly_fields = [
+        "school",
+        "school_name",
+        "submitted_at",
+        "status",
+        "approved_at",
+        "approved_by",
+        "rejection_reason",
+    ]
     ordering = ["-submitted_at"]
     inlines = [RegistrationContactInline, RegistrationEventEnrollmentInline]
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: TeamRegistration | None = None) -> bool:
+        return False
+
+    def save_model(
+        self, request: HttpRequest, obj: TeamRegistration, form: ModelForm[TeamRegistration], change: bool
+    ) -> None:
+        obj.save(update_fields=form.changed_data)
 
 
 @admin.register(Season)
@@ -62,6 +80,15 @@ class SeasonAdmin(PortalModelAdmin[Season]):
         )
     ]
 
+    def save_model(self, request: HttpRequest, obj: Season, form: ModelForm[Season], change: bool) -> None:
+        if change:
+            try:
+                obj.save(update_fields=form.changed_data)
+            except Season.NotUpdated as missing:
+                raise Http404 from missing
+        else:
+            super().save_model(request, obj, form, change)
+
     @admin.action(description="Make the selected season the active one")
     def activate_season(self, request: HttpRequest, queryset: QuerySet[Season]) -> None:
         if queryset.count() != 1:
@@ -78,20 +105,11 @@ class SeasonAdmin(PortalModelAdmin[Season]):
         return super().has_delete_permission(request, obj)
 
 
-class EventTeamAssignmentInline(PortalTabularInline[EventTeamAssignment, Event]):
+class EventTeamAssignmentInline(InspectionOnly[Event], PortalTabularInline[EventTeamAssignment, Event]):
     """Shown only: assignments are set through registration.services."""
 
     model = EventTeamAssignment
     extra = 0
-
-    def has_add_permission(self, request: HttpRequest, obj: Event | None = None) -> bool:
-        return False
-
-    def has_change_permission(self, request: HttpRequest, obj: Event | None = None) -> bool:
-        return False
-
-    def has_delete_permission(self, request: HttpRequest, obj: Event | None = None) -> bool:
-        return False
 
 
 @admin.register(Event)
@@ -108,8 +126,7 @@ class EventAdmin(PortalModelAdmin[Event]):
     list_filter = ["season", "event_type", "registration_open", "is_active", "is_finalized"]
     ordering = ["season", "date"]
     inlines = [EventTeamAssignmentInline]
-    # Opening an event here would skip recording the school list at it; the school list import and Close Out open
-    # events. Only Close Out writes is_finalized, under the school list lock, after freezing the results.
+    # Roster setup and Close Out change lifecycle state under the school list lock.
     readonly_fields = ["is_active", "is_finalized", "roster_state"]
 
     def has_delete_permission(self, request: HttpRequest, obj: Event | None = None) -> bool:

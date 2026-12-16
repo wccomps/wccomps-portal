@@ -235,10 +235,10 @@ async def test_after_the_cleanup_and_an_import_the_unlinked_teams_are_free(compe
 
     from asgiref.sync import sync_to_async
     from registration.models import Event, Season
-    from registration.services import SchoolListRow, free_teams, import_school_list
-    from registration.tests.shown import new_event
+    from registration.services import SchoolListRow, free_teams, import_school_list, school_list_revision
 
-    await Season.objects.acreate(name="2026", year=2026, is_active=True)
+    season = await Season.objects.acreate(name="2026", year=2026, is_active=True)
+    event = await Event.objects.acreate(season=season, name="Next", date=date(2026, 11, 7), event_type="qualifier")
     await Team.objects.acreate(team_number=4, team_name="Team 04")
     await _reset()
     with patch("bot.competition_actions.log_to_ops_channel", new_callable=AsyncMock):
@@ -246,8 +246,8 @@ async def test_after_the_cleanup_and_an_import_the_unlinked_teams_are_free(compe
     rows = [SchoolListRow(team_number=4, school_name="Example University", contact_email="c@example.edu")]
 
     def import_then_free() -> list[int]:
-        import_school_list(new_event("Next", date(2026, 11, 7), "qualifier"), rows, "gold")
-        return list(free_teams(Event.objects.get(name="Next")).values_list("team_number", flat=True))
+        import_school_list(event.pk, rows, "gold", reviewed_roster=school_list_revision(event))
+        return list(free_teams(event).values_list("team_number", flat=True))
 
     assert await sync_to_async(import_then_free)() == [3]
 
@@ -616,6 +616,7 @@ async def test_a_failing_teardown_reports_the_teams_left_before_it_raises(compet
     summary = ops.await_args.args[1]
     assert summary.startswith("Discord cleanup failed partway")
     assert "Could not delete the role or category of teams 03" in summary
+    assert "Teams in the portal and choose Recreate Discord Channels" in summary
 
 
 async def test_the_discord_teardown_leaves_nextcloud_to_the_worker(competition: Team, settings: Any) -> None:

@@ -13,7 +13,7 @@ from registration.stage import Stage, event_stage
 from core.authentik_manager import AuthentikAPIError
 from core.models import AuditLog, CompetitionConfig
 from packets.models import Packet, PacketDistribution
-from packets.services import PacketDistributionService
+from packets.services import PacketDistributionService, packet_resend_token
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
@@ -24,7 +24,9 @@ DISABLED = {"pk": 5, "username": "team01", "uid": "sub-01", "is_active": False}
 @pytest.fixture
 def distribution():
     season = Season.objects.create(name="2026", year=2026, is_active=True)
-    Event.objects.create(season=season, name="Inv", event_type="invitational", date=date(2026, 10, 3), is_active=True)
+    event = Event.objects.create(
+        season=season, name="Inv", event_type="invitational", date=date(2026, 10, 3), is_active=True
+    )
     team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
     SchoolInfo.objects.create(
         team=team, school=School.for_name("School One"), contact_email="c@example.edu", password="Stored1!"
@@ -36,7 +38,8 @@ def distribution():
         mime_type="application/pdf",
         file_size=3,
         uploaded_by="gold",
-        status="draft",
+        status="completed",
+        event=event,
         send_via_email=True,
     )
     return PacketDistribution.objects.create(packet=packet, team=team)
@@ -52,7 +55,14 @@ def _send(distribution, user=DISABLED, error=None):
         manager = cls.return_value.__enter__.return_value
         manager.find_user.return_value = user
         manager.set_user_active.side_effect = error
-        PacketDistributionService().send_packet_email(distribution)
+        email.return_value.send.return_value = 1
+        failure = PacketDistributionService().resend_to_team(
+            distribution.packet,
+            distribution.team,
+            "c@example.edu",
+            review_token=packet_resend_token(distribution.packet, distribution.team, distribution.team.school_info),
+        )
+        assert failure is None
     return manager, email
 
 

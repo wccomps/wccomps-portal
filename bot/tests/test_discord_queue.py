@@ -1,5 +1,7 @@
 """Tests for Discord queue processing and retry logic."""
 
+import asyncio
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -12,6 +14,7 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
 
 from bot.discord_queue import DiscordQueueProcessor, PermanentTaskError
+from core import heartbeat
 from core.models import QueuedTask
 from core.queued_tasks import PostTicketUpdate, SyncMemberRoles, SyncRoles
 from team.models import Team
@@ -305,28 +308,45 @@ class TestTaskRetry:
         await task.arefresh_from_db()
         assert (task.status, task.retry_count) == ("pending", 1)
 
-    async def test_a_recreate_retry_keeps_what_the_first_attempt_built(
-        self, mock_bot_with_guild: Any, test_team: Team
+    @pytest.mark.parametrize("clear_again", [False, True])
+    async def test_a_recreate_retry_reuses_teardown_unless_marked_for_clearing(
+        self, mock_bot_with_guild: Any, test_team: Team, clear_again: bool
     ) -> None:
         task = await QueuedTask.objects.acreate(
             task_type="setup_team_infrastructure", payload={"team_number": test_team.team_number, "recreate": True}
         )
         processor = DiscordQueueProcessor(mock_bot_with_guild)
-        processor._guild = MagicMock(return_value=MagicMock())
+        guild = MagicMock(spec=discord.Guild)
+        role = MagicMock(spec=discord.Role, id=1001)
+        category = MagicMock(spec=discord.CategoryChannel, id=2001, channels=[])
+        role.name = f"Team {test_team.team_number:02d}"
+        category.name = f"team {test_team.team_number:02d}"
+        replacement = MagicMock(spec=discord.Role, id=1002)
+        guild.roles = [role, replacement]
+        guild.categories = [category]
+        guild.get_role.side_effect = {role.id: role, replacement.id: replacement}.get
+        guild.get_channel.side_effect = {category.id: category}.get
+        processor._guild = MagicMock(return_value=guild)
         setup = AsyncMock(side_effect=[RuntimeError("Discord down"), MagicMock()])
 
-        with (
-            patch("bot.discord_manager.setup_team_infrastructure", setup),
-            patch("bot.discord_manager.delete_team_infrastructure", new_callable=AsyncMock) as delete,
-        ):
+        with patch("bot.discord_queue.setup_team_infrastructure", setup):
             await processor._process_task(task)
+            await Team.objects.filter(pk=test_team.pk).aupdate(
+                channels_need_clearing=clear_again, discord_role_id=replacement.id
+            )
             await QueuedTask.objects.filter(pk=task.pk).aupdate(next_retry_at=None)
             await task.arefresh_from_db()
             await processor._process_task(task)
 
         await task.arefresh_from_db()
         assert task.status == "completed"
-        delete.assert_awaited_once()
+        role.delete.assert_awaited_once()
+        category.delete.assert_awaited_once()
+        if clear_again:
+            replacement.delete.assert_awaited_once()
+        else:
+            replacement.delete.assert_not_awaited()
+        assert setup.await_args.kwargs["gone"] == ({1001, 1002, 2001} if clear_again else {1001, 2001})
 
     async def test_member_sync_for_someone_not_in_the_guild_completes_without_syncing(
         self, mock_bot_with_guild: Any
@@ -514,17 +534,32 @@ class TestDiscordQueueOrdering:
         await QueuedTask.objects.all().adelete()
         for i in range(3):
             await QueuedTask.objects.acreate(task_type="log_to_channel", payload={"message": f"Slow {i}"})
+        mock_bot_with_guild.is_closed.return_value = False
         beats: list[int] = []
         handled: list[str] = []
+        batch_done = asyncio.Event()
 
         async def slow(bot: Any, message: str) -> None:
             handled.append(message)
 
+        def record(name: str, alive: Callable[[], bool]) -> None:
+            if name == heartbeat.QUEUE_DISCORD and alive():
+                beats.append(len(handled))
+                if len(beats) == 4:
+                    batch_done.set()
+
         with (
             patch("bot.discord_queue.log_to_ops_channel", side_effect=slow),
-            patch.object(processor, "on_pass", side_effect=lambda: beats.append(len(handled))),
+            patch("core.heartbeat.record", side_effect=record),
         ):
-            await processor.process_pending()
+            processor.start()
+            assert processor.task is not None
+            try:
+                await asyncio.wait_for(batch_done.wait(), 5)
+            finally:
+                processor.stop()
+                with pytest.raises(asyncio.CancelledError):
+                    await processor.task
 
         assert beats == [0, 1, 2, 3]
 
@@ -708,8 +743,9 @@ class TestStrandedTasks:
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
-async def test_handler_return_is_stored_as_result_and_payload_is_left_alone() -> None:
-    [task] = await sync_to_async(QueuedTask.enqueue)(SyncRoles(requested_by="ops", dry_run=True))
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_role_sync_records_results_and_notifies_ops(dry_run: bool) -> None:
+    [task] = await sync_to_async(QueuedTask.enqueue)(SyncRoles(requested_by="ops", dry_run=dry_run))
     stats = {
         "roles_added": 2,
         "roles_removed": 0,
@@ -717,18 +753,24 @@ async def test_handler_return_is_stored_as_result_and_payload_is_left_alone() ->
         "changes": ["+ alice"],
     }
 
+    guild, bot = MagicMock(), MagicMock()
     with (
-        patch("bot.role_sync.competition_guild", return_value=MagicMock()),
-        patch("bot.discord_queue.sync_roles", new=AsyncMock(return_value=stats)),
-        patch("bot.discord_queue.log_to_ops_channel", new=AsyncMock()),
+        patch("bot.discord_queue.competition_guild", return_value=guild),
+        patch("bot.discord_queue.sync_roles", new=AsyncMock(return_value=stats)) as sync,
+        patch("bot.discord_queue.log_to_ops_channel", new=AsyncMock()) as notify,
     ):
-        await DiscordQueueProcessor(MagicMock())._process_task(task)
+        await DiscordQueueProcessor(bot)._process_task(task)
 
+    sync.assert_awaited_once_with(guild, dry_run=dry_run)
+    notify.assert_awaited_once()
+    notified_bot, summary = notify.await_args.args
+    assert notified_bot is bot
+    assert ("[DRY RUN]" in summary) is dry_run
+    assert ("2 would be added" if dry_run else "2 added") in summary
     await task.arefresh_from_db()
     assert task.status == "completed"
-    assert task.payload == {"requested_by": "ops", "dry_run": True}
-    assert task.result["roles_added"] == 2
-    assert task.result["changes"] == ["+ alice"]
+    assert task.payload == {"requested_by": "ops", "dry_run": dry_run}
+    assert task.result == stats
 
 
 class TestCompetitionGuildLookup:
@@ -861,18 +903,21 @@ class TestClearTeamChannels:
             return []
 
         with (
-            patch("bot.discord_manager.delete_team_infrastructure", side_effect=failed),
+            patch("bot.discord_queue.delete_team_infrastructure", side_effect=failed),
             patch("bot.discord_queue.log_to_ops_channel", new_callable=AsyncMock) as ops,
         ):
             await processor._process_task(task)
 
         await task.arefresh_from_db()
         assert task.status == "failed"
-        assert "Delete them in Discord, then run /teams recreate" in ops.await_args.args[1]
+        notice = ops.await_args.args[1]
+        assert "Delete them in Discord" in notice
+        assert "Teams in the portal" in notice
+        assert "Recreate Discord Channels for team 30" in notice
         await test_team.arefresh_from_db()
         assert test_team.channels_need_clearing
         guild = MagicMock(spec=discord.Guild)
-        assert await setup_team_infrastructure(guild, test_team) is None
+        await setup_team_infrastructure(guild, test_team)
         guild.create_role.assert_not_called()
 
     async def test_an_admin_recreate_clears_the_mark_and_sets_up(
@@ -885,7 +930,7 @@ class TestClearTeamChannels:
             task_type="setup_team_infrastructure", payload={"team_number": 30, "recreate": True}
         )
 
-        with patch("bot.discord_manager.setup_team_infrastructure", AsyncMock(return_value=MagicMock())) as setup:
+        with patch("bot.discord_queue.setup_team_infrastructure", new_callable=AsyncMock) as setup:
             await processor._process_task(task)
 
         await test_team.arefresh_from_db()
@@ -899,7 +944,7 @@ class TestClearTeamChannels:
         processor = DiscordQueueProcessor(mock_bot_with_guild)
         task = await QueuedTask.objects.acreate(task_type="clear_team_channels", payload={"team_number": 30})
 
-        with patch("bot.discord_manager.delete_team_infrastructure", new_callable=AsyncMock) as delete:
+        with patch("bot.discord_queue.delete_team_infrastructure", new_callable=AsyncMock) as delete:
             await processor._process_task(task)
 
         delete.assert_not_awaited()

@@ -3,56 +3,77 @@ from typing import cast
 from django.contrib import messages
 from django.contrib.auth.models import User
 from django.db import transaction
+from django.forms import Form
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare
 from django.views.decorators.http import require_http_methods
+from django.views.decorators.vary import vary_on_headers
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
+from registration.models import Event
 
 from core.auth_utils import has_permission, require_permission
 from core.utils import by_approval, by_team, chosen_team, list_filters, requested_sort, stable_order, team_numbers
 from team.models import Team
 
-from ..forms import ApproveInjectFeedbackForm, SaveInjectFeedbackForm
-from ..maxes import inject_max_from_titles, set_template_max
+from ..forms import InjectGradingForm, SaveInjectFeedbackForm
 from ..models import InjectScore
+from ..school_binding import school_binding
 
 MIN_GRADES_FOR_OUTLIER = 3
 OUTLIER_Z_SCORE_THRESHOLD = 1.5
 
 
+def _normalize_feedback(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _edit_feedback(score: InjectScore, form: Form, field: str, user: User) -> bool:
+    loaded_field = f"loaded_{field}"
+    if field not in form.data or loaded_field not in form.data:
+        return False
+    # An untouched field isn't an edit, even if another grader has since saved different feedback.
+    text = _normalize_feedback(form.cleaned_data[field])
+    if text == _normalize_feedback(form.cleaned_data[loaded_field]) or text == _normalize_feedback(score.feedback):
+        return False
+    score.feedback = text
+    score.feedback_approved = has_permission(user, "white_team_lead")
+    score.feedback_approved_by = user if score.feedback_approved else None
+    return True
+
+
 @require_permission("white_team", "gold_team", error_message="Only White/Gold Team members can access inject grading")
+@vary_on_headers("HX-Request", "HX-History-Restore-Request")
 def inject_grading(request: HttpRequest) -> HttpResponse:
     """Inject grading interface - select inject, grade all teams."""
     from quotient.client import QuotientClient
 
-    client = QuotientClient()
-    injects = client.get_injects()
-
-    if injects is None:
-        return render(request, "scoring/inject_grading.html", {"quotient_available": False, "no_injects": False})
-
-    if len(injects) == 0:
-        return render(request, "scoring/inject_grading.html", {"quotient_available": True, "no_injects": True})
-
-    inject_choices = [(str(i.inject_id), i.title) for i in injects]
-    inject_lookup = {str(i.inject_id): i for i in injects}
-
+    injects = QuotientClient().get_injects()
+    inject_lookup = {str(i.inject_id): i for i in injects or ()}
     selected_inject_id = request.GET.get("inject")
 
-    teams = Team.objects.filter(is_active=True).order_by("team_number")
+    if request.method == "POST" and injects:
+        with transaction.atomic():
+            if not try_school_list_read_lock():
+                messages.error(request, SCHOOL_LIST_BUSY)
+                return redirect("scoring:inject_grading")
+            teams = list(Team.objects.filter(is_active=True).order_by("team_number"))
+            event_id = Event.objects.filter(is_active=True).values_list("pk", flat=True).first()
+            grading_form = InjectGradingForm(request.POST, team_numbers=[t.team_number for t in teams])
+            valid = grading_form.is_valid()
+            selected_inject_id = grading_form.cleaned_data.get("inject_id")
+            query = {"inject": selected_inject_id} if selected_inject_id else None
+            grading_url = reverse("scoring:inject_grading", query=query)
+            submitted_binding = grading_form.cleaned_data.get("school_binding")
+            if not submitted_binding or not constant_time_compare(submitted_binding, school_binding(event_id, teams)):
+                messages.error(request, "Nothing saved. The event or school roster changed. Reload before grading.")
+                return redirect(grading_url)
 
-    if request.method == "POST":
-        from ..forms import InjectGradingForm
-
-        team_numbers = [t.team_number for t in teams]
-        grading_form = InjectGradingForm(request.POST, team_numbers=team_numbers)
-        if grading_form.is_valid():
-            selected_inject_id = selected_inject_id or grading_form.cleaned_data["inject_id"]
-            selected_inject = inject_lookup.get(selected_inject_id) if selected_inject_id else None
-
-            if selected_inject:
-                with transaction.atomic():
+            if valid:
+                selected_inject = inject_lookup.get(selected_inject_id) if selected_inject_id else None
+                if selected_inject:
                     grades_saved = 0
                     user = cast(User, request.user)
                     current = {
@@ -60,77 +81,66 @@ def inject_grading(request: HttpRequest) -> HttpResponse:
                         for g in InjectScore.objects.select_for_update().filter(inject_id=selected_inject_id)
                     }
 
-                    # Feedback is approved as it is saved only when the white team lead enters it.
-                    is_lead = has_permission(user, "white_team_lead")
                     inject_max_points = selected_inject.max_points  # same for every team this inject
                     for team in teams:
                         num = team.team_number
                         points_value = grading_form.cleaned_data.get(f"points_team_{num}")
-                        feedback_value = grading_form.cleaned_data.get(f"feedback_team_{num}") or ""
-                        feedback_value = feedback_value.replace("\r\n", "\n").strip()
+                        # Leave points alone unless the grader changed the value they saw.
+                        if points_value == grading_form.cleaned_data[f"loaded_team_{num}"]:
+                            points_value = None
                         grade = current.get(team.id)
 
-                        # The form posts every team's points as the page loaded them; only write a value this grader
-                        # changed (vs the loaded one) and that differs from what is stored, so a stale page can't revert
-                        # a grade saved since.
-                        points_edited = (
-                            points_value is not None
-                            and not (
-                                f"loaded_team_{num}" in request.POST
-                                and points_value == grading_form.cleaned_data.get(f"loaded_team_{num}")
-                            )
-                            and (grade is None or grade.points_awarded != points_value)
-                        )
-                        stored_feedback = (grade.feedback if grade else "").replace("\r\n", "\n").strip()
-                        feedback_edited = feedback_value != stored_feedback
-
-                        if not points_edited and not feedback_edited:
-                            continue
+                        created = False
                         if grade is None:
                             if points_value is None:
-                                # No grade and no points: nothing to attach feedback to
                                 continue
                             # get_or_create: another grader may be saving this team's first grade right now
-                            grade, _ = InjectScore.objects.select_for_update().get_or_create(
+                            grade, created = InjectScore.objects.select_for_update().get_or_create(
                                 team=team,
                                 inject_id=selected_inject_id,
                                 defaults={
                                     "inject_name": selected_inject.title,
+                                    "max_points": inject_max_points,
                                     "points_awarded": points_value,
                                     "graded_by": user,
                                 },
                             )
 
-                        grade.inject_name = selected_inject.title
-                        grade.max_points = inject_max_points
-                        if points_edited and points_value is not None:  # the None check is for the type checker
+                        if points_value == grade.points_awarded:
+                            points_value = None
+                        if points_value is not None:
+                            grade.inject_name = selected_inject.title
+                            grade.max_points = inject_max_points
                             grade.points_awarded = points_value
                             grade.graded_by = user
                             grade.graded_at = timezone.now()
-                            # An approval was of the old points; the new ones go back for review
+                            # An approval was of the old points; the new ones go back for review.
                             grade.is_approved = False
                             grade.approved_by = None
                             grade.approved_at = None
-                        if feedback_edited:
-                            grade.feedback = feedback_value
-                            grade.feedback_approved = is_lead
-                            grade.feedback_approved_by = user if is_lead else None
-                        grade.save()
+                        feedback_edited = _edit_feedback(grade, grading_form, f"feedback_team_{num}", user)
+                        if points_value is not None or feedback_edited:
+                            grade.save()
+                        elif not created:
+                            continue
                         grades_saved += 1
 
                     if grades_saved:
                         messages.success(request, f"Saved {grades_saved} grades for {selected_inject.title}")
-                        # Keep the reactive inject scaling current from the inject point values. After
-                        # commit, so a failure deriving the max can never roll back the saved grades.
-                        transaction.on_commit(lambda: set_template_max("inject_max", inject_max_from_titles(injects)))
-            return redirect(f"{reverse('scoring:inject_grading')}?inject={selected_inject_id}")
-        errors = "; ".join(f"{field.removeprefix('points_team_')}: {e[0]}" for field, e in grading_form.errors.items())
-        messages.error(request, f"Nothing saved. Fix these teams' points: {errors}")
+                return redirect(grading_url)
+            errors = "; ".join(
+                f"{field.removeprefix('points_team_')}: {e[0]}" for field, e in grading_form.errors.items()
+            )
+            messages.error(request, f"Nothing saved. Fix these teams' points: {errors}")
 
     selected_inject = inject_lookup.get(selected_inject_id) if selected_inject_id else None
 
     team_data = []
+    binding = ""
     if selected_inject:
+        teams = list(Team.objects.filter(is_active=True).order_by("team_number"))
+        event_id = Event.objects.filter(is_active=True).values_list("pk", flat=True).first()
+        binding = school_binding(event_id, teams)
         existing = InjectScore.objects.filter(inject_id=selected_inject_id).select_related("team", "graded_by")
         grade_by_team = {g.team_id: g for g in existing}
 
@@ -146,16 +156,16 @@ def inject_grading(request: HttpRequest) -> HttpResponse:
             )
 
     context = {
-        "quotient_available": True,
-        "inject_choices": inject_choices,
+        "quotient_available": injects is not None,
+        "inject_choices": inject_lookup.items(),
         "selected_inject": selected_inject,
         "selected_inject_id": selected_inject_id,
         "team_data": team_data,
+        "school_binding": binding,
     }
 
-    if request.headers.get("HX-Request"):
+    if request.headers.get("HX-Request") == "true" and not request.headers.get("HX-History-Restore-Request"):
         return render(request, "scoring/partials/inject_grading_content.html", context)
-
     return render(request, "scoring/inject_grading.html", context)
 
 
@@ -315,46 +325,16 @@ def locked_score(score_id: int) -> InjectScore:
 @require_http_methods(["POST"])
 def save_inject_feedback(request: HttpRequest) -> HttpResponse:
     form = SaveInjectFeedbackForm(request.POST)
-    if not form.is_valid():
-        messages.warning(request, "No score specified")
+    if not form.is_valid() or "feedback" not in form.data or "loaded_feedback" not in form.data:
+        messages.warning(request, "Feedback not saved. Reload the review page and try again.")
         return redirect("scoring:review_inject_feedback")
 
     score_id = form.cleaned_data["score_id"]
-    feedback_text = form.cleaned_data.get("feedback", "")
 
     score = locked_score(score_id)
-    if score.feedback != feedback_text:
-        user = cast(User, request.user)
-        is_lead = has_permission(user, "white_team_lead")
-        score.feedback = feedback_text
-        score.feedback_approved = is_lead
-        score.feedback_approved_by = user if is_lead else None
+    if _edit_feedback(score, form, "feedback", cast(User, request.user)):
         score.save(update_fields=["feedback", "feedback_approved", "feedback_approved_by"])
-
-    messages.success(request, f"Saved feedback for {score.inject_name}, Team {score.team.team_number}")
-    return redirect("scoring:review_inject_feedback")
-
-
-@require_permission(
-    "gold_team", "white_team_lead", error_message="Only Gold Team or White Team Leads can approve inject feedback"
-)
-@transaction.atomic
-@require_http_methods(["POST"])
-def approve_inject_feedback(request: HttpRequest) -> HttpResponse:
-    user = cast(User, request.user)
-
-    form = ApproveInjectFeedbackForm(request.POST)
-    if not form.is_valid():
-        messages.warning(request, "No score specified")
-        return redirect("scoring:review_inject_feedback")
-
-    score_id = form.cleaned_data["score_id"]
-    score = locked_score(score_id)
-    score.feedback_approved = True
-    score.feedback_approved_by = user
-    score.save(update_fields=["feedback_approved", "feedback_approved_by"])
-
-    messages.success(request, f"Approved feedback for {score.inject_name}, Team {score.team.team_number}")
+        messages.success(request, f"Saved feedback for {score.inject_name}, Team {score.team.team_number}")
     return redirect("scoring:review_inject_feedback")
 
 

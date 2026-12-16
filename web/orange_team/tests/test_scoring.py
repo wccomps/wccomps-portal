@@ -3,6 +3,9 @@ import json
 import pytest
 from django.contrib.auth.models import User
 from django.test import Client
+from registration.locks import school_list_lock
+from registration.models import Event, School
+from registration.stage import freeze_roster
 
 from core.models import UserGroups
 from orange_team.models import (
@@ -14,6 +17,39 @@ from orange_team.models import (
 from team.models import Team
 
 pytestmark = pytest.mark.django_db
+
+
+@pytest.mark.parametrize("assigned", [False, True], ids=["omitted-slot", "rostered-slot"])
+def test_grading_a_pending_inactive_slot_after_start(
+    client: Client, current_event: Event, orange_team_user: User, assigned: bool
+) -> None:
+    team = Team.objects.create(team_number=1, team_name="T1", is_active=False)
+    if assigned:
+        current_event.team_assignments.create(team=team, school=School.for_name("Example School"))
+    check = OrangeCheck.objects.create(title="Test", description="Desc")
+    criterion = OrangeCheckCriterion.objects.create(orange_check=check, label="C1", points=5)
+    assignment = OrangeAssignment.objects.create(orange_check=check, user=orange_team_user, team=team)
+    result = OrangeAssignmentResult.objects.create(assignment=assignment, criterion=criterion)
+    school_list_lock()
+    assert freeze_roster(current_event) == ""
+    client.force_login(orange_team_user)
+
+    saved = client.post(
+        f"/orange-team/assignments/{assignment.pk}/save/",
+        {"criterion_id": criterion.pk, "met": True},
+        content_type="application/json",
+    )
+    submitted = client.post(f"/orange-team/assignments/{assignment.pk}/submit/", follow=True)
+    assignment.refresh_from_db()
+    result.refresh_from_db()
+    if assigned:
+        assert saved.json() == {"score": 5, "max_score": 5}
+        assert (assignment.status, assignment.score, result.met) == ("submitted", 5, True)
+    else:
+        assert saved.status_code == 400
+        assert "no school in the locked event roster" in saved.json()["error"]
+        assert b"no school in the locked event roster" in submitted.content
+        assert (assignment.status, assignment.score, result.met) == ("pending", None, False)
 
 
 class TestAssignmentSave:

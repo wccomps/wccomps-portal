@@ -9,7 +9,7 @@
 # (test_python_pin). Python's tag changes only with .python-version; Dependabot refreshes just its digest.
 
 # uv only installs, so it's mounted for that step instead of shipped
-FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
+FROM ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38f6621bf9ccdae416e8fb225e8 AS uv
 
 FROM python:3.14.8-slim@sha256:fbecd461fc72d21b2143c6eaba25143738079154a6d0ea3da3aec724f50eed4a
 
@@ -30,8 +30,7 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN --mount=from=uv,source=/uv,target=/bin/uv \
     UV_PYTHON_DOWNLOADS=never uv sync --frozen --no-dev --no-build
 
-COPY web/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+COPY --chmod=0755 web/entrypoint.sh /entrypoint.sh
 
 COPY bot/ ./bot/
 COPY chat/ ./chat/

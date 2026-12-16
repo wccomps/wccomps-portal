@@ -86,7 +86,8 @@ def test_removing_is_refused_once_packets_went_out_for_the_open_event(client, ev
     response = client.post(reverse("school_info_remove", args=[4]), _shown())
 
     assert (
-        f"Packets have already been sent for {event}. Change the team's school on its School Info page instead."
+        f"Packets have already been released for {event}. If the slot has no grading work, scores, tickets or "
+        "incident reports, you can change its school on its School Info page."
         in html.unescape(response.content.decode())
     )
     assert SchoolInfo.objects.exists()

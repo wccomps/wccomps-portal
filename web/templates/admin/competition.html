@@ -11,10 +11,7 @@
                 <c-link href="{% url 'admin_competition_setup' %}">Competition setup</c-link>
             </c-slot>
         </c-module>
-        <c-module id="event-panel" class="mt-5">
-            <c-slot name="title">
-                Event
-            </c-slot>
+        <c-module id="event-panel" class="mt-5" title="Event">
             <c-detail_grid>
                 {% if panel.stage.event %}
                     <c-detail_row label="Event">
@@ -47,11 +44,6 @@
                 </c-detail_row>
                 <c-detail_row label="Next step">
                     {{ panel.stage.next_step }}
-                    {% if panel.stage.running and panel.facts.ends_at %}
-                        The schedule stops it at <span x-data="formatTime"
-       data-iso="{{ panel.facts.ends_at|date:'c' }}"
-       x-text="formatted"></span>.
-                    {% endif %}
                     {{ panel.stage.alternative }}
                 </c-detail_row>
             </c-detail_grid>
@@ -63,10 +55,7 @@
                 </c-button_row>
             {% endif %}
         </c-module>
-        <c-module id="steps" class="mt-20">
-            <c-slot name="title">
-                Steps
-            </c-slot>
+        <c-module id="steps" class="mt-20" title="Steps">
             <c-table id="steps_list" class="w-full" aria_label="Event steps">
                 <c-slot name="headers">
                     <tr>
@@ -92,7 +81,7 @@
                                 {{ row.label }}
                             </c-badge>
                         </td>
-                        <td>
+                        <td {% if not row.elsewhere %}class="text-muted"{% endif %}>
                             {% if row.elsewhere %}
                                 <a href="{{ row.url }}">{{ row.page_title }}</a>
                             {% else %}
@@ -103,10 +92,12 @@
                 {% endfor %}
             </c-table>
         </c-module>
-        <c-module id="{{ anchors.CONTROLS }}" class="mt-20">
-            <c-slot name="title">
-                Competition Controls
-            </c-slot>
+        {% if section_partial %}
+            {% include section_partial %}
+        {% endif %}
+        <c-module id="{{ anchors.CONTROLS }}"
+                  class="mt-20"
+                  title="Competition Controls">
             <p class="help">
                 {% if panel.facts.timer_retrying %}
                     The schedule's last {% if panel.facts.timer_retrying.enable %}start{% else %}stop{% endif %} didn't finish:
@@ -115,7 +106,7 @@
                     The last start didn't turn everything on: press Start again. It retries the apps and accounts and
                     doesn't post the start message twice.
                 {% elif panel.stage.running %}
-                    The competition is running.
+                    Stop closes the competition apps and disables team accounts.
                 {% elif panel.stop_offered %}
                     The last stop didn't turn everything off: press Stop again.
                 {% elif panel.stage.played %}
@@ -125,13 +116,13 @@
                 {% endif %}
                 {% if panel.stage.running and panel.facts.ends_at %}
                     The schedule stops it at <span x-data="formatTime"
-       data-iso="{{ panel.facts.ends_at|date:'c' }}"
-       x-text="formatted"></span>, or you can stop it below.
+                                                   data-iso="{{ panel.facts.ends_at|date:'c' }}"
+                                                   x-text="formatted"></span>, or you can stop it below.
                 {% endif %}
                 {% if not panel.stage.running and panel.facts.starts_at %}
                     The schedule starts it at <span x-data="formatTime"
-       data-iso="{{ panel.facts.starts_at|date:'c' }}"
-       x-text="formatted"></span>, or you can start it below.
+                                                    data-iso="{{ panel.facts.starts_at|date:'c' }}"
+                                                    x-text="formatted"></span>, or you can start it below.
                 {% endif %}
             </p>
             <c-button_row>
@@ -143,7 +134,7 @@
                         Start Competition
                     </c-button>
                 {% else %}
-                    <c-button variant="primary" disabled>
+                    <c-button variant="secondary" disabled>
                         Start Competition
                     </c-button>
                 {% endif %}
@@ -155,7 +146,7 @@
                         Stop Competition
                     </c-button>
                 {% else %}
-                    <c-button variant="warning" disabled>
+                    <c-button variant="secondary" disabled>
                         Stop Competition
                     </c-button>
                 {% endif %}
@@ -164,15 +155,11 @@
         <template x-if="notCloseOutStreaming">
             <c-progress_bar />
         </template>
-        {% if section_partial %}
-            {% include section_partial %}
-        {% endif %}
         <c-fieldset id="{{ anchors.ADVANCED }}"
                     class="mt-20"
                     heading="{{ advanced_heading }}"
                     collapsible="true"
                     collapsed="{{ panel.advanced_open|yesno:'false,true' }}">
-            <p class="help">Tools outside the normal run of an event.</p>
             {% if can_reset %}
                 <c-action_box heading="Reset Team Passwords">
                     <form @submit.prevent="resetPasswords" :data-confirm="resetQuestion">
@@ -185,7 +172,7 @@
                                    :value="teamNumbers"
                                    @input="setField"
                                    data-field="teamNumbers"
-                                   placeholder="1,3,5-10 (empty = all active)"
+                                   placeholder="1,3,5-10"
                                    class="vTextField">
                         </c-form_field>
                         <c-button_row class="mt-10 justify-end">
@@ -194,27 +181,27 @@
                             </c-button>
                         </c-button_row>
                     </form>
-                    <template x-if="csvContent">
-                        <c-action_box heading="Password CSV Generated" class="mt-20">
-                            <textarea readonly
-                                      aria-label="Generated password CSV"
-                                      class="w-full vTextField h-120 font-mono text-sm"
-                                      x-text="csvContent"></textarea>
-                            <c-button_row class="mt-10">
-                                <c-button type="button" variant="default" @click="downloadCsv">
-                                    Download CSV
-                                </c-button>
-                            </c-button_row>
-                        </c-action_box>
-                    </template>
                 </c-action_box>
+                <template x-if="csvContent">
+                    <div class="p-10">
+                        <h3>Password CSV Generated</h3>
+                        <textarea readonly
+                                  aria-label="Generated password CSV"
+                                  class="w-full vTextField h-120 font-mono text-sm"
+                                  x-text="csvContent"></textarea>
+                        <c-button_row class="mt-10">
+                            <c-button type="button" variant="default" @click="downloadCsv">
+                                Download CSV
+                            </c-button>
+                        </c-button_row>
+                    </div>
+                </template>
             {% endif %}
             {% if panel.reopen_offered %}
                 <c-action_box heading="Start Competition Again" variant="warning" class="mt-20">
                     <p class="help">
-                        The competition is stopped and teams have scores. Starting it again opens the competition apps
-                        to the blue teams and turns on the active teams' accounts, without sending the start message
-                        again.
+                        Teams already have scores. Starting again unlocks the competition apps and re-enables active
+                        team accounts without sending another start message.
                     </p>
                     <c-button_row class="mt-10">
                         <c-button variant="warning" @click="reopenCompetition" ::disabled="loading">
@@ -225,13 +212,13 @@
             {% endif %}
             {% if can_cancel %}
                 <c-action_box heading="Cancel Event" variant="warning" class="mt-20">
-                    <p class="help">
-                        {{ panel.stage.event }} is open and no team has scores yet. Cancelling calls it off: it closes
-                        the event and removes its team assignments, so it can be deleted unless packets were sent for
-                        it. It clears the schedule, the start message and the synced Quotient box list (re-synced
-                        automatically), deletes every queued announcement, and scrubs the start broadcasts, failing any
-                        not yet sent. No results are kept for it. The school list and sent packets stay; Discord links
-                        and tickets are left over for Clear leftover data.
+                    <p class="help" x-ref="cancelExplanation">
+                        Cancelling {{ panel.stage.event }} closes it without saving results.
+                        A locked roster's team assignments stay with the event; an unlocked roster's team assignments
+                        are removed. Retained assignments or released packets prevent event deletion.
+                        The school list, released packets, Discord links and tickets stay.
+                        The schedule, start message, cached Quotient box and service data, and queued announcements are
+                        cleared. The start broadcasts are scrubbed and any unfinished ones are stopped.
                     </p>
                     <c-button_row class="mt-10">
                         <c-button variant="danger" @click="cancelEvent" ::disabled="loading">
@@ -243,8 +230,8 @@
             {% if can_clear %}
                 <c-action_box heading="Clear Leftover Data" variant="warning" class="mt-20">
                     <p class="help">
-                        It is not archived: clearing it deletes it for good. To keep scores, record them with Close Out
-                        Event instead. Closed-out events' results are not touched.
+                        This permanently deletes unrecorded live data. To keep scores, use Close Out Event
+                        instead. Results from closed events stay.
                     </p>
                     <p class="help">As of loading this page: {{ leftovers }}.</p>
                     <c-button_row class="mt-10">
@@ -259,10 +246,9 @@
     </div>
     <script src="{% static 'js/competition.js' %}"></script>
     <script>
-// Asks for the typed word under the message: the word as typed, or null. The server checks it again.
-function typedConfirm(message) {
-    const response = prompt(message + '\n\nType "yolo" to confirm:');
-    return response && response.toLowerCase() === 'yolo' ? response : null;
+function typedConfirm(message, phrase = 'yolo') {
+    const response = prompt(message + `\n\nType "${phrase}" to confirm:`);
+    return response && response.toLowerCase() === phrase ? response : null;
 }
 
 document.addEventListener('alpine:init', () => {
@@ -270,11 +256,10 @@ document.addEventListener('alpine:init', () => {
     Alpine.data('competitionAdmin', () => compose(streamMixin(actionUrl), readinessMixin(actionUrl), {
         teamNumbers: '',
         csvContent: '',
-        closeOutName: '',
-        closeOutDate: '',
-        closeOutType: 'invitational',
-        closeOutSeenSeason: '{{ active_season.pk|default_if_none:"" }}',
         openEvent: '{{ panel.stage.event.pk|default_if_none:"" }}',
+        closeOutTarget: '{{ panel.stage.event.pk|default_if_none:"" }}',
+        closeOutRevision: '{{ close_out_event_revision }}',
+        closeOutRecoveryEvent: '',
         closeOutOffered: {{ can_close_out|yesno:"true,false" }},
         closeOutChecking: false,
         closeOutCheckFailed: false,
@@ -283,6 +268,7 @@ document.addEventListener('alpine:init', () => {
         closeOutWarnings: [],
         closeOutPreview: '',
         closeOutSelected: [],
+        closeOutRosterConfirmation: '',
         closeOutHeading: '',
         closeOutRefusal: '',
 
@@ -293,12 +279,9 @@ document.addEventListener('alpine:init', () => {
         get closeOutStreaming() { return this.streamAction === 'close_out_event'; },
         get notCloseOutStreaming() { return !this.closeOutStreaming; },
         get hasCloseOutWarnings() { return this.closeOutWarnings.length > 0; },
-        get closeOutNotBlocked() { return !this.closeOutProblem; },
-        get closeOutNothingLeft() {
-            return this.closeOutPreview && this.closeOutWarnings.length === 0;
-        },
         get closeOutBlocked() { return this.loading || !this.closeOutPreview; },
-        get closeOutCanRefresh() { return !this.loading && !this.closeOutChecking && !this.closeOutPreview; },
+        get closeOutTargetLocked() { return this.loading || this.closeOutChecking; },
+        get closeOutCanRefresh() { return this.closeOutTarget && !this.closeOutTargetLocked && !this.closeOutPreview; },
 
         get stopQuestion() {
             return 'Stop the competition?\n\n'
@@ -314,17 +297,31 @@ document.addEventListener('alpine:init', () => {
             if (typed) this.doStreamAction('start_competition', { confirm: typed });
         },
 
+        selectCloseOutEvent(e) {
+            this.closeOutTarget = e.target.value;
+            this.closeOutRevision = e.target.selectedOptions[0]?.dataset.revision || '';
+            this.checkCloseOut();
+        },
+
         async checkCloseOut() {
-            this.closeOutChecking = true;
+            this.closeOutPreview = '';
+            this.closeOutProblem = '';
+            this.closeOutWarnings = [];
             this.closeOutCheckFailed = false;
+            if (!this.closeOutTarget) return;
+            this.closeOutChecking = true;
             try {
-                const result = await wcPost(actionUrl, { action: 'close_out_check' });
+                const result = await wcPost(actionUrl, {
+                    action: 'close_out_check', event: this.closeOutTarget, revision: this.closeOutRevision,
+                });
                 if (result.success && result.event === this.openEvent) {
                     this.closeOutProblem = result.problem;
                     this.closeOutFixes = result.fixes;
                     this.closeOutWarnings = result.warnings;
                     this.closeOutPreview = result.preview;
+                    this.closeOutRecoveryEvent = result.recovery_event;
                     this.closeOutSelected = result.selected;
+                    this.closeOutRosterConfirmation = result.roster_confirmation;
                     this.closeOutHeading = result.heading;
                     if (this.closeOutPreview && this.message === this.closeOutRefusal) {
                         this.message = '';
@@ -341,10 +338,18 @@ document.addEventListener('alpine:init', () => {
 
         async closeOutEvent() {
             if (this.closeOutBlocked) return;
+            const review = this.closeOutRosterConfirmation
+                ? 'The roster was not locked. Confirm that the live scores belong to the school and team slot shown for each card.\n\n'
+                : '';
             const typed = typedConfirm('CLOSE OUT THE EVENT?\n\n' +
-                'This archives the reviewed results and roster, then clears the live data and closes the event.\n' +
+                review +
+                'This archives the reviewed cards and roster and closes the event. It deletes live scores, tickets, ' +
+                'orange assignments and check-ins, team Discord links and queued announcements. It resets ticket numbers, ' +
+                'clears the schedule, start message and Portal’s synced Quotient box and service metadata, ' +
+                'and queues configured Discord cleanup.\n\n' +
                 'If configured when cleanup runs, Nextcloud can delete team accounts and files. ' +
-                'Preserve required files separately before confirming. This cannot be undone.');
+                'Preserve required files separately before confirming. This cannot be undone.',
+                this.closeOutRosterConfirmation || 'yolo');
             if (typed) {
                 const preview = this.closeOutPreview;
                 this.closeOutPreview = '';
@@ -352,22 +357,15 @@ document.addEventListener('alpine:init', () => {
                 const done = await this.doStreamAction('close_out_event', {
                     confirm: typed,
                     preview,
-                    open_event: this.openEvent,
-                    new_name: this.closeOutName,
-                    new_date: this.closeOutDate,
-                    new_type: this.closeOutType,
-                    current_season: this.closeOutSeenSeason,
+                    event: this.closeOutTarget,
                 });
                 this.closeOutRefusal = done && !done.success ? done.message : '';
             }
         },
 
         cancelEvent() {
-            const typed = typedConfirm('CANCEL THE OPEN EVENT?\n\n' +
-                'It closes the event and removes its team assignments. No results are kept for it.\n' +
-                'It clears the schedule, the start message and the synced Quotient box list (re-synced automatically),\n' +
-                'deletes every queued announcement, and scrubs the start broadcasts, failing any not yet sent.\n' +
-                'The school list and sent packets stay.');
+            const explanation = this.$refs.cancelExplanation.textContent.trim().replace(/\s+/g, ' ');
+            const typed = typedConfirm(`CANCEL THE OPEN EVENT?\n\n${explanation}`);
             if (typed) this.doAction('cancel_event', { confirm: typed, open_event: this.openEvent });
         },
 

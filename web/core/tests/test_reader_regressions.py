@@ -164,7 +164,6 @@ def test_scores_that_dont_fit_refuse_the_sync(points: int, name: str) -> None:
     """sync_service_scores wrote Quotient's points and service names to their columns unchecked: points past
     decimal(10, 2), or a name past 100 characters, failed the write halfway (DataError) instead of the sync saying
     why."""
-    from scoring.models import ScoringTemplate
     from scoring.quotient_sync import sync_service_scores
 
     from team.models import Team
@@ -174,7 +173,6 @@ def test_scores_that_dont_fit_refuse_the_sync(points: int, name: str) -> None:
     uptimes = {"series": [{"Name": "team01", "Data": [{"Service": name, "Uptime": 0.5}]}]}
     with rolled_back():
         Team.objects.get_or_create(team_number=1, defaults={"team_name": "Team 01"})
-        ScoringTemplate.objects.create()
         with (
             override_settings(QUOTIENT_API_URL="https://quotient.test", **QUOTIENT),
             serving([LOGIN, answer(body), answer(uptimes)]),
@@ -200,14 +198,13 @@ def test_unreadable_export_or_uptimes_refuses_the_sync(export: Answer, uptimes: 
     uptimes failed, it overwrote every service's uptime with 0."""
     from decimal import Decimal
 
-    from scoring.models import ScoringTemplate, ServiceDetail
+    from scoring.models import ServiceDetail
     from scoring.quotient_sync import sync_service_scores
 
     from team.models import Team
 
     with rolled_back():
         team, _ = Team.objects.get_or_create(team_number=1, defaults={"team_name": "Team 01"})
-        ScoringTemplate.objects.create()
         ServiceDetail.objects.create(team=team, service_name="web", points=Decimal("5.00"), uptime=Decimal("0.9500"))
         with override_settings(QUOTIENT_API_URL="https://quotient.test", **QUOTIENT), serving([LOGIN, export, uptimes]):
             cache.clear()

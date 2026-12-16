@@ -35,6 +35,20 @@ tasks its backend left half done (`recover_stranded` in `web/core/task_queue.py`
 first is still running and run it twice, and the worker's timer and sync loops would run twice too. Web can have
 several replicas.
 
+### Upgrading Orange grading
+
+Drain older processes before applying scoring migration 0056 and Orange migration 0013. Earlier approvals keep
+their recorded scores and descriptions. On checks that still have an assignment approved before the upgrade,
+you can edit labels but not scoring rules. Newly approved assignments count directly toward scores. In the
+Scoring export's `orange_checks` dataset, use the source and ID together to identify a score.
+
+If an earlier score for the same team and check blocks approval, compare the original grading records first.
+Keep the existing award if it already covers that work. Only for a separate adjustment, check **Independent
+adjustment** on the old score in Django admin, save and retry approval.
+
+Older readers omit assignment-only awards. Orange 0013 refuses reversal once such awards exist or an assignment
+has no assignee. Keep a pre-upgrade backup.
+
 ### With Docker Compose
 
 `docker-compose.yml` runs Postgres, web and the worker; the chat process is under the `chat` profile.
@@ -61,19 +75,26 @@ uses, so a flaw in the code that reads Discord and Zulip messages can't reach th
 
 ### Without Docker
 
-With Python 3.14 and [uv](https://docs.astral.sh/uv/), from the repository root, with the settings in the environment
-(the settings read the environment; nothing loads `.env` itself):
+Install Python 3.14 and [uv](https://docs.astral.sh/uv/), then run `uv sync --no-dev` from the repository root.
+In **each terminal**, start at the repository root and load the same environment (the app doesn't load `.env`):
 
 ```bash
-uv sync --no-dev
 set -a; . ./.env; set +a
 export PYTHONPATH="$PWD/web" BOT_HEARTBEAT_DIR="$PWD/run/heartbeat"
+```
+
+Prepare the database and static files, then start web:
+
+```bash
 (cd web && uv run python manage.py prepare_database && uv run python manage.py collectstatic --noinput)
 (cd web && uv run gunicorn portal.wsgi:application)   # web/gunicorn.conf.py binds 0.0.0.0:8000
-uv run python -m worker                               # in another shell
-uv run python -m chat                                 # in another shell
-uv run python -m core.health worker                   # exits 0 while the worker's heartbeats are fresh
 ```
+
+In separate terminals, after loading the environment above:
+
+- Start the worker with `uv run python -m worker`.
+- Start `uv run python -m chat` only if Discord or Zulip is configured.
+- To check the worker, run `uv run python -m core.health worker`. It exits 0 while the worker's heartbeats are fresh.
 
 WeasyPrint (scorecard PDFs) needs Pango, Cairo and GDK-Pixbuf from the system; the `Dockerfile` lists the Debian
 packages.
@@ -208,6 +229,9 @@ groups `BLACKTEAM_ROLE_ID` and the other role settings map to Discord roles.
 
 ### Teams and team accounts
 
+Admins and Gold Team can activate or deactivate slots under **Teams**, individually or through **Bulk Actions**.
+Slots created manually in Django admin start inactive.
+
 `prepare_database` creates teams 1 to `MAX_TEAMS` the first time. A new team's Authentik group is
 `TEAM_GROUP_PATTERN` (`Portal_BlueTeam01` by default); after that each team keeps the group stored on it (editable in
 Django's admin). An active team's group grants blue team access to its members.
@@ -287,6 +311,16 @@ TEAM_GROUP_PATTERN=Team-Blue-{number:02d}
 - **Not available:** the readiness fix that puts accounts in their team groups. Password resets and the packet's
   credentials work only with one account per team, as without the folder.
 
+### Competition setup and broadcasts
+
+Gold team and admins set or clear start and stop times in **Competition setup → Schedule**. Under **Team access**,
+they set **People per team** (the number of Discord accounts that can link to a team) and add or remove controlled
+applications one at a time. Compose announcements and messages to all or selected teams on the ops **Broadcast**
+page; delivery still goes through the configured chat backends.
+
+If the portal's web interface is unavailable, staff whose Discord account is linked to a portal admin can still use
+`/competition start-competition` and `/competition stop-competition`.
+
 ### Controlled applications
 
 The Authentik applications teams get only while the competition runs (a VPN, a remote desktop gateway) are its
@@ -345,12 +379,27 @@ Quotient's `event.conf` as `QUOTIENT_USERNAME` and `QUOTIENT_PASSWORD`.
   match leaves history empty; request and parse errors show it as unavailable. Quotient builds that cannot
   serialize a summary before uptime is populated can temporarily show history as unavailable on case misses.
 
+Set up the season and event under **Seasons** first. On the event page choose **Open Event for Roster Setup** to
+assign approved registrations or add schools manually without a CSV. This opens the roster, not the competition;
+it does not turn public registration on or off. Opening queues Discord and Nextcloud cleanup where configured,
+which can delete team channels, roles, accounts and files by team number. Preserve needed files before opening.
+Wait for queued cleanup to finish before canceling, closing out, switching events, setting up new Discord
+or Nextcloud resources, or starting the competition.
+If the previous school list remains, use **Export CSV** on **School Information** to review the full list,
+including inactive slots, before using **Clear All**. Or choose **Import schools from CSV** and **Replace**
+for the next existing event.
+Use **Add** to give late schools free slots in the open event without moving schools already assigned.
+
 For a stopped event, open **Competition → Before you close out**. Review the listed saved cards (or the current
 official cards when none were saved), including any assigned schools with no card. Leave valid saved cards as
 they are; don't activate an inactive slot or resend scorecards to make it closable. Resolve missing original
 assignments or unreadable cards with the event roster/results owner. If Close Out refuses because the cards, roster
 or advisory notices changed, use **Refresh Close Out Preview** and review again before confirming.
 An open event with only an older archive and no saved cards needs reconciliation; don't Cancel it.
+If the competition was played without an open event, set up its actual event under the active season, but don't
+open it for roster setup. Choose it as **Event played** in the Close Out panel. Verify that each score belongs to
+the original school and team listed, and confirm with `schools verified`. Don't use another event as a placeholder:
+Close Out only accepts an unused event for recovery, and changing the target or preview requires another review.
 
 The new **Close Out Archive** contains the previewed result set and the close-time roster.
 Match the school holding a slot at Close Out (`event_roster.json`) to its `Team Number` in `inject_grades.csv`
@@ -366,6 +415,11 @@ preserve required files separately first.
 Without Quotient, inject grading says Quotient is unavailable, box lists stay empty, no preflight report is queued, the
 stop's score sync step fails (the stop still completes), and the worker logs the failed sync once and retries it every
 15 minutes.
+
+Database setup installs the default scoring weights and raw maximums if there is no saved scoring setup.
+Service scores and the inject maximum can sync without a Gold member first visiting **Scoring setup**.
+Before grading, verify the inject maximum. To refresh it, select **Sync Now** under
+**Competition setup → Scoring engine (Quotient)**. If no maximum can be derived, the previous value stays.
 
 A service sync publishes the team scores, service detail and scaling maximum in one transaction. The maximum
 is the sum of each service's highest reported `max_points` among active portal teams. An export with actual
@@ -439,21 +493,46 @@ Packets use `DEFAULT_FROM_EMAIL` and, when set, `DEFAULT_REPLY_TO_EMAIL`. The pa
 `EMAIL_BACKEND` selects another. The console backend prints packet contents, including team passwords: use it
 only with synthetic data.
 
+On the Packets page, **Distribute** releases a draft for the open event once at least one active team is on the
+school list. The packet stays **Released** even if some emails fail. **Complete Distribution** adds missing
+eligible teams for the open event and sends only emails that haven't been attempted or are known not to have gone
+out. Check rows marked **Check delivery** with the relay before using **Resend**. A recorded acceptance means
+the mail backend accepted the submission, not that it reached the team's inbox. Web-only packets get download
+records without sending email.
+
+Before upgrading or rolling back the packet sender, block POSTs to `/packets/<id>/action/` and
+`/packets/<id>/resend/<team_id>/`, and freeze school-list edits, team renumbering and event changes. Let all
+in-flight packet work finish, including detached sends: closing the page or blocking new requests does not stop
+them. Stop the old web replicas before migrating and starting their replacements; do not run sender versions
+that disagree on packet status at the same time.
+
+Packet migration `0011` records ambiguous legacy submissions as **Check delivery** without replaying them.
+Roll back the application only. Leave `0011` applied so a refused resend cannot erase an older acceptance
+with no recorded time. Reopen packet actions only when every web replica understands this state.
+If rolling back to a sender that
+predates `0011`, keep packet actions blocked for the entire rollback; do not reset an unconfirmed row to pending
+or failed to make it usable by the older sender. Check unresolved sends against the relay.
+
 Scorecard delivery runs in the **worker**, not in the browser request. Give the worker the SMTP settings, sender
 address and network access required by the relay. The relay must support SMTP AUTH, even on loopback: set
 `EMAIL_HOST_USER` and `EMAIL_HOST_PASSWORD` on the worker. If the relay restricts senders by IP, check the
 worker's egress.
 
-**Scorecard delivery**
+#### Scorecard delivery
 
 Gold can queue eligible scorecards and resume paused deliveries from Scorecard Delivery. Upgrading does not queue
 new mail or resume paused deliveries; already queued mail can still go out. The old `SCORECARD_DELIVERY_ENABLED=false`
 setting no longer blocks submissions.
 
-Before a worker rollback or a change to or from the detached bulk sender:
+The sender checklist below applies only to schema-compatible versions. Draining mail alone does not make a
+rollback safe. After registration migration 0021, older workers can still try to write the removed school
+verification flag at Start. See also [Upgrading Orange grading](#upgrading-orange-grading).
 
-1. Block POSTs to all scorecard mail routes at ingress, including the old bulk and team forms and the current
-   event queue, school queue, address action and resume routes. Drain requests the old web replicas already accepted,
+Before mixing compatible sender versions or rolling back a compatible worker:
+
+1. Block all scorecard POSTs under `/scoring/`: `email-scorecards/send/`, `email-scorecards/resume/`,
+   `team/<number>/scorecard/email/` and its `address/` and retired `send/` actions, and the retired
+   `team/<number>/school/<school_id>/scorecard/email/send/`. Drain requests the old web replicas already accepted,
    then let any detached sends finish; closing a browser tab does not cancel a send. Drain or resolve outstanding
    jobs before stopping the worker. Check uncertain outcomes against the relay instead of retrying the batch.
 2. Apply migrations and replace the worker without overlap (one replica, `Recreate`). Starting a second worker
@@ -464,27 +543,70 @@ Before a worker rollback or a change to or from the detached bulk sender:
 Scorecards require SMTP; non-loopback relays require certificate-verified TLS. The worker uses its configured
 `DEFAULT_FROM_EMAIL`. `SCORECARD_SEND_CONCURRENCY` limits parallel team jobs (default 3).
 
-Before Start, assign each active team number to a school or deactivate the unused number. Start locks the event's
-assignments; Stop does not unlock them. For the first roster-lock upgrade, drain the old web, worker and chat
+A school CSV **Replace** activates the imported team numbers and deactivates the unused ones. Review the numbers
+listed in the preview before confirming. **Add schools** leaves other teams alone.
+
+Before the first Start of an open event, assign a school to at least one active team slot. Assign schools to any
+remaining active slots or deactivate them. Start locks the event's assignments; Stop does not unlock them.
+For the first roster-lock upgrade, drain the old web, worker and chat
 processes before migrating. The migration locks any already-open event, even in setup. Finish roster edits first;
 reconcile scored slots with no assigned school on the previous release. Resume writes and scheduled Starts only
 with roster-aware processes.
 
-On an open event with a locked roster, **Queue Scorecards** queues eligible addresses without a recorded attempt or
-earlier delivery receipt. If earlier delivery is unknown, confirm before queuing: no record does not mean unsent.
-New cards use saved school results if any exist; otherwise they use ranked live standings for eligible slots.
-Use **Send Current Scorecard** beside one address to send a revised card without changing another address's copy.
-Close Out does not reopen mail delivery.
+Do not reuse a team number with scores or Orange grading in progress. For scores without a school, check the
+original roster. Only if the roster is editable and the slot has no tickets or incident reports can you assign
+its original school in School Info. Add schools and automatic assignment skip slots with scoring work.
+After a school change, reload the grading page or repeat an interrupted sync after verifying the assignments.
 
-Gold manages scorecard mail on the event's **Scorecard Delivery** page. Expand a recipient's **Submission history**
-to review earlier attempts. Editing a delivery address changes neither school registration nor packet contacts.
+Before upgrading an open event, stop roster and score changes, Close Out and mail while replacing processes.
+Drain the old web, worker and chat processes. If upgrading from before registration migration 0020, stop at
+0020 before starting the new web process, whose entrypoint applies all pending migrations. With the new
+image in Compose, run `docker compose run --rm --entrypoint python web manage.py migrate registration 0020`;
+from a configured checkout, run `python web/manage.py migrate registration 0020`. Before continuing to 0021,
+compare flagged slots (`needs_score_review`) against the original roster and grading records. A roster
+locked at upgrade records the assignment then, not who earned earlier scores. Resolve differences before
+proceeding. Migration 0021
+removes the flag and clears reusable bulk copies for flagged assignments on the open event. Queued and previous
+attempts keep their original copies. Live cards use the locked school assignments.
+
+When closing live results without a locked roster, verify that the scores and feedback belong to the school
+shown for each team number. Type **schools verified** only after checking the grading records and roster.
+If they disagree, do not close out. Reconcile the records first.
+
+On an open event with a locked roster, **Send Scorecards** queues eligible school contacts without an attempt or
+earlier delivery receipt. It skips edited addresses. An address may receive another copy if earlier mail went unrecorded.
+Bulk delivery reuses the stored copy for that school and team slot, if present. New captures use saved school results if any exist;
+otherwise they use ranked live standings for eligible slots.
+Edit the email fields in a team's row and save without sending, or use **Send** or **Resend** to save the addresses
+and send the current card to every filled email field (up to ten), including earlier recipients.
+Close Out prevents new sends. Queued jobs can finish and Gold can still resume paused attempts.
+
+On **Scorecard Delivery**, unresolved or paused requests can take priority over newer activity for the same
+mailbox. Address totals cover only enabled addresses on the current roster, not inactive addresses or historical rows.
+Editing an address affects only scorecard delivery.
 **Accepted** means the relay acknowledged the message,
 not that it arrived in an inbox. If a send is interrupted after submission may have started, check the relay's
-records for that address before reconciling it. Do not resend an entire event to recover one uncertain address.
-Earlier bulk totals are not per-address records. An explicit authentication refusal pauses new submissions for
-that event; work already submitted may still finish. Fix the worker or relay configuration before resuming.
+records before reconciling it. Match the Message-ID when available; if the outcome is unclear, leave it unknown.
+Do not resend an entire event to recover one uncertain address.
+Finish and Close Out count earlier delivery receipts for the same event, school, slot and current address.
+An unsuccessful or canceled resend doesn't erase earlier delivery. A receipt doesn't identify the version
+sent or resolve an uncertain or unfinished submission.
+Earlier bulk totals remain in the audit log but no longer count toward Finish or the Close Out preview.
+If an open event has only bulk totals, pause bulk sends and reconcile against the relay before upgrading.
+Gold can settle existing attempts, not import earlier mail. For a verified delivery, a trusted deployment
+operator can use a reviewed data migration. Reuse or create the event's `ScorecardDispatch` (mark a new one
+`legacy=True`), the original school's `ScorecardDelivery` for that team and number, and the `ScorecardRecipient`
+for that exact SMTP destination (`scorecard_address_key`). Preserve existing contacts and recipient flags.
+Create a missing recipient only for a current roster default, with `enabled=True` and `bulk_eligible=True`.
+If no recipient matches, keep the evidence separately until the address returns and reconcile it before
+sending. Don't create a disabled row: it would suppress even a returning roster default.
+Don't create attempts or queue mail. Only for a matching recipient, record `legacy_scorecard_delivered`
+in the audit log with its ID as the `scorecard_recipient` target and the numeric event ID in `details.event`. Keep the
+source and message digests for audit. Verify the result in Scorecard Delivery. Leave uncertain addresses unknown.
+
+An explicit authentication refusal pauses new submissions for that event; work already submitted may still
+finish. Fix the worker or relay configuration before resuming.
 If a paused destination is no longer correct, cancel that paused attempt before resuming eligible deliveries.
-Sending corrected scores is a separate, deliberate action from resending a captured scorecard.
 
 ### Error alerts
 
@@ -647,6 +769,9 @@ Every setting, with its default when unset and its meaning. `.env.example` has t
 | `BOT_HEARTBEAT_DIR` | `/app/run/heartbeat` (the image creates it) | Where the worker and chat write the heartbeats `core.health` reads; for a plain run, set it to a writable directory |
 
 ### Discord settings
+
+Roles sync automatically in the competition server. Gold team and admins can use **Sync Roles** in the portal to
+preview Discord role changes without applying them, or run a sync on demand.
 
 An ID at `0` turns off what needs it.
 

@@ -4,160 +4,44 @@
     Packets - {{ SITE_NAME }}
 {% endblock title %}
 {% block admin_content %}
-    <div x-data="packetAdmin">
-        <c-page_header title="{% page_title 'packets_list' %}" />
-        <c-module>
-            <c-slot name="toolbar">
-                <c-link href="{% url 'upload_packet' %}" variant="add">Upload New Packet</c-link>
-            </c-slot>
+    <c-page_header title="{% page_title 'packets_list' %}" />
+    <c-link href="{% url 'upload_packet' %}" variant="primary">Upload New Packet</c-link>
+    {% if draft_packet %}
+        <c-module title="Draft Packet">
+            <div class="d-flex items-center gap-10 flex-wrap">
+                <c-link href="{% url 'packet_detail' draft_packet.id %}">{{ draft_packet.title }}</c-link>
+                <c-badge variant="{{ draft_packet.status|badge_variant:'packet' }}">
+                    {{ draft_packet.get_status_display }}
+                </c-badge>
+                <span class="text-muted">{{ draft_packet.filename }} ({{ draft_packet.file_size|filesizeformat }})</span>
+            </div>
+            {% if draft_packet.notes %}<p class="text-muted text-sm mt-10">{{ draft_packet.notes }}</p>{% endif %}
         </c-module>
-        {% if active_packet %}
-            <c-fieldset heading="Active Packet">
-                <div class="status-bar">
-                    <div class="d-flex justify-between items-center flex-wrap gap-10">
-                        <div class="d-flex items-center gap-10 flex-wrap">
-                            <c-badge variant="{{ active_packet.status|badge_variant:'packet' }}">
-                                {{ active_packet.get_status_display }}
-                            </c-badge>
-                            <strong>{{ active_packet.title }}</strong>
-                            <span class="text-muted">{{ active_packet.filename }} ({{ active_packet.file_size|filesizeformat }})</span>
-                            <span class="text-muted">|</span>
-                            <span>{{ active_packet.total_distributions }} teams</span>
-                            {% if active_packet.sent_count %}
-                                <span class="text-muted">|</span>
-                                <span>{{ active_packet.sent_count }} sent</span>
-                            {% endif %}
-                            {% if active_packet.pending_count and active_packet.status == "distributing" %}
-                                <span class="text-muted">|</span>
-                                <span class="text-warning">{{ active_packet.pending_count }} pending</span>
-                            {% endif %}
-                            {% if active_packet.failed_count > 0 %}
-                                <span class="text-muted">|</span>
-                                <span class="text-danger">{{ active_packet.failed_count }} failed</span>
-                            {% endif %}
-                            {% if active_packet.downloaded_count %}
-                                <span class="text-muted">|</span>
-                                <span>{{ active_packet.downloaded_count }} downloaded</span>
-                            {% endif %}
-                        </div>
-                        <div class="d-flex gap-10">
-                            {% if active_packet.status == "draft" %}
-                                <c-button variant="primary"
-                                          @click="runStreamAction"
-                                          data-action="distribute"
-                                          data-confirm="Email this packet to every team now? A team's first packet email for this event sets a new password for its team account and includes it."
-                                          ::disabled="loading">
-                                    Distribute
-                                </c-button>
-                            {% endif %}
-                            {% if active_packet.pending_count > 0 and active_packet.status == "distributing" %}
-                                <c-button variant="warning"
-                                          @click="runStreamAction"
-                                          data-action="resend_pending"
-                                          data-confirm="Retry all pending distributions?"
-                                          ::disabled="loading">
-                                    Retry Pending
-                                </c-button>
-                            {% endif %}
-                            {% if active_packet.failed_count > 0 %}
-                                <c-button variant="warning"
-                                          @click="runStreamAction"
-                                          data-action="resend_failed"
-                                          data-confirm="Resend to all failed teams?"
-                                          ::disabled="loading">
-                                    Resend Failed
-                                </c-button>
-                            {% endif %}
-                            {% if active_packet.status == "draft" %}
-                                <c-button variant="danger"
-                                          @click="runStreamAction"
-                                          data-action="cancel"
-                                          data-confirm="Cancel this packet distribution?"
-                                          ::disabled="loading">
-                                    Cancel
-                                </c-button>
-                            {% endif %}
-                            <c-link href="{% url 'packet_detail' active_packet.id %}"
-                                     variant="secondary">Distributions</c-link>
-                        </div>
-                    </div>
-                </div>
-                <c-progress_bar />
-                <c-toast />
-                <div class="d-flex gap-10 items-end mt-15 flex-wrap">
-                    <c-form_field label="Test Email" id="test-team">
-                        <select id="test-team" x-ref="testTeam" class="vTextField">
-                            {% for team in teams %}<option value="{{ team.id }}">Team {{ team.team_number }}</option>{% endfor %}
-                        </select>
-                    </c-form_field>
-                    <c-form_field label="Email" id="test-email">
-                        <input type="email"
-                               id="test-email"
-                               x-ref="testEmail"
-                               placeholder="test@example.com"
-                               class="vTextField">
-                    </c-form_field>
-                    <c-button variant="default" @click="doTestEmail" ::disabled="loading">
-                        Send Test
-                    </c-button>
-                </div>
-                {% if active_packet.notes %}<p class="text-muted text-sm mt-10">{{ active_packet.notes }}</p>{% endif %}
-            </c-fieldset>
-        {% else %}
-            <c-fieldset heading="Active Packet">
-                <c-empty_state title="No active packet"
-                               description="Upload a packet to distribute to teams" />
-            </c-fieldset>
-        {% endif %}
-        <c-module title="History" filtered="true">
-            <c-filter_toolbar form_id="packets-history-filter"
-                              hx_get="{% url 'packets_list' %}"
-                              hx_target="#packets-history-content"
-                              hx_swap="outerHTML"
-                              hx_push_url="true">
-                <c-filter_field label="Status" id="id_status">
-                    <select name="status" id="id_status" aria-label="Filter by status">
-                        <option value="">All Statuses</option>
-                        {% for value, label in status_choices %}
-                            <option value="{{ value }}"
-                                    {% if value == filters.status %}selected{% endif %}>{{ label }}</option>
-                        {% endfor %}
-                    </select>
-                </c-filter_field>
-                <c-filter_field label="Search" id="id_search">
-                    <input type="text"
-                           name="search"
-                           id="id_search"
-                           value="{{ filters.search }}"
-                           placeholder="Title, filename, or uploader..."
-                           aria-label="Search packets" />
-                </c-filter_field>
-            </c-filter_toolbar>
-            {% include "packets/ops_packets_table.html" %}
-        </c-module>
-    </div>
-    {% if active_packet %}
-        <script>
-        document.addEventListener('alpine:init', () => {
-            Alpine.data('packetAdmin', () => compose(streamMixin('{% url "packet_action" active_packet.id %}'), {
-
-                doTestEmail() {
-                    const email = this.$refs.testEmail.value;
-                    if (!email) {
-                        this.message = 'Email address is required';
-                        this.messageType = 'error';
-                        setTimeout(() => this.message = '', 3000);
-                        return;
-                    }
-                    this.doStreamAction('test_email', {
-                        team_id: this.$refs.testTeam.value,
-                        email,
-                    });
-                }
-            }));
-        });
-        </script>
-    {% else %}
-        <script>document.addEventListener('alpine:init', () => { Alpine.data('packetAdmin', () => ({})); });</script>
     {% endif %}
+    <c-module title="History" filtered="true">
+        <c-filter_toolbar form_id="packets-history-filter"
+                          hx_get="{% url 'packets_list' %}"
+                          hx_target="#packets-history-content"
+                          hx_swap="outerHTML"
+                          hx_push_url="true">
+            <c-filter_field label="Status" id="id_status">
+                <select name="status" id="id_status" aria-label="Filter by status">
+                    <option value="">All Statuses</option>
+                    {% for value, label in status_choices %}
+                        <option value="{{ value }}"
+                                {% if value == filters.status %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </c-filter_field>
+            <c-filter_field label="Search" id="id_search">
+                <input type="text"
+                       name="search"
+                       id="id_search"
+                       value="{{ filters.search }}"
+                       placeholder="Title, filename, or uploader..."
+                       aria-label="Search packets" />
+            </c-filter_field>
+        </c-filter_toolbar>
+        {% include "packets/ops_packets_table.html" %}
+    </c-module>
 {% endblock admin_content %}

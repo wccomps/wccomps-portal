@@ -7,7 +7,7 @@ from functools import cache
 
 from django.conf import settings
 
-from chat.zulip.markup import fit
+from core.utils import fit
 from team.models import MAX_TEAMS
 from ticketing.models import Ticket
 from ticketing.utils import TICKET_NUMBER_RE

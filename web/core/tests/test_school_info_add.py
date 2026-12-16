@@ -9,12 +9,13 @@ from django.test import Client
 from django.urls import reverse
 from registration.models import Event, Season
 from registration.services import set_team_school
+from scoring.models import ServiceScore
 
 from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
 
-ADD_NEEDS_OPEN = "Add schools needs the open event. Use Replace for an event&#x27;s first school list."
+ADD_NEEDS_OPEN = "Open the event from Seasons before adding schools, or use Replace to import its whole list."
 
 
 @pytest.fixture
@@ -75,7 +76,7 @@ def test_add_keeps_the_list_and_gives_new_schools_free_teams(client, event, team
         preview
     )
     assert "Add schools to Invitational (2026)" in preview
-    assert "Added 1 school(s) to Invitational (2026)." in response.content.decode()
+    assert "Added 1 school(s)." in response.content.decode()
     holders = _holders()
     assert {holders[1], holders[3]} == {"School One", "School Three"}
     new_team = next(number for number, name in holders.items() if name == "School Two")
@@ -90,6 +91,14 @@ def test_add_takes_the_lowest_free_teams(client, event, teams):
     _confirm(client, _upload(client, event.pk, "School Two", "School Three"))
 
     assert set(_holders()) == {1, 2, 3}
+
+
+def test_add_preview_skips_a_team_with_scores_but_no_school(client, event, teams):
+    ServiceScore.objects.create(team=teams[0], service_points=5)
+
+    _confirm(client, _upload(client, event.pk, "School One"))
+
+    assert _holders() == {2: "School One"}
 
 
 def test_add_works_after_a_packet_went_out(client, event, teams):
@@ -142,20 +151,6 @@ def test_add_needs_the_open_event(client, event, teams):
     event.is_active = False
     event.save()
     assert ADD_NEEDS_OPEN in _upload(client, event.pk, "School Two").content.decode()
-    new = client.post(
-        reverse("school_info_import"),
-        {
-            "upload": "true",
-            "csv_file": _csv("School Two"),
-            "event": "new",
-            "new_name": "Qualifier",
-            "new_date": "2026-11-07",
-            "new_type": "qualifier",
-            "current_season": str(event.season.pk),
-            "mode": "add",
-        },
-    )
-    assert ADD_NEEDS_OPEN in new.content.decode()
     assert not SchoolInfo.objects.exists()
 
 
@@ -167,8 +162,21 @@ def test_a_team_given_a_school_between_preview_and_confirm_refuses_the_add(clien
 
     response = _confirm(client, page)
 
-    assert f"Team {taken.team_number} was given a school since the preview" in response.content.decode()
+    assert f"Team {taken.team_number} is no longer free" in response.content.decode()
     assert _holders() == {taken.team_number: "School One"}
+
+
+def test_a_score_recorded_after_csv_preview_refuses_the_entire_add(client, event, teams):
+    page = _upload(client, event.pk, "School One", "School Two")
+    ServiceScore.objects.create(team=teams[0], service_points=5)
+
+    response = _confirm(client, page)
+
+    assert b"Team 1 is no longer free" in response.content
+    assert b"use School Info to assign only its original school" in response.content
+    assert not event.team_assignments.exists()
+    assert not SchoolInfo.objects.exists()
+    assert not Team.objects.filter(pk__in=[team.pk for team in teams], is_active=True).exists()
 
 
 def test_an_unknown_mode_is_refused(client, event, teams):
@@ -207,7 +215,7 @@ def test_confirm_runs_the_preview_on_its_page_not_the_latest_one(client, event, 
 
     response = _confirm(client, add_page)
 
-    assert "Added 1 school(s) to Invitational (2026)." in response.content.decode()
+    assert "Added 1 school(s)." in response.content.decode()
     holders = _holders()
     assert holders[1] == "School One"
     assert sorted(holders.values()) == ["School One", "School Two"]

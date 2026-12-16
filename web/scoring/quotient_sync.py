@@ -9,16 +9,19 @@ import httpx
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
+from django.utils.crypto import constant_time_compare
 from quotient.client import QuotientClient, ServiceCheck, TeamServiceExport
+from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 from registration.models import Event
 
-from core.models import CompetitionConfig
+from core.models import AuditLog, CompetitionConfig
 from core.services.competition import run_lock
 from team.models import MAX_TEAMS, Team
 
 from .maxes import inject_max_from_titles, service_max_from_export, set_template_max
 from .models import QuotientMetadataCache, ScoringTemplate, ServiceCorrectionBatch, ServiceDetail, ServiceScore
+from .school_binding import school_binding
 from .service_corrections import (
     CorrectionConflictError,
     check_legacy_service_scale,
@@ -204,14 +207,37 @@ def _sync_aweful_proxy(client: QuotientClient, boxes_data: list[BoxData]) -> Non
         logger.warning(f"Failed to push config to aweful-proxy at {proxy_url}: {e}")
 
 
-def sync_quotient_metadata(user: User | None = None) -> QuotientMetadataCache:
-    """Sync the box, service and IP metadata behind the scoring form dropdowns from Quotient and Proxmox.
+def sync_quotient_metadata(user: User | None = None) -> Decimal | None:
+    """Refresh both kinds of metadata and return the inject maximum published by this sync, if any.
 
-    Raises ValueError if Quotient is unreachable, or its metadata can't be read or stored. The last synced metadata
-    stays: one failed fetch mid-competition must not empty the red-team and incident dropdowns. Competition cleanup
-    deletes it between events.
+    A failed infrastructure refresh raises ValueError without replacing the last dropdown metadata or preventing
+    publication of a fresh inject maximum.
     """
     client = QuotientClient()
+    injects = client.get_injects(force_refresh=True)
+    maximum = inject_max_from_titles(injects) if injects else None
+    if maximum is not None:
+        with transaction.atomic():
+            if not set_template_max("inject_max", maximum):
+                maximum = None
+            elif user is not None:
+                AuditLog.objects.create(
+                    action="inject_max_synced",
+                    admin_user=user.username,
+                    target_entity="quotient",
+                    target_id=0,
+                    details={"inject_max": str(maximum)},
+                )
+    try:
+        _sync_infrastructure(client, user)
+    except ValueError as e:
+        if maximum is not None:
+            raise ValueError(f"{e}. Inject maximum set to {maximum}.") from e
+        raise
+    return maximum
+
+
+def _sync_infrastructure(client: QuotientClient, user: User | None) -> None:
     # A sync is an explicit fetch; the client's 5-minute cache is for page renders
     infrastructure = client.get_infrastructure(force_refresh=True)
 
@@ -249,14 +275,7 @@ def sync_quotient_metadata(user: User | None = None) -> QuotientMetadataCache:
     _check_storable(metadata, "Quotient's metadata")
     metadata.save()
 
-    # Keep the reactive inject scaling current: inject point values live in the titles.
-    injects = client.get_injects(force_refresh=True)
-    if injects:
-        set_template_max("inject_max", inject_max_from_titles(injects))
-
     _sync_aweful_proxy(client, boxes_data)
-
-    return metadata
 
 
 UPTIME_PLACES = Decimal(10) ** -ServiceDetail._meta.get_field("uptime").decimal_places
@@ -329,6 +348,7 @@ def sync_service_scores(user: User | None = None) -> ServiceSyncResult:
         if not locked:
             raise ValueError("A competition transition or score sync is in progress.")
         event_id = Event.objects.filter(is_active=True).values_list("pk", flat=True).first()
+        binding = school_binding(event_id, Team.objects.only("team_number", "is_active", "school_revision"))
         client = QuotientClient()
         export_data = client.get_service_export()
         if export_data is None:
@@ -339,28 +359,23 @@ def sync_service_scores(user: User | None = None) -> ServiceSyncResult:
         uptimes_by_team = {tu.team_number: tu.uptimes for tu in uptimes_data}
 
         with guarded_service_sync(event_id):
+            if not try_school_list_read_lock():
+                raise ValueError(SCHOOL_LIST_BUSY)
             CompetitionConfig.locked()
-            event = Event.objects.filter(is_active=True).first()
-            if (event.pk if event is not None else None) != event_id:
+            if Event.objects.filter(is_active=True).values_list("pk", flat=True).first() != event_id:
                 raise ValueError("The active event changed during score sync.")
             teams = {t.team_number: t for t in Team.objects.select_for_update(no_key=True).order_by("pk")}
-            if event is not None and event.roster_is_locked:
-                assigned = set(event.team_assignments.values_list("team_id", flat=True))
-                unmatched = sorted(
-                    row.team_number
-                    for row in export_data
-                    if row.services and (team := teams.get(row.team_number)) is not None and team.pk not in assigned
+            if not constant_time_compare(binding, school_binding(event_id, teams.values())):
+                raise ValueError("The school roster changed during score sync. Sync again.")
+            populated = [row.team_number for row in export_data if row.services and row.team_number in teams]
+            unmatched = Event.objects.omitted_slots().filter(team_number__in=populated)
+            if numbers := ", ".join(f"{n:02d}" for n in unmatched.values_list("team_number", flat=True)):
+                raise ValueError(
+                    f"Quotient exported service checks for unassigned team slots: {numbers}. "
+                    "Reconcile those checks in Quotient with the event roster, then sync again. "
+                    "The previous service scores and maximum were kept."
                 )
-                if unmatched:
-                    numbers = ", ".join(f"{number:02d}" for number in unmatched)
-                    raise ValueError(
-                        f"Quotient exported service checks for unassigned team slots: {numbers}. "
-                        "Reconcile those checks in Quotient with the event roster, then sync again. "
-                        "The previous service scores and maximum were kept."
-                    )
-            template = ScoringTemplate.objects.select_for_update().first()
-            if template is None:
-                raise ValueError("Open Scoring setup before importing service scores.")
+            template = ScoringTemplate.objects.select_for_update().earliest()
             service_max = _service_cohort(export_data, teams)
             _check_storable(ScoringTemplate(service_max=service_max), "the service maximum")
             check_legacy_service_scale(event_id, template, service_max)

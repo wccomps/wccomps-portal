@@ -1,19 +1,19 @@
 from typing import cast
 
-from django.contrib import admin, messages
+from django import forms
+from django.contrib import admin
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.utils import timezone
 from django.utils.html import format_html
 from django_stubs_ext import WithAnnotations
 
-from core.admin import PortalModelAdmin, PortalTabularInline
-from core.utils import start_detached
+from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 
-from .models import DistributionStats, Packet, PacketDistribution, PacketQuerySet
+from .models import DistributionStats, Packet, PacketDistribution, PacketQuerySet, email_accepted
 
 
-class PacketDistributionInline(PortalTabularInline[PacketDistribution, Packet]):
+class PacketDistributionInline(InspectionOnly[Packet], PortalTabularInline[PacketDistribution, Packet]):
     model = PacketDistribution
     extra = 0
     fields = [
@@ -24,15 +24,6 @@ class PacketDistributionInline(PortalTabularInline[PacketDistribution, Packet]):
         "download_count",
         "downloaded_at",
     ]
-    readonly_fields = [
-        "email_sent_at",
-        "downloaded_at",
-        "download_count",
-    ]
-    can_delete = False
-
-    def has_add_permission(self, request: HttpRequest, obj: Packet | None = None) -> bool:
-        return False
 
 
 @admin.register(Packet)
@@ -47,10 +38,11 @@ class PacketAdmin(PortalModelAdmin[Packet]):
     ]
     list_filter = ["status", "send_via_email", "web_access_enabled", "created_at"]
     search_fields = ["title", "filename", "uploaded_by", "notes"]
-    # Sending sets event and status (set here, they would skip the open event checks); StoredFile sets the file columns
+    # Release sets event and status under the roster lock; StoredFile sets the file columns.
     readonly_fields = [
         "event",
         "status",
+        "send_via_email",
         "actual_distribution_time",
         "created_at",
         "updated_at",
@@ -104,10 +96,14 @@ class PacketAdmin(PortalModelAdmin[Packet]):
         ),
     ]
     inlines = [PacketDistributionInline]
-    actions = ["distribute_now", "mark_as_completed", "export_distribution_report"]
+    actions = ["export_distribution_report"]
+
+    def save_model(self, request: HttpRequest, obj: Packet, form: forms.ModelForm[Packet], change: bool) -> None:
+        if form.changed_data:
+            obj.save(update_fields=[*form.changed_data, "updated_at"])
 
     def has_delete_permission(self, request: HttpRequest, obj: Packet | None = None) -> bool:
-        """Only drafts: a sent packet reached the teams, and the school list guards count it as sent."""
+        """Keep released packets because the school-list guards depend on their release record."""
         return super().has_delete_permission(request, obj) and (obj is None or obj.status == "draft")
 
     def get_queryset(self, request: HttpRequest) -> QuerySet[Packet]:
@@ -129,59 +125,24 @@ class PacketAdmin(PortalModelAdmin[Packet]):
         return format_html(
             '<table style="width: 100%;"><tr>'
             "<td><strong>Total:</strong> {}</td>"
-            "<td><strong>Sent:</strong> {}</td>"
+            "<td><strong>Accepted (ever):</strong> {}</td>"
             "</tr><tr>"
-            "<td><strong>Failed:</strong> {}</td>"
+            "<td><strong>Latest failed:</strong> {}</td>"
+            "<td><strong>Unconfirmed:</strong> {}</td>"
+            "</tr><tr>"
+            "<td><strong>Pending:</strong> {}</td>"
             "<td><strong>Downloaded:</strong> {}</td>"
             "</tr></table>",
             obj.total_distributions,
-            obj.sent_count,
+            obj.ever_accepted_count,
             obj.failed_count,
+            obj.unconfirmed_count,
+            obj.pending_count,
             obj.downloaded_count,
         )
 
-    @admin.action(description="Distribute selected packets now")
-    def distribute_now(self, request: HttpRequest, queryset: QuerySet[Packet]) -> None:
-        from .services import PacketDistributionService
-
-        count = 0
-        for packet in queryset:
-            if packet.status == "draft":
-                service = PacketDistributionService()
-                try:
-                    service.distribute_packet(packet)
-                except ValueError as e:
-                    self.message_user(request, f"{packet.title}: {e}", level=messages.ERROR)
-                    continue
-                count += 1
-
-        self.message_user(
-            request,
-            f"Started distribution for {count} team packet(s).",
-        )
-
-    @admin.action(description="Mark selected packets as completed")
-    def mark_as_completed(self, request: HttpRequest, queryset: QuerySet[Packet]) -> None:
-        skipped = []
-        count = 0
-        for packet in queryset:
-            if packet.status == "distributing":
-                packet.mark_as_completed()
-                count += 1
-            else:
-                skipped.append(packet.title)
-        self.message_user(request, f"Marked {count} packet(s) as completed.")
-        if skipped:
-            self.message_user(
-                request,
-                f"Skipped {', '.join(skipped)}: only a packet being sent can be marked completed.",
-                level=messages.WARNING,
-            )
-
     @admin.action(description="Export distribution report to CSV")
     def export_distribution_report(self, request: HttpRequest, queryset: QuerySet[Packet]) -> HttpResponse:
-        from django.http import HttpResponse
-
         from core.csv_export import csv_writer
 
         response = HttpResponse(content_type="text/csv")
@@ -199,22 +160,36 @@ class PacketAdmin(PortalModelAdmin[Packet]):
                 "Downloaded",
                 "Download Count",
                 "Last Downloaded",
+                "Email Accepted (ever)",
             ]
         )
 
         for packet in queryset:
-            for dist in packet.distributions.select_related("team").order_by("team__team_number"):
+            distributions = packet.distributions.annotate(accepted=email_accepted()).order_by("team__team_number")
+            rows = distributions.values_list(
+                "team__team_number",
+                "team__team_name",
+                "email_status",
+                "email_sent_to",
+                "email_sent_at",
+                "downloaded_at",
+                "download_count",
+                "last_downloaded_at",
+                "accepted",
+            )
+            for number, name, status, address, sent, downloaded, count, last, accepted in rows:
                 writer.writerow(
                     [
                         packet.title,
-                        dist.team.team_number,
-                        dist.team.team_name,
-                        dist.email_status,
-                        dist.email_sent_to,
-                        dist.email_sent_at.isoformat() if dist.email_sent_at else "",
-                        "Yes" if dist.downloaded_at else "No",
-                        dist.download_count,
-                        dist.last_downloaded_at.isoformat() if dist.last_downloaded_at else "",
+                        number,
+                        name,
+                        status,
+                        address,
+                        sent.isoformat() if sent else "",
+                        "Yes" if downloaded else "No",
+                        count,
+                        last.isoformat() if last else "",
+                        "Yes" if accepted else "No",
                     ]
                 )
 
@@ -246,10 +221,16 @@ class PacketDistributionAdmin(PortalModelAdmin[PacketDistribution]):
         "downloaded_by",
     ]
     readonly_fields = [
+        "packet",
+        "team",
+        "email_status",
+        "email_sent_to",
         "email_sent_at",
+        "email_error_message",
         "downloaded_at",
         "last_downloaded_at",
         "download_count",
+        "downloaded_by",
         "created_at",
         "updated_at",
     ]
@@ -291,7 +272,18 @@ class PacketDistributionAdmin(PortalModelAdmin[PacketDistribution]):
             },
         ),
     ]
-    actions = ["retry_failed_emails"]
+
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: PacketDistribution | None = None) -> bool:
+        return False
+
+    def save_model(
+        self, request: HttpRequest, obj: PacketDistribution, form: forms.ModelForm[PacketDistribution], change: bool
+    ) -> None:
+        if form.changed_data:
+            obj.save(update_fields=["web_access_enabled", "updated_at"])
 
     @admin.display(description="Downloads")
     def download_info(self, obj: PacketDistribution) -> str:
@@ -304,24 +296,3 @@ class PacketDistributionAdmin(PortalModelAdmin[PacketDistribution]):
                 else "Never",
             )
         return "Not downloaded"
-
-    @admin.action(description="Retry sending failed emails")
-    def retry_failed_emails(self, request: HttpRequest, queryset: QuerySet[PacketDistribution]) -> None:
-        """Resend the selected failed emails as the packet page's Resend failed does, in the background."""
-        from .services import PacketDistributionService, check_resendable
-
-        chosen: dict[Packet, list[int]] = {}
-        for dist in queryset.filter(email_status="failed").select_related("packet").defer("packet__file_data"):
-            chosen.setdefault(dist.packet, []).append(dist.pk)
-        if not chosen:
-            self.message_user(request, "None of the selected emails failed.", level=messages.WARNING)
-        for packet, dist_ids in chosen.items():
-            if refusal := check_resendable(packet):
-                self.message_user(request, f"{packet.title}: {refusal}", level=messages.ERROR)
-                continue
-            start_detached(PacketDistributionService().stream_resend_failed(packet, only=dist_ids))
-            self.message_user(
-                request,
-                f"{packet.title}: resending {len(dist_ids)} failed email(s) in the background. "
-                "The packet's page shows each team's result.",
-            )

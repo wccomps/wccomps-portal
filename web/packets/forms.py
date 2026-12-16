@@ -118,6 +118,7 @@ class PacketActionForm(forms.Form):
 
 
 class PacketResendForm(forms.Form):
+    review_token = forms.CharField(max_length=128, widget=forms.HiddenInput)
     # A resend saves them as the team's contacts, so they stop at those columns' lengths
     primary_email = forms.EmailField(max_length=SchoolInfo._meta.get_field("contact_email").max_length)
     secondary_email = forms.EmailField(

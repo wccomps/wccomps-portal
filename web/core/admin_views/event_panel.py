@@ -10,7 +10,7 @@ from enum import StrEnum
 from django.urls import reverse
 from django.utils import timezone
 from packets.models import Packet
-from packets.services import teams_without_delivered_copy
+from packets.services import teams_with_incomplete_distribution
 from registration.stage import ACTIONS, Action, EventStage
 
 from core.admin_views.places import PLACES, STEPS, Section, action_url
@@ -66,7 +66,7 @@ class EventFacts:
     stage: EventStage
     schools: int
     draft_packets: int
-    teams_without_copy: int  # Teams on the list missing a delivered copy of a packet sent for the open event
+    teams_to_check: int
     members_linked: int  # Discord accounts linked to a team
     starts_at: datetime | None  # The scheduled start, while the schedule will still start it
     ends_at: datetime | None  # The scheduled stop
@@ -83,18 +83,18 @@ def _import_detail(facts: EventFacts) -> str:
     if not facts.schools or facts.stage.event is not None:
         return ""
     schools = _plural(facts.schools, "school is", "schools are")
-    return f"{schools} on the list from the last import; the next import replaces it."
+    return f"{schools} still on the school list. Review and clear the list, or replace it by CSV for the next event."
 
 
 def _packets_detail(facts: EventFacts) -> str:
     lines = []
     if facts.draft_packets:
-        lines.append(f"{_plural(facts.draft_packets, 'draft packet is', 'draft packets are')} not sent.")
-    if facts.teams_without_copy:
-        teams = _plural(facts.teams_without_copy, "team on the list has", "teams on the list have")
+        lines.append(f"{_plural(facts.draft_packets, 'draft packet is', 'draft packets are')} not released.")
+    if facts.teams_to_check:
+        teams = _plural(facts.teams_to_check, "team", "teams")
         lines.append(
-            f"{teams} no delivered copy of a sent packet: on the packet's page, use Send to New Teams for "
-            "new teams, or Resend Failed and Retry Pending."
+            f"Check Distribution Status for {teams}. Use Complete Distribution for missing records and safe retries. "
+            "Check unconfirmed sends with the relay before resending."
         )
     return " ".join(lines)
 
@@ -224,9 +224,10 @@ def event_panel(facts: EventFacts) -> EventPanel:
 
 def event_facts(stage: EventStage) -> EventFacts:
     """The counts and schedule the Event and Steps sections show, from a fixed number of queries."""
-    teams_without_copy = 0
+    teams_to_check = 0
     if stage.packets_sent:
-        teams_without_copy = teams_without_delivered_copy(Packet.objects.sent().filter(event=stage.event)).count()
+        sent = Packet.objects.sent().filter(event=stage.event)
+        teams_to_check = teams_with_incomplete_distribution(sent).count()
     config = CompetitionConfig.get_config()
     retrying = None
     match current_timer_plan(timezone.now()):
@@ -238,7 +239,7 @@ def event_facts(stage: EventStage) -> EventFacts:
         stage=stage,
         schools=SchoolInfo.objects.count(),
         draft_packets=Packet.objects.filter(status="draft").count(),
-        teams_without_copy=teams_without_copy,
+        teams_to_check=teams_to_check,
         members_linked=DiscordLink.objects.filter(is_active=True, team__isnull=False).count(),
         starts_at=config.competition_start_time if config.schedule_will_start() else None,
         ends_at=config.competition_end_time,

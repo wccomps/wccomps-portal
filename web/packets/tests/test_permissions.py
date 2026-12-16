@@ -131,15 +131,6 @@ class TestPacketDownload:
         assert self._get(blue_team_user, packet).status_code == 404
         assert self._get(gold_team_user, packet).status_code == 404
 
-    def test_a_packet_still_distributing_downloads(self, blue_team_user, team_1, packet):
-        from packets.models import PacketDistribution
-
-        PacketDistribution.objects.create(packet=packet, team=team_1)
-        packet.status = "distributing"
-        packet.save()
-
-        assert self._get(blue_team_user, packet).status_code == 200
-
     def test_another_teams_distribution_does_not_let_a_team_download(self, blue_team_user, team_1, packet):
         from packets.models import PacketDistribution
         from team.models import Team

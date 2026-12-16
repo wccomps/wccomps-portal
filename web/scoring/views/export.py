@@ -10,13 +10,15 @@ from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.vary import vary_on_headers
 from registration.models import Event, EventTeamAssignment
 
 from core.auth_utils import require_permission
 
 from .. import export
-from ..calculator import Standing, compute_standings, get_leaderboard
+from ..calculator import compute_standings, get_leaderboard
 from ..dispatch import (
+    ADDRESS_LIMIT,
     DispatchConflictError,
     DispatchOverview,
     delivery_action,
@@ -27,7 +29,7 @@ from ..dispatch import (
 )
 from ..forms import ScorecardDeliveryActionForm, ScorecardDispatchForm, ScorecardResumeForm
 from ..models import ScorecardAttempt, ScorecardDelivery
-from ..scorecard import ScorecardPeerContext, build_peer_context, build_scorecard_context
+from ..scorecard import build_peer_context, build_scorecard_context
 from ..scorecard_pdf import render_scorecard_pdf
 
 
@@ -55,7 +57,7 @@ def export_scorecards(request: HttpRequest) -> HttpResponse:
         for score in get_leaderboard(standings):
             zf.writestr(
                 f"team-{score.team.team_number:02d}-scorecard.pdf",
-                _generate_team_pdf(score, standings, request, peer_context=peer_context),
+                render_scorecard_pdf(build_scorecard_context(score, standings, peer_context=peer_context)),
             )
 
     timestamp = timezone.now().strftime("%Y%m%d-%H%M%S")
@@ -64,18 +66,20 @@ def export_scorecards(request: HttpRequest) -> HttpResponse:
     return response
 
 
-def _generate_team_pdf(
-    score: Standing,
-    standings: list[Standing],
-    request: HttpRequest,
-    peer_context: ScorecardPeerContext | None = None,
-) -> bytes:
-    return render_scorecard_pdf(build_scorecard_context(score, standings, peer_context=peer_context), request=request)
-
-
 def _dispatch_context(overview: DispatchOverview) -> dict[str, object]:
+    addresses = sent = attention = 0
+    for row in overview.rows:
+        total, accepted, issues = row.delivery_counts
+        addresses += total
+        sent += accepted
+        attention += issues
     return {
         "overview": overview,
+        "delivery_rows": overview.all_rows,
+        "address_count": addresses,
+        "sent_count": sent,
+        "attention_count": attention,
+        "address_limit": ADDRESS_LIMIT,
         "can_queue": any(row.bulk_recipients for row in overview.rows),
         "dispatch_form": ScorecardDispatchForm() if overview.live else None,
     }
@@ -104,9 +108,12 @@ def _has_delivery_row(event_id: int, team_number: int, school_id: int) -> bool:
 @require_permission("gold_team")
 @require_GET
 @never_cache
+@vary_on_headers("HX-Request")
 def email_scorecards(request: HttpRequest, event_id: int | None = None) -> HttpResponse:
     overview = _overview_for_event(event_id)
     context = _dispatch_context(overview)
+    if event_id is not None and request.headers.get("HX-Request") == "true":
+        return render(request, "scoring/_scorecard_dispatch_status.html", context)
     if event_id is None:
         attempts = ScorecardAttempt.objects.filter(recipient__delivery__dispatch__event_id=OuterRef("pk"))
         earlier = legacy_delivered_recipients().filter(delivery__dispatch__event_id=OuterRef("pk"))
@@ -133,14 +140,6 @@ def email_scorecard(
     return _delivery_redirect(event_id, team_number, school_id)
 
 
-@require_permission("gold_team")
-@require_GET
-@never_cache
-def scorecard_delivery_status(request: HttpRequest, event_id: int) -> HttpResponse:
-    overview = _overview_for_event(event_id)
-    return render(request, "scoring/_scorecard_dispatch_status.html", _dispatch_context(overview))
-
-
 def _delivery_redirect(
     event_id: int | None, team_number: int | None = None, school_id: int | None = None
 ) -> HttpResponse:
@@ -164,35 +163,29 @@ def _refused_delivery(
 
 @require_permission("gold_team")
 @require_POST
-def queue_scorecard_delivery(
-    request: HttpRequest, team_number: int | None = None, school_id: int | None = None
-) -> HttpResponse:
+def queue_scorecard_delivery(request: HttpRequest) -> HttpResponse:
     form = ScorecardDispatchForm(request.POST)
-    if not form.is_valid():
-        raise BadRequest("Confirm the recipients before queuing scorecards.")
+    if request.POST.keys() - form.fields.keys() - {"csrfmiddlewaretoken"} or not form.is_valid():
+        raise BadRequest("Reload Scorecard Delivery and use the event’s Send Scorecards button.")
     event_id = form.cleaned_data["event_id"]
-    if form.cleaned_data["school_id"] is not None and form.cleaned_data["school_id"] != school_id:
-        raise BadRequest("Confirm whether to queue for one school or the whole event.")
     try:
         queued = queue_unsent(
             event_id=event_id,
             roster_token=form.cleaned_data["roster_token"],
             actor=request.user.get_username(),
             custom_message=form.cleaned_data["custom_message"],
-            team_school=(team_number, school_id) if team_number is not None and school_id is not None else None,
-            confirm_legacy=form.cleaned_data["confirm_legacy"],
         )
     except DispatchConflictError as exc:
         messages.error(request, str(exc))
-        return _refused_delivery(event_id, team_number, school_id)
+        return _refused_delivery(event_id)
     except ValidationError:
         messages.error(request, "The advisory message contains an unsupported character.")
-        return _refused_delivery(event_id, team_number, school_id)
+        return _refused_delivery(event_id)
     if queued:
         messages.success(request, f"Queued scorecard delivery for {queued} team(s).")
     else:
         messages.info(request, "No scorecards eligible for safe bulk delivery.")
-    return _delivery_redirect(event_id, team_number, school_id)
+    return _delivery_redirect(event_id)
 
 
 @require_permission("gold_team")
@@ -207,6 +200,7 @@ def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpRes
             for error in errors:
                 messages.error(request, str(error))
         return _refused_delivery(event_id, team_number, school_id)
+    form.cleaned_data.pop("address_count")
     try:
         delivery_action(team_number=team_number, actor=request.user.get_username(), **form.cleaned_data)
     except DispatchConflictError as exc:
@@ -218,10 +212,8 @@ def scorecard_delivery_action(request: HttpRequest, team_number: int) -> HttpRes
         return _refused_delivery(event_id, team_number, school_id)
     else:
         action = form.cleaned_data["action"]
-        if action in {"send", "resend"}:
-            messages.success(request, "Queued scorecard delivery.")
-        elif action == "send_current":
-            messages.success(request, "Queued the current scorecard for delivery.")
+        if action == "send_team":
+            messages.success(request, f"Queued the current scorecard for Team {team_number}.")
         elif action == "cancel_paused":
             messages.success(request, "Paused delivery canceled. No email was sent by this action.")
         elif action.startswith("reconcile_"):

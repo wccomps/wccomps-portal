@@ -1,81 +1,118 @@
 {% load cotton %}
-<div id="scorecard-delivery-status"
-     data-scorecard-overview
-     {% if overview.processing %}hx-get="{% url 'scoring:scorecard_delivery_status' overview.event.pk %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
-    <div class="status-bar d-flex flex-wrap items-center justify-between gap-10">
+<div id="scorecard-delivery-status" data-scorecard-overview>
+    {% if overview.processing %}
+        <div hidden
+             data-scorecard-poll
+             hx-get="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}"
+             hx-trigger="every 2s"
+             hx-swap="none"></div>
+    {% endif %}
+    <div class="mb-20">
+        <div data-scorecard-summary>
+            <div class="d-flex justify-between items-center flex-wrap gap-10">
+                <div class="d-flex items-center gap-10 flex-wrap">
+                    {% if overview.dispatch.paused_at %}
+                        <c-badge variant="warning">Scorecard delivery is paused.</c-badge>
+                    {% elif overview.processing %}
+                        <c-badge variant="info">Scorecard delivery in progress</c-badge>
+                    {% endif %}
+                    {% if overview.live %}
+                        <span>
+                            {{ overview.rows|length }} team{{ overview.rows|length|pluralize }},
+                            {{ address_count }} address{{ address_count|pluralize:"es" }}, {{ sent_count }} marked sent
+                        </span>
+                        {% if attention_count %}
+                            <span class="text-warning">{{ attention_count }} need{{ attention_count|pluralize:"s," }} attention</span>
+                        {% endif %}
+                    {% else %}
+                        <c-badge variant="neutral">Event closed</c-badge>
+                        {% if overview.processing %}<span>Already queued mail may still be sent.</span>{% endif %}
+                    {% endif %}
+                </div>
+                <div class="d-flex items-center flex-wrap gap-10">
+                    {% if overview.can_resume %}
+                        <c-form action="{% url 'scoring:resume_scorecard_delivery' %}"
+                                class="m-0"
+                                data-question="Resume paused deliveries to their listed addresses? This will not retry unknown submissions or canceled deliveries.">
+                            {% csrf_token %}
+                            <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
+                            <input type="hidden" name="revision" value="{{ overview.dispatch.revision }}">
+                            <input type="hidden" name="confirm" value="1">
+                            <c-button id="scorecard-resume" type="submit" variant="primary">Resume Delivery</c-button>
+                        </c-form>
+                    {% endif %}
+                    {% if can_queue %}
+                        {# The default action is GET-only: only the queue button selects a sending endpoint. #}
+                        <c-form id="scorecard-dispatch-form"
+                                action="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}"
+                                class="m-0"
+                                data-scorecard-bulk>
+                            {% csrf_token %}
+                            <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
+                            <input type="hidden" name="roster_token" value="{{ overview.roster_token }}">
+                            <c-button type="submit"
+                                      id="scorecard-send-bulk"
+                                      name="confirm"
+                                      value="1"
+                                      formaction="{% url 'scoring:queue_scorecard_delivery' %}"
+                                      variant="primary"
+                                      aria-describedby="scorecard-bulk-draft"
+                                      data-question="Send scorecards to eligible school contacts? Edited addresses and addresses with previous delivery records are skipped.{% if overview.dispatch.legacy %} Contacts with unrecorded mail could receive a second copy.{% endif %}">
+                                Send Scorecards
+                            </c-button>
+                        </c-form>
+                        <div id="scorecard-bulk-draft" class="text-warning" role="status" hidden>Save or revert address edits before sending in bulk.</div>
+                    {% endif %}
+                </div>
+            </div>
+            {% if overview.dispatch.paused_at %}
+                <div class="mt-10" role="alert">
+                    Fix the mail configuration before resuming. Cancel paused deliveries with incorrect addresses.
+                    {% if overview.resume_conflict %}
+                        Cancel paused attempts with a school contact conflict before resuming.
+                    {% elif not overview.can_resume %}
+                        Wait for in-progress submissions to settle before resuming.
+                    {% endif %}
+                </div>
+            {% endif %}
+        </div>
         {% if overview.live %}
-            <details id="scorecard-advisory" hx-preserve>
+            <details id="scorecard-advisory" class="mt-10">
                 <summary>Add an advisory message</summary>
                 <c-form_errors :form="dispatch_form" />
                 {{ dispatch_form.custom_message.as_field_group }}
             </details>
-        {% else %}
-            <p>
-                <c-badge variant="neutral">Event closed</c-badge>
-                {% if overview.processing %}Already queued mail may still be sent.{% endif %}
-            </p>
-        {% endif %}
-        {% if overview.dispatch.paused_at %}
-            <p role="alert">
-                <c-badge variant="warning">Scorecard delivery is paused.</c-badge>
-                Fix the mail configuration before resuming. Cancel paused deliveries with incorrect addresses.
-            </p>
-            {% if overview.can_resume %}
-                <c-form action="{% url 'scoring:resume_scorecard_delivery' %}"
-                        data-confirm="Resume paused deliveries to their listed addresses? This will not retry unknown submissions or canceled deliveries.">
-                    {% csrf_token %}
-                    <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
-                    <input type="hidden" name="revision" value="{{ overview.dispatch.revision }}">
-                    <input type="hidden" name="confirm" value="1">
-                    <c-button type="submit" variant="primary">Resume Delivery</c-button>
-                </c-form>
-            {% elif overview.resume_conflict %}
-                <p>Cancel paused attempts with a school contact conflict before resuming.</p>
-            {% else %}
-                <p>Wait for in-progress submissions to settle before resuming.</p>
-            {% endif %}
-        {% elif overview.processing %}
-            <p><c-badge variant="info">Scorecard delivery in progress</c-badge></p>
-        {% endif %}
-        {% if can_queue %}
-            {# The default action is GET-only: only a queue button selects a sending endpoint. #}
-            <c-form id="scorecard-dispatch-form"
-                    action="{% url 'scoring:event_scorecard_delivery' overview.event.pk %}"
-                    class="d-flex flex-wrap items-center gap-10">
-                {% csrf_token %}
-                <input type="hidden" name="confirm" value="1">
-                <input type="hidden" name="event_id" value="{{ overview.event.pk }}">
-                <input type="hidden" name="roster_token" value="{{ overview.roster_token }}">
-                {% if overview.legacy %}
-                    <div id="scorecard-legacy-consent-{{ overview.roster_token }}" hx-preserve>
-                        {{ dispatch_form.confirm_legacy.as_field_group }}
-                    </div>
-                {% endif %}
-                {% url 'scoring:queue_scorecard_delivery' as queue_url %}
-                {% include "scoring/_scorecard_queue_controls.html" %}
-            </c-form>
         {% endif %}
     </div>
-    <c-fieldset heading="Distribution Status">
-        {% if overview.rows or overview.historical_rows %}
-            <c-table id="email_preview" aria_label="Scorecard delivery by team" fixed_layout="true" widths="28% 72%">
+    <c-fieldset heading="Distribution Status" tabindex="-1" aria-label="Distribution Status">
+        <div class="px-10" data-scorecard-drafts></div>
+        <p data-scorecard-guidance class="text-muted" {% if not overview.live %}hidden{% endif %}>
+            Send and Resend use every filled address field. Clear a field to remove its address.
+        </p>
+        <div data-scorecard-distribution {% if not delivery_rows %}hidden{% endif %}>
+            <c-table id="email_preview" aria_label="Scorecard delivery by team">
                 <c-slot name="headers">
                     <tr>
-                        <c-table_header sortable="false">Team and school</c-table_header>
-                        <c-table_header sortable="false">Delivery addresses</c-table_header>
+                        <c-table_header sortable="false">Team</c-table_header>
+                        <c-table_header sortable="false">Status</c-table_header>
+                        <c-table_header sortable="false">Email 1</c-table_header>
+                        <c-table_header sortable="false">Other Emails</c-table_header>
+                        <c-table_header sortable="false">Action</c-table_header>
                     </tr>
                 </c-slot>
-                {% for row in overview.rows %}
-                    {% include "scoring/_scorecard_dispatch_row.html" %}
-                {% endfor %}
-                {% for row in overview.historical_rows %}
+                {% for row in delivery_rows %}
                     {% include "scoring/_scorecard_dispatch_row.html" %}
                 {% endfor %}
             </c-table>
-        {% elif overview.live %}
-            <p>No schools are assigned for scorecard delivery yet.</p>
-        {% else %}
-            <p>No per-address delivery history has been recorded for this event.</p>
-        {% endif %}
+        </div>
+        <div class="px-10" data-scorecard-empty>
+            {% if not delivery_rows %}
+                {% if overview.live %}
+                    <c-empty_state title="No schools assigned" />
+                {% else %}
+                    <c-empty_state title="No delivery history" />
+                {% endif %}
+            {% endif %}
+        </div>
     </c-fieldset>
 </div>

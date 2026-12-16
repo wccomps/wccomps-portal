@@ -92,6 +92,7 @@ def test_an_accepted_upload_keeps_the_files_name_and_size(gold_client, team_extr
 
     assert response.status_code == 302
     packet = Packet.objects.get()
+    assert response.url == reverse("packet_detail", args=[packet.pk])
     assert (packet.filename, packet.file_size) == ("qualifier rules.pdf", 15)
     assert packet.team_extras == {}
 

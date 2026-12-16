@@ -152,9 +152,8 @@ def test_the_printed_scorecard_and_import_preview_read_without_missing_values(
 
     for team_number in (1, 7):
         assert_readable(render_to_string("scoring/scorecard_print.html", _scorecard_context(team_number)), "print")
-    row = {"team_number": 7, "school_name": "U", "returning_events": None, "contact_email": "a@u.edu"}
-    rows = [{**row, "secondary_email": None, "notes": None}]
-    preview = {"teams_to_create": rows, "token": "t", "can_import": True, "event_label": "E", "mode_label": "Add"}
+    rows = [({"team_number": 7, "school_name": "U", "contact_email": "a@u.edu", "notes": None}, None)]
+    preview = {"teams_to_create": rows, "token": "t", "event_label": "E", "mode_label": "Add"}
     request = RequestFactory().get("/")
     request.user = admin_user
     page = render_to_string("school_info_import.html", {"preview_data": preview}, request=request)

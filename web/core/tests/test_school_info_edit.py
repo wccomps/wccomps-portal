@@ -210,7 +210,7 @@ def test_two_teams_cannot_share_a_school_with_no_open_event(client):
 
 
 def test_an_edit_with_no_open_event_then_an_import_leaves_the_list_and_the_event_in_step(client):
-    from registration.services import SchoolListRow, import_school_list
+    from registration.services import SchoolListRow, import_school_list, school_list_revision
 
     team = Team.objects.create(team_number=4, team_name="Team 04")
     other = Team.objects.create(team_number=5, team_name="Team 05")
@@ -219,7 +219,10 @@ def test_an_edit_with_no_open_event_then_an_import_leaves_the_list_and_the_event
     event = Event.objects.create(season=season, name="Inv", event_type="invitational", date=date(2026, 10, 3))
 
     import_school_list(
-        event, [SchoolListRow(team_number=5, school_name="Other College", contact_email="o@example.edu")], "gold"
+        event.pk,
+        [SchoolListRow(team_number=5, school_name="Other College", contact_email="o@example.edu")],
+        "gold",
+        reviewed_roster=school_list_revision(event),
     )
 
     live = set(SchoolInfo.objects.values_list("team", "school"))
@@ -263,12 +266,10 @@ def linked_team():
 
 def test_a_changed_name_asks_whether_it_is_a_rename_or_a_different_school(client, linked_team):
     """The page keeps what was typed, so picking an answer and saving again saves it."""
-    from core.views import SAY_RENAME_OR_NEW
-
     response = _edit(client, 4, "Other College", change="")
 
     page = response.content.decode()
-    assert SAY_RENAME_OR_NEW in page
+    assert "say whether it is a rename of the same school or a different school" in page
     assert 'value="Other College"' in page
     assert SchoolInfo.objects.get(team=linked_team).school_name == "Example University"
 
@@ -313,7 +314,6 @@ def test_a_different_school_ends_the_portal_session_before_the_password_reset(cl
     from django.db import connection
 
     from core.tests.roles import make_user
-    from core.views import RESET_TEAM_INSTEAD
 
     settings.TEAM_ACCOUNT_PATTERN = "team.{number}"
     settings.TEAM_ACCOUNT_PATH = "teams" if folder else ""
@@ -344,7 +344,7 @@ def test_a_different_school_ends_the_portal_session_before_the_password_reset(cl
     shown = [str(m) for m in get_messages(response.wsgi_request)]
     assert shown == [
         "Team 4 now holds Other College: 1 Discord member(s) unlinked, but the password reset failed: Authentik down. "
-        + RESET_TEAM_INSTEAD
+        "Use Reset Password on the Team 4 page before handing over the account."
     ]
 
 
@@ -471,16 +471,28 @@ def test_a_rename_carries_the_open_events_registrations_under_the_old_name(clien
     assert duplicate.school_name == "Example State University"
 
 
-def test_an_edit_from_a_stale_page_is_refused(client, linked_team):
-    """Another edit gave the team another school meanwhile: renaming would rename that school's record instead."""
+def test_an_edit_from_a_stale_page_is_refused_after_fixing_an_invalid_field(client, linked_team):
     info = SchoolInfo.objects.get(team=linked_team)
-    shown = (info.school_id, info.school.name_key)
+    url = reverse("school_info_edit", args=[linked_team.team_number])
+    data = {
+        "shown_school": info.school_id,
+        "shown_key": info.school.name_key,
+        "school_name": "Example State University",
+        "contact_email": "not-an-email",
+        "change": "rename",
+    }
     SchoolInfo.objects.filter(team=linked_team).update(school=School.for_name("Other College"))
 
-    response = _edit(client, 4, "Example State University", change="rename", shown=shown)
+    invalid = client.post(url, data).content.decode()
+
+    assert "Enter a valid email address." in invalid
+    assert f'name="shown_school" value="{info.school_id}"' in invalid
+    assert f'name="shown_key" value="{info.school.name_key}"' in invalid
+
+    response = client.post(url, {**data, "contact_email": "coach@example.edu"})
 
     assert "school changed since you opened this page" in response.content.decode()
-    assert dict(School.objects.values_list("name_key", "name"))["other college"] == "Other College"
+    assert SchoolInfo.objects.get(team=linked_team).school_name == "Other College"
 
 
 def test_a_first_school_for_a_team_with_linked_members_unlinks_and_resets_them(client):
@@ -515,16 +527,22 @@ def test_a_different_school_whose_sessions_stay_is_a_warning(client, linked_team
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_different_school_and_an_import_at_once_both_finish(client, event):
-    """The edit takes the school list lock before the team row's, as the import does, so the two can't deadlock."""
+def test_a_replace_waits_for_an_inflight_edit_and_refuses_the_stale_roster(client, event):
     import threading
 
     from django.db import connection
     from registration import services
-    from registration.services import SchoolListRow, import_school_list, set_team_school
+    from registration.services import (
+        ImportBlockedError,
+        SchoolListRow,
+        import_school_list,
+        school_list_revision,
+        set_team_school,
+    )
 
     team = Team.objects.create(team_number=4, team_name="Team 04")
     set_team_school(team, "Example University", contact_email="coach@example.edu")
+    reviewed = school_list_revision(event)
     real_unlink = services.unlink_teams
     real_lock = services.school_list_lock
     unlinked = threading.Event()
@@ -554,7 +572,7 @@ def test_a_different_school_and_an_import_at_once_both_finish(client, event):
         try:
             assert unlinked.wait(10)
             row = SchoolListRow(team_number=4, school_name="Third College", contact_email="c@example.edu")
-            import_school_list(event, [row], "gold")
+            import_school_list(event.pk, [row], "gold", reviewed_roster=reviewed)
         except Exception as e:  # noqa: BLE001
             errors.append(e)
         finally:
@@ -572,8 +590,10 @@ def test_a_different_school_and_an_import_at_once_both_finish(client, event):
             thread.join(30)
 
     assert not any(thread.is_alive() for thread in threads)
-    assert errors == []
-    assert SchoolInfo.objects.get(team=team).school_name == "Third College"
+    (error,) = errors
+    assert isinstance(error, ImportBlockedError)
+    assert "changed since the preview" in str(error)
+    assert SchoolInfo.objects.get(team=team).school_name == "Other College"
 
 
 def test_an_edit_from_a_page_shown_before_a_rename_is_refused(client, linked_team):
@@ -594,16 +614,46 @@ def test_the_rename_question_reads_the_school_under_the_lock(client, linked_team
     """The school read before the lock is the one the page showed; the question follows the one held now."""
     from registration import locks
 
-    from core.views import SAY_RENAME_OR_NEW
-
     real_lock = locks.school_list_lock
 
     def rename_then_lock():
         School.objects.filter(name_key="example university").update(name="Other College", name_key="other college")
         real_lock()
 
-    with patch("core.views.school_list_lock", rename_then_lock):
+    with patch("registration.services.school_list_lock", rename_then_lock):
         response = _edit(client, 4, "Other College", change="")
 
-    assert SAY_RENAME_OR_NEW not in response.content.decode()
+    assert "say whether it is a rename" not in response.content.decode()
     assert "school changed since you opened this page" in response.content.decode()
+
+
+@pytest.mark.parametrize("kind", ["ticket", "incident"])
+def test_private_records_stop_replacement_but_not_renaming(client, event, linked_team, kind):
+    from django.utils import timezone
+    from registration.services import set_team_school
+    from scoring.models import IncidentReport
+
+    from team.models import DiscordLink
+    from ticketing.models import Ticket
+
+    info = set_team_school(linked_team, "Example University", contact_email="coach@example.edu").info
+    if kind == "ticket":
+        Ticket.objects.create(team=linked_team, title="Private ticket", ticket_number="T004-001")
+    else:
+        IncidentReport.objects.create(
+            team=linked_team,
+            attack_description="Private report",
+            attack_detected_at=timezone.now(),
+            source_ip="192.0.2.1",
+        )
+
+    with patch("core.views.reset_team_credentials") as reset:
+        refused = _edit(client, 4, "Other College", change="new_school")
+        assert "has tickets or incident reports" in refused.content.decode()
+        assert event.team_assignments.get(team=linked_team).school_id == info.school_id
+        renamed = _edit(client, 4, "Example State University", change="rename")
+        reset.assert_not_called()
+
+    assert renamed.url == reverse("school_info")
+    assert event.team_assignments.get(team=linked_team).school.name == "Example State University"
+    assert DiscordLink.objects.filter(team=linked_team, is_active=True).exists()

@@ -57,9 +57,8 @@ def test_clear_with_no_open_event_keeps_every_assignment(client):
 def test_the_confirm_page_says_what_is_kept_and_removed(client):
     content = client.get(reverse("school_info_clear")).content.decode()
 
-    assert (
-        "Schools and their past-event history are kept; the open event's team assignments are removed with the list."
-    ) in content
+    assert "Schools and their past-event history are kept" in content
+    assert "removes team assignments for the open event" in content
 
 
 def test_clear_is_refused_once_packets_went_out_for_the_open_event(client):
@@ -73,15 +72,15 @@ def test_clear_is_refused_once_packets_went_out_for_the_open_event(client):
         mime_type="application/pdf",
         file_size=1,
         uploaded_by="gold",
-        status="distributing",
+        status="completed",
         event=event,
     )
 
     response = client.post(reverse("school_info_clear"))
 
     assert (
-        f"Packets have already been sent for {event}. Close it out instead (Close Out Event on the Competition "
-        "page), or change single schools on their School Info pages."
+        f"Packets have already been released for {event}. Change individual schools on School Info only for slots "
+        "without grading work, scores, tickets or incident reports."
     ) in html.unescape(response.content.decode())
     assert SchoolInfo.objects.count() == 1
     assert EventTeamAssignment.objects.count() == 2

@@ -7,15 +7,15 @@ from typing import assert_never
 
 import discord
 
-from bot.competition_actions import BroadcastState, deliver_broadcast, update_status_channel
-from bot.discord_manager import recreate_team_infrastructure, setup_team_infrastructure
+from bot.competition_actions import DiscordBroadcastState, deliver_broadcast, update_status_channel
+from bot.discord_manager import TeamInfrastructureError, delete_team_infrastructure, setup_team_infrastructure
 from bot.role_sync import competition_guild, sync_member_roles, sync_roles
 from bot.thread_creator import add_to_team_threads, ensure_ticket_thread
 from bot.ticket_dashboard import trigger_dashboard
 from bot.utils import DISCORD_MESSAGE_CHAR_LIMIT, add_fields, log_to_ops_channel, send_parts
 from core.broadcast import parse_broadcast_target
 from core.chat_notices import Card, ticket_update
-from core.heartbeat import QUEUE_DISCORD, beat, beat_for
+from core.heartbeat import QUEUE_DISCORD, beat
 from core.models import QueuedTask
 from core.queued_tasks import (
     AddUserToThread,
@@ -45,14 +45,16 @@ from ticketing.utils import relay_parts, ticket_url
 logger = logging.getLogger(__name__)
 
 
+class TeamRecreateState(StepsState, total=False):
+    gone: list[int]
+
+
 class DiscordQueueProcessor(QueueProcessor[ChatNotice | DiscordOnly]):
     backend = TaskBackend.DISCORD
     heartbeat_name = QUEUE_DISCORD
 
     def __init__(self, bot: discord.Client) -> None:
-        # on_start binds the loop's task to the heartbeat, so beat() in code a handler awaits (reconcile_teams,
-        # sync_roles) advances it too
-        super().__init__(on_start=lambda name: beat_for(name, lambda: not bot.is_closed()), on_pass=beat)
+        super().__init__(heartbeat_alive=lambda: not bot.is_closed())
         self.bot = bot
 
     def _guild(self) -> discord.Guild:
@@ -125,8 +127,6 @@ class DiscordQueueProcessor(QueueProcessor[ChatNotice | DiscordOnly]):
         await reconcile_teams(self.bot, self._guild(), payload.requested_by, payload.open_event_id, beat)
 
     async def _handle_clear_team_channels(self, payload: ClearTeamChannels) -> None:
-        from bot.discord_manager import delete_team_infrastructure
-
         number = payload.team_number
         team = await Team.objects.filter(team_number=number).afirst()
         if team is None or not team.channels_need_clearing:
@@ -136,19 +136,29 @@ class DiscordQueueProcessor(QueueProcessor[ChatNotice | DiscordOnly]):
         )
         if await Team.objects.filter(pk=team.pk, channels_need_clearing=True).aexists():
             raise RuntimeError(
-                f"Team {number}'s old Discord role or category could not be deleted. Delete them in Discord, then run "
-                f"/teams recreate for team {number}."
+                f"Team {number}'s old Discord role or category could not be deleted. Delete them in Discord, then "
+                f"go to Teams in the portal and choose Recreate Discord Channels for team {number}."
             )
 
     async def _handle_setup_team_infrastructure(
-        self, payload: SetupTeamInfrastructure, progress: TaskProgress[StepsState]
+        self, payload: SetupTeamInfrastructure, progress: TaskProgress[TeamRecreateState]
     ) -> None:
         team = await _target(Team.objects.all(), team_number=payload.team_number)
-        if payload.recreate:
-            reason = f"Team {team.team_number} infrastructure recreate"
-            await recreate_team_infrastructure(self._guild(), team, reason, bot=self.bot, progress=progress)
-        else:
-            await setup_team_infrastructure(self._guild(), team, bot=self.bot)
+        guild = self._guild()
+        if not payload.recreate:
+            await setup_team_infrastructure(guild, team, bot=self.bot)
+            return
+
+        gone = set(progress.state.get("gone", ()))
+        if not progress.state.get("done") or team.channels_need_clearing:
+            await delete_team_infrastructure(guild, team, f"Team {team.team_number} infrastructure recreate", gone=gone)
+            # The gateway may still cache deleted roles and categories on the next attempt.
+            progress.state["gone"] = sorted(gone)
+            progress.state["done"] = int(not team.channels_need_clearing)
+            await progress.saved()
+            if team.channels_need_clearing:
+                raise TeamInfrastructureError(f"Could not delete team {team.team_number}'s old role or category")
+        await setup_team_infrastructure(guild, team, bot=self.bot, gone=gone)
 
     async def _handle_log_to_channel(self, payload: LogToChannel) -> None:
         if not payload.message:
@@ -241,7 +251,7 @@ class DiscordQueueProcessor(QueueProcessor[ChatNotice | DiscordOnly]):
         return stats
 
     async def _handle_broadcast_message(
-        self, payload: BroadcastMessage, progress: TaskProgress[BroadcastState]
+        self, payload: BroadcastMessage, progress: TaskProgress[DiscordBroadcastState]
     ) -> dict[str, object]:
         if not payload.target or not payload.message:
             raise PermanentTaskError("Missing target or message in payload")

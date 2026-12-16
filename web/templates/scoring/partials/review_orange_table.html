@@ -32,7 +32,7 @@
                                     current_sort="{{ sort_by }}">
                         Points
                     </c-table_header>
-                    <c-table_header sort_field="created_at"
+                    <c-table_header sort_field="submitted_at"
                                     current_sort="{{ sort_by }}">
                         Submitted
                     </c-table_header>
@@ -55,16 +55,16 @@
                         {% endif %}
                     </td>
                     <th>
-                        <strong>#{{ check.id }}</strong>
+                        <strong>{% if check.source == "assignment" %}Assignment {% endif %}#{{ check.id }}</strong>
                     </th>
                     <td>
-                        {% if check.orange_check %}
-                            {{ check.orange_check.title }}
+                        {% if check.check_title is not None %}
+                            {{ check.check_title }}
                         {% else %}
                             <span class="text-muted">Manual</span>
                         {% endif %}
                     </td>
-                    <td>Team {{ check.team.team_number }}</td>
+                    <td>Team {{ check.team_number }}</td>
                     <td>{{ check.description|shorten:60 }}</td>
                     <td class="text-right">
                         {% if check.max_points is not None %}
@@ -74,15 +74,21 @@
                         {% endif %}
                     </td>
                     <td>
-                        {{ check.created_at|timesince }} ago
-                        <div class="text-sm text-muted">by {{ check.submitted_by.username }}</div>
+                        {% if check.submitted_at %}
+                            {{ check.submitted_at|timesince }} ago
+                        {% else %}
+                            Not recorded
+                        {% endif %}
+                        {% if check.submitted_by_name %}
+                            <div class="text-sm text-muted">by {{ check.submitted_by_name }}</div>
+                        {% endif %}
                     </td>
                     <td>
                         {% if check.is_approved %}
                             <c-badge variant="success">
                                 Approved
                             </c-badge>
-                            {% if check.approved_by %}<div class="text-sm text-muted">by {{ check.approved_by.username }}</div>{% endif %}
+                            {% if check.approved_by_name %}<div class="text-sm text-muted">by {{ check.approved_by_name }}</div>{% endif %}
                         {% else %}
                             <c-badge variant="warning">
                                 Pending
@@ -96,7 +102,7 @@
                         {% if filtered %}
                             <c-no_matches items="checks" href="{% url 'scoring:review_orange' %}" />
                         {% else %}
-                            No pending checks. All orange team checks have been approved.
+                            No pending checks.
                         {% endif %}
                     </td>
                 </tr>

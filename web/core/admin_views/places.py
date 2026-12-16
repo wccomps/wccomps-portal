@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from django.urls import reverse
-from registration.stage import Action
+from registration.stage import ACTIONS, Action
 
 from core.page_titles import PAGE_TITLES
 
@@ -75,8 +75,8 @@ class ActionPlace:
 
 # In the order of an event (Action's order)
 PLACES: dict[Action, ActionPlace] = {
-    Action.IMPORT: ActionPlace("Import the school list", Kind.ELSEWHERE, "school_info_import"),
-    Action.SEND_PACKETS: ActionPlace("Send packets", Kind.ELSEWHERE, "packets_list"),
+    Action.IMPORT: ActionPlace(ACTIONS[Action.IMPORT].link_label, Kind.ELSEWHERE, "registration_season_list"),
+    Action.SEND_PACKETS: ActionPlace(ACTIONS[Action.SEND_PACKETS].link_label, Kind.ELSEWHERE, "packets_list"),
     Action.START: ActionPlace(
         "Check readiness and start the competition", Kind.HERE, Anchor.CONTROLS, Section.READINESS
     ),

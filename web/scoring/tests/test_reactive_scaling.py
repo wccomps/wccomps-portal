@@ -20,13 +20,8 @@ def test_no_stored_modifier_fields() -> None:
 def test_modifiers_derived_from_weights_and_maxes() -> None:
     # Equal weight share and equal max → equal modifiers; the max sets the scale.
     OrangeCheck.objects.create(title="Orange", max_points=500)
-    t = ScoringTemplate.objects.create(
-        service_weight=Decimal("40"),
-        inject_weight=Decimal("40"),
-        orange_weight=Decimal("20"),
-        service_max=Decimal("1000"),
-        inject_max=Decimal("1000"),
-    )
+    ScoringTemplate.objects.update(service_max=Decimal("1000"), inject_max=Decimal("1000"))
+    t = ScoringTemplate.objects.get()
     service_mod, inject_mod, orange_mod = _get_modifiers(t)
     # Each category's scaled maximum is proportional to its weight.
     assert service_mod * t.service_max == inject_mod * t.inject_max  # equal weight -> equal share

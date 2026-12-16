@@ -1,5 +1,4 @@
-"""The public register page renders its fields from RegistrationForm: labels, help text and errors come from the form,
-with the ids the widgets' aria-describedby names, while the edit page keeps the portal's form rows."""
+"""The public registration form links errors to fields and keeps event choices after a failed submission."""
 
 import re
 
@@ -65,13 +64,10 @@ def test_every_error_of_a_field_shows(event, monkeypatch):
     assert "Second problem." in error
 
 
-def test_the_events_label_and_help_come_from_the_form(event, monkeypatch):
+def test_the_events_legend_uses_the_form_label(event, monkeypatch):
     monkeypatch.setattr(RegistrationForm.base_fields["events"], "label", "Example events label")
-    html = _page()
 
-    fieldset = _tag(html, r"<fieldset[^>]*>\s*<legend[^>]*>[^<]*Example events label")
-    assert "id_events_helptext" not in fieldset
-    assert "Select all events your team plans" not in html
+    assert "Example events label" in _tag(_page(), r"<legend[^>]*>[^<]*</legend>")
 
 
 def test_with_nothing_open_the_page_says_so_in_place_of_the_form(season):
@@ -80,16 +76,15 @@ def test_with_nothing_open_the_page_says_so_in_place_of_the_form(season):
 
     assert message == "No events are open for registration right now. Check back later."
     assert html.count(message) == 1
-    assert "Registration Open" not in html
     assert 'type="submit"' not in html
     assert "<fieldset" not in html
     assert 'name="school_name"' not in html
 
 
-def test_with_events_open_the_page_says_registration_is_open(event):
+def test_with_events_open_the_page_offers_registration(event):
     html = _page()
 
-    assert "Registration Open" in html
+    assert 'name="school_name"' in html
     assert 'type="submit"' in html
     assert "No events are open" not in html
 
@@ -106,27 +101,26 @@ def test_the_region_rule_shows_beside_the_events(season, event):
 
 
 def _summary(html: str) -> str:
-    return _tag(html, r'(?s)<div[^>]*class="[^"]*error-summary[^"]*"[^>]*>.*?</div>')
+    return _tag(html, r'(?s)<div[^>]*role="alert"[^>]*>.*?</div>')
 
 
-def test_a_failed_submit_lists_its_errors_at_the_top_linking_to_each_field(event):
+def test_a_failed_submit_links_from_the_error_summary_to_invalid_fields(event):
     html = _page({"captain_email": "not-an-email"})
     summary = _summary(html)
 
-    assert 'role="alert"' in _tag(summary, r"<div[^>]*>")
     assert html.index('role="alert"') < html.index('name="school_name"')
-    assert re.search(r'<a href="#id_captain_email">[^<]*Enter a valid email address.</a>', summary)
-    assert 'href="#id_school_name"' in summary
-    assert 'href="#id_events_0"' in summary
-    assert '<a href="#id_events_0">Select at least one event.</a>' in summary
-    assert '<a href="#id_agree_to_rules">Agree to the competition rules to register.</a>' in summary
+    for target in ("id_captain_email", "id_school_name", "id_events_0", "id_agree_to_rules"):
+        assert f'href="#{target}"' in summary
+        assert f'id="{target}"' in html
+    assert "Select at least one event." in html
+    assert "Agree to the competition rules to register." in html
 
 
 def test_the_summary_tells_apart_fields_that_share_a_label(event):
     summary = _summary(_page({}))
 
-    assert "Captain email: This field is required." in summary
-    assert "Coach email: This field is required." in summary
+    assert '<a href="#id_captain_email">Captain email</a>' in summary
+    assert '<a href="#id_coach_email">Coach email</a>' in summary
 
 
 def test_the_summary_holds_the_forms_own_errors(event, monkeypatch):
@@ -146,22 +140,19 @@ def test_a_failed_submit_starts_the_title_with_error(event):
     assert 'role="alert"' not in _page()
 
 
-def test_required_marks_are_hidden_from_screen_readers_and_explained(event):
-    """An input's required attribute announces it; the events group has none, so its legend says it in words."""
+def test_required_fields_are_marked_and_the_events_legend_says_to_select_at_least_one(event):
     html = _page()
 
-    marks = re.findall(r'<span class="required"[^>]*>\*</span>', html)
-    assert marks
-    assert all('aria-hidden="true"' in mark for mark in marks)
-    legend = _tag(html, r"(?s)<legend>.*?</legend>")
-    assert '<span class="visually-hidden">required</span>' in legend
-    assert re.search(r'<p class="required-note">\s*<span class="required"[^>]*>\*</span>\s*required\s*</p>', html)
+    assert "required" in _tag(html, r'<input[^>]*name="captain_phone"[^>]*>')
+    assert "required" not in _tag(html, r'<input[^>]*name="coach_phone"[^>]*>')
+    assert "select at least one" in _tag(html, r"<legend[^>]*>[^<]*</legend>")
+    assert "indicates a required field" in html
 
 
-def test_open_events_are_card_checkboxes_that_keep_a_tick(event):
+def test_open_events_keep_the_tick_and_show_the_date(event):
     html = _page({"events": [str(event.pk)]})
 
-    card = _tag(html, r"(?s)<label class=\"checkbox-item\"[^>]*>.*?</label>")
+    card = _tag(html, r'(?s)<label for="id_events_0">.*?</label>')
     assert re.search(rf'<input type="checkbox" name="events" value="{event.pk}"[^>]*checked', card)
-    assert ">Invitational 1<" in card
+    assert "Invitational 1" in card
     assert "January 15, 2026" in card

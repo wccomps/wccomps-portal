@@ -4,13 +4,13 @@
     Manage Checks - Orange Team
 {% endblock orange_title %}
 {% block orange_content %}
-    <c-page_header title="Manage Checks" subtitle="Coverage and volunteers" />
-    <c-module title="Checks" filtered="true">
+    <c-page_header title="Manage Checks" />
+    <c-module filtered="true">
         <c-slot name="toolbar">
-            <c-link href="{% url 'orange_team:check_create' %}" variant="add">Create Check</c-link>
+            <c-link href="{% url 'orange_team:check_create' %}" variant="primary">Create Check</c-link>
             <c-form action="{% url 'orange_team:auto_assign_all' %}" class="d-inline">
                 {% csrf_token %}
-                <c-button type="submit" variant="primary">
+                <c-button type="submit" variant="secondary">
                     Auto-assign all
                 </c-button>
             </c-form>

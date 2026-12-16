@@ -34,7 +34,7 @@ function readinessMixin(url) {
             this.readinessDone = false;
             this.readinessSummary = '';
             try {
-                await wcStream(
+                const result = await wcStream(
                     url,
                     { action: 'readiness_check' },
                     (msg) => {
@@ -53,12 +53,10 @@ function readinessMixin(url) {
                             fixKey: act ? (act.key || '') : '',
                         });
                     },
-                    (msg) => {
-                        this.readinessSummary = msg.message;
-                        this.readinessSuccess = msg.success;
-                        this.readinessDone = true;
-                    },
                 );
+                this.readinessSummary = result.message;
+                this.readinessSuccess = result.success;
+                this.readinessDone = true;
             } catch (e) {
                 this.message = 'Readiness check failed: ' + e.message;
                 this.messageType = 'error';

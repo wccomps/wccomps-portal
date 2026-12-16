@@ -1,33 +1,26 @@
-{% load cotton %}
-<details data-scorecard-controls>
-    {% if recipient.address_conflict %}
-        <summary id="{{ field_id }}-summary" aria-label="Edit conflicting address {{ recipient.address }}">Edit conflicting address</summary>
-    {% elif recipient %}
-        <summary id="{{ field_id }}-summary" aria-label="Edit address {{ recipient.address }}">Edit address</summary>
-    {% else %}
-        <summary id="{{ field_id }}-summary">Add a delivery address</summary>
-    {% endif %}
-    <c-form action="{{ address_action_url }}" class="m-0">
-        {% csrf_token %}
-        {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
-        <c-form_field label="{{ address_label }}"
-                      id="{{ field_id }}"
-                      help_text="Saving applies only to scorecard delivery for this school at this event. It does not send mail or change registration contacts.">
-            <input type="email" id="{{ field_id }}" name="address" value="{{ recipient.address|default:'' }}" maxlength="254" required {% if not recipient %}hx-preserve{% endif %}>
-        </c-form_field>
-        {% if recipient %}
-            <c-button type="submit" name="action" value="edit">Save Address</c-button>
-        {% else %}
-            <c-button type="submit" variant="primary" name="action" value="add">Add Address</c-button>
+{% if recipient or overview.live and row.can_edit %}
+    <div {% if recipient %}role="group" aria-label="{{ recipient.address }}"{% endif %}
+         {% if spaced %}class="mt-10"{% endif %}>
+        {% if ordinal and overview.live and row.can_edit %}
+            <input type="text"
+                   inputmode="email"
+                   id="{{ team_form_id }}-email-{{ ordinal }}"
+                   name="addresses"
+                   form="{{ team_form_id }}"
+                   value="{{ recipient.address|default:'' }}"
+                   aria-label="Email {{ ordinal }} for Team {{ row.team_number|stringformat:'02d' }}"
+                   maxlength="254"
+                   autocomplete="off">
+        {% elif recipient %}
+            <div>{{ recipient.address }}</div>
         {% endif %}
-    </c-form>
-    {% if recipient %}
-        <c-form action="{{ address_action_url }}"
-                class="m-0"
-                data-confirm="Remove {{ recipient.address }} from future scorecard mail? Its history will be kept.">
-            {% csrf_token %}
-            {% include "scoring/_scorecard_action_fields.html" with token=row.edit_token %}
-            <c-button type="submit" name="action" value="remove" aria-label="Remove {{ recipient.address }}">Remove</c-button>
-        </c-form>
-    {% endif %}
-</details>
+        {% if recipient %}
+            {% if ordinal and overview.live and row.can_edit %}
+                <div data-scorecard-original hidden class="text-sm text-muted">Status for {{ recipient.address }}</div>
+            {% endif %}
+            {% include "scoring/_scorecard_recipient_status.html" %}
+            {% include "scoring/_scorecard_recipient_actions.html" %}
+            {% include "scoring/_scorecard_recipient_history.html" %}
+        {% endif %}
+    </div>
+{% endif %}

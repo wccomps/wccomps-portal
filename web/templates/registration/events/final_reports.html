@@ -8,16 +8,16 @@
                    subtitle="{{ event.name }}"
                    parent_url="{% url 'registration_event_detail' event_id=event.pk %}"
                    parent_label="Event" />
-    <c-module>
-        <p>Choose the school whose final PDF you want to share. Confirm that it played using a source other than its score or rank.</p>
+    {% if results %}
+        <p>Choose a school. Before sharing its PDF, verify that it played using a source other than its score or rank.</p>
         <ul>
             {% for result in results %}
                 <li>
                     <a href="{% url 'registration_final_report_manage' event_id=event.pk result_id=result.pk %}">{{ result.school.name }} (original Team {{ result.team_number }})</a>
                 </li>
-            {% empty %}
-                <li>No frozen school results are available.</li>
             {% endfor %}
         </ul>
-    </c-module>
+    {% else %}
+        <p>No frozen school results are available.</p>
+    {% endif %}
 {% endblock registration_content %}

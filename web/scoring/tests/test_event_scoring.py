@@ -409,16 +409,7 @@ class TestScorecardScalingContext:
     """Tests for scaling context footnote on scorecard."""
 
     def test_scorecard_shows_scaling_weights(self, gold_team_user, teams, scores):
-        from scoring.models import ScoringTemplate
-
         OrangeCheck.objects.create(title="Orange", max_points=160)
-        ScoringTemplate.objects.create(
-            service_weight=Decimal("40"),
-            inject_weight=Decimal("40"),
-            orange_weight=Decimal("20"),
-            service_max=Decimal("11454"),
-            inject_max=Decimal("3060"),
-        )
 
         client = Client()
         client.force_login(gold_team_user)

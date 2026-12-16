@@ -26,13 +26,11 @@ def test_sync_roles_404_when_off(admin_client, discord_off):
     assert not QueuedTask.objects.exists()
 
 
-def test_recreate_actions_404_when_off(admin_client, discord_off, team):
-    url = reverse("admin_team_action", args=[team.team_number])
-    assert admin_client.post(url, {"action": "recreate_channels"}).status_code == 404
-    bulk = admin_client.post(
-        reverse("admin_teams_bulk_action"), {"action": "recreate", "team_numbers": str(team.team_number)}
-    )
-    assert bulk.status_code == 404
+def test_recreate_action_404_when_off(admin_client, discord_off, team):
+    detail = reverse("admin_team_action", args=[team.team_number])
+    bulk = reverse("admin_teams_bulk_action")
+    assert admin_client.post(detail, {"action": "recreate_channels"}).status_code == 404
+    assert admin_client.post(bulk, {"action": "recreate", "team_numbers": str(team.team_number)}).status_code == 404
     assert not QueuedTask.objects.exists()
 
 
@@ -64,7 +62,7 @@ def test_team_pages_hide_discord_bits_when_off(admin_client, discord_off, team):
     assert 'value="recreate"' not in teams
     assert 'name="discord"' not in teams
     detail = admin_client.get(reverse("admin_team_detail", args=[team.team_number])).content.decode()
-    assert "recreate_channels" not in detail
+    assert "Recreate Discord Channels" not in detail
     assert "Linked Members" not in detail
 
 
@@ -72,5 +70,5 @@ def test_team_pages_show_discord_bits_when_on(admin_client, team):
     teams = admin_client.get(reverse("admin_teams")).content.decode()
     assert 'value="recreate"' in teams
     detail = admin_client.get(reverse("admin_team_detail", args=[team.team_number])).content.decode()
-    assert "recreate_channels" in detail
+    assert "Recreate Discord Channels" in detail
     assert "Linked Members" in detail

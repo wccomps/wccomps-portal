@@ -1,4 +1,4 @@
-"""Tests for school email property extraction on Team and SchoolInfo."""
+"""School contact addresses exclude blanks."""
 
 import pytest
 from registration.models import School
@@ -17,7 +17,6 @@ def test_school_info_emails_both():
         secondary_email="secondary@example.edu",
     )
     assert info.emails == ["primary@example.edu", "secondary@example.edu"]
-    assert team.school_emails == ["primary@example.edu", "secondary@example.edu"]
 
 
 def test_school_info_emails_primary_only():
@@ -29,9 +28,3 @@ def test_school_info_emails_primary_only():
         secondary_email="",
     )
     assert info.emails == ["primary@example.edu"]
-    assert team.school_emails == ["primary@example.edu"]
-
-
-def test_team_without_school_info():
-    team = Team.objects.create(team_number=3, team_name="Team 03")
-    assert team.school_emails == []

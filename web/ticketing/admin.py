@@ -6,16 +6,13 @@ from django.utils import timezone
 from registration.locks import SCHOOL_LIST_BUSY, try_school_list_read_lock
 from registration.models import Event
 
-from core.admin import PortalModelAdmin, PortalTabularInline
+from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 from team.models import Team
 
-from .forms import TicketCategoryForm
-from .lifecycle import unassigned_charge_problem
 from .models import (
     CommentRateLimit,
     Ticket,
     TicketAttachment,
-    TicketCategory,
     TicketComment,
     TicketHistory,
 )
@@ -38,57 +35,20 @@ class TicketCommentInline(PortalTabularInline[TicketComment, Ticket]):
     fields = ["author", "comment_text", "posted_at"]
 
 
-class TicketHistoryInline(PortalTabularInline[TicketHistory, Ticket]):
+class TicketHistoryInline(InspectionOnly[Ticket], PortalTabularInline[TicketHistory, Ticket]):
     model = TicketHistory
     extra = 0
     readonly_fields = ["timestamp", "action", "actor"]
     fields = ["action", "actor", "details", "timestamp"]
 
 
-@admin.register(TicketCategory)
-class TicketCategoryAdmin(PortalModelAdmin[TicketCategory]):
-    form = TicketCategoryForm
-    list_display = ["display_name", "points", "get_steps_count", "variable_points", "user_creatable", "sort_order"]
-    list_filter = ["variable_points", "user_creatable"]
-    ordering = ["sort_order", "display_name"]
-    fieldsets = (
-        (None, {"fields": ("display_name", "points", "playbook", "sort_order")}),
-        (
-            "Ticket Fields",
-            {
-                "fields": ("required_fields", "optional_fields"),
-            },
-        ),
-        (
-            "Variable Points",
-            {
-                "fields": (
-                    "variable_points",
-                    "variable_cost_note",
-                    "min_points",
-                    "max_points",
-                ),
-                "description": "Configure when point costs vary per ticket.",
-            },
-        ),
-        ("Visibility", {"fields": ("user_creatable",)}),
-    )
-
-    @admin.display(description="Playbook")
-    def get_steps_count(self, obj: TicketCategory) -> str:
-        count = len(obj.steps)
-        return f"{count} step{'s' if count != 1 else ''}" if count else "No steps"
-
-
 class _TicketAdminForm(forms.ModelForm[Ticket]):
     def clean(self) -> dict[str, object]:
         cleaned = super().clean() or {}
-        if self.instance._state.adding:
-            return cleaned
         if not try_school_list_read_lock():
             raise forms.ValidationError(SCHOOL_LIST_BUSY)
 
-        # The admin wraps the POST in a transaction. Use the approval that won the row lock, not the form's copy.
+        # The admin wraps the POST in a transaction. Keep concurrent lifecycle changes intact.
         try:
             self.instance.refresh_from_db(from_queryset=Ticket.objects.select_for_update())
         except Ticket.DoesNotExist:
@@ -96,17 +56,11 @@ class _TicketAdminForm(forms.ModelForm[Ticket]):
         team = cleaned.get("team")
         if not isinstance(team, Team):
             return cleaned
-        if team.pk != self.instance.team_id and Event.objects.with_locked_roster().filter(is_active=True).exists():
-            self.add_error("team", "This ticket's team cannot be changed after the event roster is locked.")
-            return cleaned
-        points = cleaned.get("points_charged")
-        if (
-            self.instance.is_approved
-            and points
-            and points != self.instance.points_charged
-            and (problem := unassigned_charge_problem(team.pk, self.instance.ticket_number))
-        ):
-            raise forms.ValidationError(problem)
+        if team.pk != self.instance.team_id:
+            if self.instance.is_approved and self.instance.points_charged:
+                self.add_error("team", "A ticket with an approved charge cannot be moved to another team.")
+            elif Event.objects.with_locked_roster().filter(is_active=True).exists():
+                self.add_error("team", "This ticket's team cannot be changed after the event roster is locked.")
         return cleaned
 
 
@@ -125,15 +79,28 @@ class TicketAdmin(PortalModelAdmin[Ticket]):
     list_filter = ["status", "category", "team"]
     search_fields = ["ticket_number", "title", "hostname", "service_name"]
     ordering = ["-created_at"]
-    readonly_fields = ["created_at", "updated_at"]
+    readonly_fields = [
+        "ticket_number",
+        "category",
+        "status",
+        "assigned_to",
+        "assigned_at",
+        "resolved_by",
+        "resolved_at",
+        "resolution_notes",
+        "points_charged",
+        "thread_archive_scheduled_at",
+        "created_at",
+        "updated_at",
+    ]
     inlines = [TicketAttachmentInline, TicketCommentInline, TicketHistoryInline]
     actions = ["export_as_csv"]
 
-    def get_readonly_fields(self, request: HttpRequest, obj: Ticket | None = None) -> list[str]:
-        """Make ticket_number read-only on existing tickets."""
-        if obj:
-            return [*self.readonly_fields, "ticket_number"]
-        return list(self.readonly_fields)
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        return False
+
+    def has_delete_permission(self, request: HttpRequest, obj: Ticket | None = None) -> bool:
+        return False
 
     fieldsets = (
         ("Identity", {"fields": ("ticket_number", "team", "status")}),
@@ -182,20 +149,13 @@ class TicketAdmin(PortalModelAdmin[Ticket]):
         ("Audit", {"fields": ("created_at", "updated_at")}),
     )
 
-    def save_model(self, request: HttpRequest, obj: Ticket, form: object, change: bool) -> None:
-        """Auto-generate ticket number for new tickets created via admin."""
-        if not change and not obj.ticket_number:
-            from django.db.models import F
-
-            team = Team.objects.select_for_update().get(pk=obj.team_id)
-            team.ticket_counter = F("ticket_counter") + 1
-            team.save(update_fields=["ticket_counter"])
-            team.refresh_from_db()
-            obj.ticket_number = f"T{team.team_number:03d}-{team.ticket_counter:03d}"
-        if change and "discord_thread_id" in getattr(form, "changed_data", ()):
-            # The recorded ticket message was in the old thread
+    def save_model(self, request: HttpRequest, obj: Ticket, form: forms.ModelForm[Ticket], change: bool) -> None:
+        fields = [*form.changed_data, "updated_at"]
+        if "discord_thread_id" in fields:
+            # The recorded ticket message was in the old thread.
             obj.discord_ticket_message_id = None
-        super().save_model(request, obj, form, change)
+            fields.append("discord_ticket_message_id")
+        obj.save(update_fields=fields)
 
     @admin.action(description="Export selected tickets as CSV")
     def export_as_csv(self, request: HttpRequest, queryset: QuerySet[Ticket]) -> HttpResponse:
@@ -272,7 +232,7 @@ class TicketCommentAdmin(PortalModelAdmin[TicketComment]):
 
 
 @admin.register(TicketHistory)
-class TicketHistoryAdmin(PortalModelAdmin[TicketHistory]):
+class TicketHistoryAdmin(InspectionOnly[TicketHistory], PortalModelAdmin[TicketHistory]):
     list_display = ["ticket", "action", "actor", "timestamp"]
     list_filter = ["action", "timestamp"]
     search_fields = ["ticket__ticket_number"]

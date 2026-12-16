@@ -90,9 +90,11 @@ async def test_the_recorded_hash_is_the_tree_the_cogs_registered(db: Any, settin
     assert stored.value == _hash(_tree_with("Ping"), 1, 0)
 
 
-async def test_each_guild_gets_its_commands(db: Any, settings: Any) -> None:
+async def test_each_guild_gets_its_commands_after_a_removal(db: Any, settings: Any) -> None:
     settings.COMPETITION_GUILD_ID = 1
     settings.VOLUNTEER_GUILD_ID = 2
+    previous = _tree_with("Ping", "ping", "link", "retired")
+    await BotState.objects.acreate(key="command_hash", value=_hash(previous, 1, 2))
     bot = PortalBot()
     synced: dict[int | None, list[str]] = {}
 

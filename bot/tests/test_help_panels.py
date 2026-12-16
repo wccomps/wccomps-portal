@@ -126,6 +126,16 @@ async def test_help_panel_ticket_queues_its_thread_and_the_queue_makes_it(
     dashboard.assert_called()
 
 
+async def test_incident_command_links_to_the_form_privately(
+    mock_bot: Any, mock_interaction: Any, settings: Any
+) -> None:
+    settings.BASE_URL = "https://portal.example.test/"
+    await HelpPanelsCog.incident_report.callback(HelpPanelsCog(mock_bot), mock_interaction)
+    reply = mock_interaction.response.send_message.await_args
+    assert "](https://portal.example.test/scoring/incident/submit/)" in reply.args[0]
+    assert reply.kwargs["ephemeral"]
+
+
 async def test_post_ticket_panel_lists_categories(
     categories: tuple[TicketCategory, TicketCategory], mock_bot: Any
 ) -> None:

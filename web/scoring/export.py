@@ -13,6 +13,7 @@ from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.text import slugify
 from django_stubs_ext import WithAnnotations
+from orange_team.models import OrangeAssignment
 
 from core.csv_export import csv_writer
 from ticketing.chat_comments import comment_origin
@@ -25,6 +26,7 @@ from .models import (
     OrangeTeamScore,
     RedTeamScore,
 )
+from .orange_scores import OrangeScoreRow, orange_score_rows
 from .snapshot import FinalScore
 
 
@@ -105,10 +107,10 @@ def _fetch_incidents() -> list[IncidentReport]:
     )
 
 
-def _fetch_orange_adjustments() -> list[OrangeTeamScore]:
+def _fetch_orange_scores() -> list[OrangeScoreRow]:
     return list(
-        OrangeTeamScore.objects.select_related("team", "submitted_by", "approved_by", "orange_check").order_by(
-            "-created_at"
+        orange_score_rows(OrangeTeamScore.objects.all(), OrangeAssignment.objects.published()).order_by(
+            "-created_at", "source", "id"
         )
     )
 
@@ -267,22 +269,23 @@ DATASETS: dict[str, ExportableDataset] = {
         ],
         _fetch_incidents,
     ),
-    "orange_adjustments": Dataset[OrangeTeamScore](
+    "orange_adjustments": Dataset[OrangeScoreRow](
         "orange_checks",
         [
-            Column("ID", "id", lambda b: b.id),
-            Column("Team", "team", lambda b: b.team.team_name),
-            Column(None, "team_number", lambda b: b.team.team_number),
-            Column("Description", "description", lambda b: b.description),
-            Column("Max Points", "max_points", lambda b: b.max_points),
-            Column("Points Awarded", "points_awarded", lambda b: b.points_awarded),
-            Column("Approved", "is_approved", lambda b: b.is_approved),
-            Column("Approved By", "approved_by", lambda b: b.approved_by.username if b.approved_by else None),
-            Column("Approved At", "approved_at", lambda b: b.approved_at.isoformat() if b.approved_at else None),
-            Column("Submitted By", "submitted_by", lambda b: b.submitted_by.username if b.submitted_by else None),
-            Column("Created At", "created_at", lambda b: b.created_at.isoformat()),
+            Column("ID", "id", lambda b: b["id"]),
+            Column("Team", "team", lambda b: b["team_name"]),
+            Column(None, "team_number", lambda b: b["team_number"]),
+            Column("Description", "description", lambda b: b["description"]),
+            Column("Max Points", "max_points", lambda b: b["max_points"]),
+            Column("Points Awarded", "points_awarded", lambda b: b["points_awarded"]),
+            Column("Approved", "is_approved", lambda b: b["is_approved"]),
+            Column("Approved By", "approved_by", lambda b: b["approved_by_name"]),
+            Column("Approved At", "approved_at", lambda b: dt.isoformat() if (dt := b["approved_at"]) else None),
+            Column("Submitted By", "submitted_by", lambda b: b["submitted_by_name"]),
+            Column("Created At", "created_at", lambda b: b["created_at"].isoformat()),
+            Column("Source", "source", lambda b: b["source"]),
         ],
-        _fetch_orange_adjustments,
+        _fetch_orange_scores,
     ),
     "inject_grades": _INJECT_GRADES,
     "final_scores": FINAL_SCORES,

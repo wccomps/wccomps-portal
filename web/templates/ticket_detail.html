@@ -11,35 +11,29 @@
                        x-data="ticketListLink"
                        parent_label="Tickets" />
         <c-module>
-            <div class="status-bar">
+            <div class="mb-10">
                 <div class="d-flex items-center gap-10 flex-wrap">
-                    {# djlint:off #}
-                <c-badge variant="{{ ticket.status|badge_variant:'ticket' }}">{{ status_display }}</c-badge>
-                    {# djlint:on #}
-                    {% if is_ops %}
-                        {% if actions.recategorize %}
-                            <c-form action="{% url 'ticket_change_category' ticket.ticket_number %}"
-                                    class="d-inline-block m-0"
-                                    x-data="categoryChanger"
-                                    data-initial-cat="{{ ticket.category_id }}"
-                                    data-confirm="Change category? This may change points charged.">
-                                {% csrf_token %}
-                                <select name="new_category"
-                                        :value="newCat"
-                                        @change="onCatChange"
-                                        aria-label="Change ticket category"
-                                        class="py-5 px-10">
-                                    {% for cat in categories %}
-                                        <option value="{{ cat.id }}"
-                                                {% if cat.id == ticket.category_id %}selected{% endif %}>
-                                            {{ cat.display_name }} ({{ cat.points }}pt)
-                                        </option>
-                                    {% endfor %}
-                                </select>
-                            </c-form>
-                        {% else %}
-                            <span>{{ category_name }}</span>
-                        {% endif %}
+                    <c-badge variant="{{ ticket.status|badge_variant:'ticket' }}">{{ status_display }}</c-badge>
+                    {% if is_ops and actions.recategorize %}
+                        <c-form action="{% url 'ticket_change_category' ticket.ticket_number %}"
+                                class="m-0"
+                                x-data="categoryChanger"
+                                data-initial-cat="{{ ticket.category_id }}"
+                                data-confirm="Change category? This may change points charged.">
+                            {% csrf_token %}
+                            <select name="new_category"
+                                    :value="newCat"
+                                    @change="onCatChange"
+                                    aria-label="Change ticket category"
+                                    class="py-5 px-10">
+                                {% for cat in categories %}
+                                    <option value="{{ cat.id }}"
+                                            {% if cat.id == ticket.category_id %}selected{% endif %}>
+                                        {{ cat.display_name }} ({{ cat.points }}pt)
+                                    </option>
+                                {% endfor %}
+                            </select>
+                        </c-form>
                     {% else %}
                         <span>{{ category_name }}</span>
                     {% endif %}
@@ -99,6 +93,31 @@
                     </div>
                 {% endif %}
             </div>
+            <c-detail_grid>
+                {% if ticket.description %}<c-detail_row label="Description">{{ ticket.description }}</c-detail_row>{% endif %}
+                <c-detail_row label="Created">
+                    {{ ticket.created_at|timesince }} ago
+                </c-detail_row>
+                {% if ticket.resolved_at %}
+                    <c-detail_row label="Resolved">
+                        {{ ticket.resolved_at|timesince }} ago
+                    </c-detail_row>
+                {% endif %}
+                {% if ticket.resolution_notes %}
+                    <c-detail_row label="Resolution Notes">
+                        {{ ticket.resolution_notes }}
+                    </c-detail_row>
+                {% endif %}
+            </c-detail_grid>
+            {% if is_ops and playbook_steps %}
+                <c-fieldset heading="Response Playbook">
+                    <ol class="playbook-steps">
+                        {% for step in playbook_steps %}
+                            <li>{{ step }}</li>
+                        {% endfor %}
+                    </ol>
+                </c-fieldset>
+            {% endif %}
             {% if is_ops and is_box_reset %}
                 <c-fieldset heading="Box Reset" collapsible="true" collapsed="false">
                     <div x-data="boxReset" class="p-10">
@@ -116,50 +135,38 @@
             {% endif %}
             {% if is_ops and ticket.status == "claimed" %}
                 {% if actions.resolve %}
-                    <c-fieldset heading="{% if is_box_reset %}Resolve Ticket Manually{% else %}Resolve Ticket{% endif %}">
+                    <c-fieldset heading="Resolution">
                         <c-form action="{% url 'ticket_resolve' ticket.ticket_number %}" class="p-10">
                             {% csrf_token %}
                             {% if is_box_reset %}
                                 <p class="help mb-10">
-                                    Closes this ticket without running an automated reset above (for example, after resetting the host manually in Proxmox).
+                                    Resolving manually closes the ticket without resetting the box.
                                 </p>
                             {% endif %}
                             <div class="mb-15">
-                                <div class="mb-15">
-                                    <label for="resolution_notes"
-                                           class="font-semibold text-sm d-block mb-5">Resolution Notes:</label>
+                                <c-form_field label="Resolution Notes" id="resolution_notes" required="true">
                                     <textarea name="resolution_notes"
                                               id="resolution_notes"
                                               rows="3"
-                                              placeholder="Describe what was done to resolve this ticket..."
                                               required
                                               class="w-full"></textarea>
-                                </div>
-                                <div>
-                                    <label for="points_override" class="font-semibold text-sm d-block mb-5">
-                                        {% if variable_points %}
-                                            Points:
-                                        {% else %}
-                                            Points Override:
-                                        {% endif %}
-                                    </label>
+                                </c-form_field>
+                                <c-form_field label="{% if variable_points %}Points{% else %}Points Override{% endif %}"
+                                              id="points_override"
+                                              required="{% if variable_points %}true{% else %}false{% endif %}">
                                     <input type="number"
                                            name="points_override"
                                            id="points_override"
-                                           placeholder="{% if variable_points %}Enter points{% else %}{{ ticket.points_charged }}pt default{% endif %}"
+                                           {% if not variable_points %}placeholder="{{ ticket.points_charged }}pt default"{% endif %}
                                            {% if variable_points %}required{% endif %}
                                            min="0"
                                            class="w-full">
-                                </div>
+                                </c-form_field>
                             </div>
                             {% if is_box_reset %}
-                                <c-button type="submit" variant="default">
-                                    Resolve Ticket Manually
-                                </c-button>
+                                <c-button type="submit" variant="secondary">Resolve Ticket Manually</c-button>
                             {% else %}
-                                <c-button type="submit" variant="primary">
-                                    Resolve Ticket
-                                </c-button>
+                                <c-button type="submit" variant="primary">Resolve Ticket</c-button>
                             {% endif %}
                         </c-form>
                     </c-fieldset>
@@ -169,35 +176,8 @@
                     </p>
                 {% endif %}
             {% endif %}
-            {% if is_ops and playbook_steps %}
-                <c-fieldset heading="Response Playbook">
-                    <ol class="playbook-steps">
-                        {% for step in playbook_steps %}
-                            <li>{{ step }}</li>
-                        {% endfor %}
-                    </ol>
-                </c-fieldset>
-            {% endif %}
-            <c-fieldset heading="Ticket Information">
-                <c-detail_grid>
-                    {% if ticket.description %}<c-detail_row label="Description">{{ ticket.description }}</c-detail_row>{% endif %}
-                    <c-detail_row label="Created">
-                        {{ ticket.created_at|timesince }} ago
-                    </c-detail_row>
-                    {% if ticket.resolved_at %}
-                        <c-detail_row label="Resolved">
-                            {{ ticket.resolved_at|timesince }} ago
-                        </c-detail_row>
-                    {% endif %}
-                    {% if ticket.resolution_notes %}
-                        <c-detail_row label="Resolution Notes">
-                            {{ ticket.resolution_notes }}
-                        </c-detail_row>
-                    {% endif %}
-                </c-detail_grid>
-            </c-fieldset>
             {% if actions.adjust_points %}
-                <c-fieldset heading="Point Penalty">
+                <c-fieldset heading="Point Penalty" collapsible="true" collapsed="true">
                     <c-form action="{% url 'ticket_adjust_points' ticket.ticket_number %}"
                             class="d-flex gap-10 items-center flex-wrap m-0 px-10">
                         {% csrf_token %}
@@ -227,7 +207,7 @@
                 </c-fieldset>
             {% endif %}
             {% if actions.reassign %}
-                <c-fieldset heading="Assignment">
+                <c-fieldset heading="Assignment" collapsible="true" collapsed="true">
                     <c-form action="{% url 'ticket_reassign' ticket.ticket_number %}"
                             class="d-flex gap-10 items-center flex-wrap m-0 px-10">
                         {% csrf_token %}
@@ -259,7 +239,7 @@
                     {% if ticket.status == "open" %}
                         <p class="help mt-5">Assigning an open ticket claims it for that person.</p>
                     {% elif ticket.status == "resolved" or ticket.status == "cancelled" %}
-                        <p class="help mt-5">Only the assignee changes; status and points stay as they are.</p>
+                        <p class="help mt-5">Changing the assignee leaves status and points unchanged.</p>
                     {% endif %}
                 </c-fieldset>
             {% endif %}
@@ -291,13 +271,12 @@
                         <textarea name="comment"
                                   id="comment"
                                   rows="3"
-                                  placeholder="Add a comment..."
                                   maxlength="{{ comment_max_length }}"
                                   required
                                   class="vTextField"></textarea>
                     </c-form_field>
                     <c-button_row class="justify-end">
-                        <c-button type="submit" variant="primary">
+                        <c-button type="submit">
                             Post Comment
                         </c-button>
                     </c-button_row>
@@ -344,8 +323,7 @@
                 {% endfor %}
             </div>
         {% else %}
-            <c-empty_state title="No attachments yet"
-                           description="Upload files to attach to this ticket" />
+            <p class="text-muted">No attachments yet.</p>
         {% endif %}
         {% if ticket.status != "resolved" and ticket.status != "cancelled" %}
             <c-form action="{% url 'ticket_attachment_upload' ticket.ticket_number %}"
@@ -363,15 +341,13 @@
         {% endif %}
     </c-fieldset>
     {% if not is_ops and ticket.status == "open" %}
-        <c-action_box heading="Cancel Ticket" variant="warning">
-            <c-form action="{% url 'ticket_cancel' ticket.ticket_number %}"
-                    data-confirm="Are you sure you want to cancel this ticket?">
-                {% csrf_token %}
-                <c-button type="submit" variant="danger">
-                    Cancel Ticket
-                </c-button>
-            </c-form>
-        </c-action_box>
+        <c-form action="{% url 'ticket_cancel' ticket.ticket_number %}"
+                data-confirm="Are you sure you want to cancel this ticket?">
+            {% csrf_token %}
+            <c-button type="submit" variant="danger">
+                Cancel Ticket
+            </c-button>
+        </c-form>
     {% endif %}
     {% if is_ops %}
         <c-fieldset heading="History" collapsible="true" collapsed="true">

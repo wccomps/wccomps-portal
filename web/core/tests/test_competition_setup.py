@@ -150,6 +150,19 @@ def test_each_moved_form_still_saves_through_its_action(admin_client, action, da
     assert response.json()["success"]
 
 
+def test_setting_people_per_team_marks_the_config_updated(admin_client):
+    old_update = datetime(2020, 1, 1, tzinfo=UTC)
+    config = CompetitionConfig.get_config()
+    CompetitionConfig.objects.filter(pk=config.pk).update(updated_at=old_update)
+
+    response = admin_client.post(reverse("admin_competition_action"), {"action": "set_max_members", "max_members": "7"})
+
+    assert response.status_code == 200
+    config.refresh_from_db()
+    assert config.max_team_members == 7
+    assert config.updated_at > old_update
+
+
 def test_the_competition_page_reaches_the_setup_page_and_the_nav_names_scoring_setup(admin_client):
     page = admin_client.get(reverse("admin_competition")).content.decode()
     setup = _setup_page(admin_client)

@@ -81,12 +81,12 @@ def _flat(html):
     return re.sub(r"\s+<", "<", re.sub(r">\s+", ">", html))
 
 
-def test_with_no_event_the_event_section_points_at_the_import(client):
+def test_with_no_event_the_event_section_points_at_seasons(client):
     panel = _event_section(_page(client))
 
     assert _row(panel, "Event") == "No event open"
     assert "No event is open and there is no live data." in _row(panel, "Status")
-    assert _action(panel) == reverse("school_info_import")
+    assert _action(panel) == reverse("registration_season_list")
     assert ">No event</span>" in _row(panel, "Status")
 
 
@@ -165,7 +165,7 @@ def test_no_step_name_is_a_link_and_where_links_only_other_pages(client, stage):
     ]
     assert all("<a " not in step for step, _, _ in steps)
     wheres = [where for _, _, where in steps]
-    assert wheres[0] == f'<a href="{reverse("school_info_import")}">Import School Information from CSV</a>'
+    assert wheres[0] == f'<a href="{reverse("registration_season_list")}">Seasons</a>'
     assert wheres[1] == f'<a href="{reverse("packets_list")}">Packets</a>'
     assert wheres[2:4] == ["On this page", "On this page"]
     assert wheres[4] == f'<a href="{reverse("scoring:email_scorecards")}">Scorecard Delivery</a>'
@@ -199,7 +199,7 @@ def _arrange(stage):
         _teams(1, score=True)
         CompetitionConfig.objects.update_or_create(pk=1, defaults={"applications_enabled": stage == "running"})
     elif stage == "unrecorded":
-        Season.objects.create(name="WCComps 2027", year=2027, is_active=True)
+        _event()
         _teams(1, score=True)
     elif stage == "leftovers":
         from ticketing.models import Ticket
@@ -366,19 +366,8 @@ def test_leftovers_open_advanced_where_clear_leftover_data_is(client):
     assert _flat(page).count("there is live data with no scores") == 1
     assert "Live data no event recorded is still here" not in page
     advanced = page[page.index('id="advanced"') :]
-    assert 'data-collapsed="false"' in advanced[: advanced.index(">")]
     assert page.index('@click="clearLeftovers"') > page.index('id="advanced"')
     assert "1 Ticket" in _flat(advanced)
-
-
-def test_advanced_stays_collapsed_outside_the_leftovers_stage(client):
-    _event(is_active=True)
-    _teams(1)
-
-    page = _page(client)
-    advanced = page[page.index('id="advanced"') :]
-
-    assert 'data-collapsed="true"' in advanced[: advanced.index(">")]
 
 
 def test_the_danger_page_is_gone(client):
@@ -388,12 +377,16 @@ def test_the_danger_page_is_gone(client):
 
 
 def test_a_failing_close_out_check_does_not_break_the_page(client):
-    _event(is_active=True)
+    event = _event(is_active=True)
     _teams(1, score=True)
 
     with patch("core.admin_views.competition.close_out_warnings", side_effect=RuntimeError("boom")):
-        assert "Invitational 1" in _page(client)
-        response = client.post(reverse("admin_competition_action"), {"action": "close_out_check"})
+        page = client.get(reverse("admin_competition"))
+        assert b"Invitational 1" in page.content
+        response = client.post(
+            reverse("admin_competition_action"),
+            {"action": "close_out_check", "event": event.pk, "revision": page.context["close_out_event_revision"]},
+        )
 
     assert response.status_code == 500
     assert response.json() == {"error": CLOSE_OUT_CHECK_FAILED}
@@ -539,8 +532,6 @@ def test_the_page_is_built_from_the_standard_modules_and_table(client, stage):
         assert re.search(rf'<div[^>]*class="module[^"]*"[^>]*><h2>{title}</h2>', page), title
     # The table component the Teams list uses
     assert re.search(r'<div\s+class="results"><table id="steps_list"\s+aria-label="[^"]+"\s+class="w-full">', page)
-    for custom in ("event-card", "step-grid", "next-step", "step-notes", "live-number", "grid-3", "details"):
-        assert custom not in page, custom
 
 
 # The modules that import the standings or the scorecard builder by name

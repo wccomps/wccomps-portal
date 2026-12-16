@@ -2,32 +2,35 @@
 event and season deletes among them), Event.open and Event.close, the start of a first packet send and the resend
 checks, each before it reads the open event."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from unittest.mock import patch
 
 import pytest
 from django.contrib.auth.models import User
-from django.db import connection
+from django.db import connection, transaction
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from packets.models import Packet, PacketDistribution
-from packets.services import PacketDistributionService, begin_distribution
-from scoring.models import ServiceScore
+from packets.services import PacketDistributionService, begin_distribution, packet_resend_token
+from scoring.models import InjectScore, ServiceScore
 
 from core.models import UserGroups
-from registration.models import Event, Season
+from registration.models import Event, EventRosterLockedError, Season
 from registration.services import (
+    ImportBlockedError,
     SchoolListRow,
     add_to_school_list,
     clear_school_list,
     close_out_capture,
     close_out_event,
+    event_revision,
     import_school_list,
     remove_team_school,
+    school_list_revision,
     set_team_school,
 )
-from registration.tests.shown import new_event
 from team.models import Team
 
 pytestmark = pytest.mark.django_db
@@ -81,9 +84,86 @@ def test_removing_a_school_locks_the_team_before_checking_for_linked_members(tea
         remove_team_school(team)
 
     sql = [query["sql"] for query in queries.captured_queries]
-    lock = next(i for i, q in enumerate(sql) if 'FROM "team_team"' in q and "FOR UPDATE" in q and f"= {team.pk}" in q)
+    lock = next(i for i, q in enumerate(sql) if 'FROM "team_team"' in q and "FOR NO KEY UPDATE" in q)
     check = next(i for i, q in enumerate(sql) if 'FROM "team_discordlink"' in q)
     assert lock < check
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("replace_list", [False, True], ids=["school-edit", "replace-import"])
+def test_scoring_write_already_in_flight_refuses_handover(team, replace_list):
+    event = _event()
+    original = set_team_school(team, "Example University", contact_email="c@example.edu").info
+
+    def replace_school():
+        try:
+            if replace_list:
+                import_school_list(
+                    event.pk,
+                    [SchoolListRow(team.team_number, "Other College", "o@example.edu")],
+                    "gold",
+                    reviewed_roster=school_list_revision(event),
+                )
+            else:
+                set_team_school(team, "Other College", contact_email="o@example.edu")
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool, transaction.atomic():
+        InjectScore.objects.create(team=team, inject_id="1", inject_name="Memo", points_awarded=5)
+        refusal = ImportBlockedError if replace_list else EventRosterLockedError
+        with pytest.raises(refusal, match="Scoring data is being saved"):
+            pool.submit(replace_school).result(timeout=5)
+
+    assert event.team_assignments.get(team=team).school_id == original.school_id
+    assert InjectScore.objects.filter(team=team, points_awarded=5).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("random_assignment", [False, True], ids=["single-add", "random-registration"])
+def test_adding_schools_refuses_an_in_flight_score_write(team, random_assignment):
+    from orange_team.models import OrangeAssignment, OrangeCheck
+
+    from registration.models import RegistrationContact, RegistrationEventEnrollment, TeamRegistration
+    from team.models import SchoolInfo
+
+    event = _event()
+    gold = User.objects.create(username="gold")
+    UserGroups.objects.update_or_create(user=gold, defaults={"groups": ["WCComps_GoldTeam"], "authentik_id": "g"})
+    client = Client()
+    client.force_login(gold)
+    if random_assignment:
+        registration = TeamRegistration.objects.create(school_name="Example University", status="approved")
+        RegistrationContact.objects.create(
+            registration=registration, role="captain", name="Captain", email="coach@example.edu", phone="555"
+        )
+        RegistrationEventEnrollment.objects.create(registration=registration, event=event)
+        url, data = reverse("registration_assign_teams", args=[event.pk]), {}
+    else:
+        url = reverse("school_info_add")
+        data = {
+            "school_name": "Example University",
+            "contact_email": "coach@example.edu",
+            "revision": event_revision(event),
+        }
+
+    check = OrangeCheck.objects.create(title="Example check")
+
+    def post():
+        try:
+            return client.post(url, data, follow=True)
+        finally:
+            connection.close()
+
+    with ThreadPoolExecutor(max_workers=1) as pool, transaction.atomic():
+        assignment = OrangeAssignment.objects.create(orange_check=check, team=team, user=gold, status="submitted")
+        response = pool.submit(post).result(timeout=5)
+
+    assert response.status_code == 200
+    assert b"Scoring data is being saved" in response.content
+    assert not event.team_assignments.exists()
+    assert not SchoolInfo.objects.exists()
+    assert OrangeAssignment.objects.get(pk=assignment.pk).status == "submitted"
 
 
 def test_clearing_the_list_takes_the_lock_with_no_event_or_season(team):
@@ -97,26 +177,18 @@ def test_clearing_the_list_takes_the_lock_with_no_event_or_season(team):
 
 def test_the_import_takes_the_lock_before_checking_the_event(team):
     event = _event(open_=False)
+    reviewed = school_list_revision(event)
 
     with CaptureQueriesContext(connection) as queries:
         import_school_list(
-            event, [SchoolListRow(team_number=1, school_name="Example University", contact_email="c@e.edu")], "gold"
+            event.pk,
+            [SchoolListRow(team_number=1, school_name="Example University", contact_email="c@e.edu")],
+            "gold",
+            reviewed_roster=reviewed,
         )
 
     _assert_locks_before_reading_the_open_event(queries)
     assert event.team_assignments.get().team == team
-
-
-def test_starting_a_packet_send_takes_the_lock():
-    _event()
-    packet = Packet.objects.create(
-        title="Packet", file_data=b"x", filename="p.pdf", mime_type="application/pdf", file_size=1, uploaded_by="gold"
-    )
-
-    with CaptureQueriesContext(connection) as queries:
-        begin_distribution(packet)
-
-    _assert_locks_before_reading_the_open_event(queries)
 
 
 def test_starting_a_packet_send_creates_its_distributions_under_the_lock(team):
@@ -130,6 +202,7 @@ def test_starting_a_packet_send_creates_its_distributions_under_the_lock(team):
     with CaptureQueriesContext(connection) as queries:
         distributions = begin_distribution(packet)
 
+    _assert_locks_before_reading_the_open_event(queries)
     assert [dist.team for dist in distributions] == [team]
     assert list(PacketDistribution.objects.values_list("pk", flat=True)) == [distributions[0].pk]
     sql = [query["sql"] for query in queries.captured_queries]
@@ -169,21 +242,21 @@ def test_closing_out_takes_the_lock_before_reading_the_open_event(team):
     preview = close_out_capture(event).preview(event)
 
     with CaptureQueriesContext(connection) as queries:
-        close_out_event(event, "gold", preview=preview)
+        close_out_event(event, "gold", preview=preview, roster_reviewed=True)
 
     _assert_locks_before_reading_the_open_event(queries)
 
 
 @pytest.mark.django_db(transaction=True)  # close_out_event must be the outermost transaction
-def test_opening_an_event_for_the_current_schools_takes_the_lock(team):
-    Season.objects.create(name="2026", year=2026, is_active=True)
+def test_recovering_current_schools_into_an_existing_event_takes_the_lock(team):
+    event = _event(open_=False)
     set_team_school(team, "Example University", contact_email="c@example.edu")
 
     ServiceScore.objects.create(team=team, service_points=1)
-    preview = close_out_capture(None).preview(None)
+    preview = close_out_capture(None).preview(None, recovery_target=event)
 
     with CaptureQueriesContext(connection) as queries:
-        close_out_event(new_event("Invitational", date(2026, 10, 3), "invitational"), "gold", preview=preview)
+        close_out_event(event, "gold", preview=preview, roster_reviewed=True)
 
     _assert_locks_before_reading_the_open_event(queries)
 
@@ -205,72 +278,56 @@ def _sent_packet(team):
     return packet
 
 
-@patch.object(PacketDistributionService, "send_packet_email")
+@patch.object(PacketDistributionService, "_send_claimed")
 def test_resending_to_a_team_takes_the_lock_before_its_check_and_contact_write(_send, team):
     packet = _sent_packet(team)
 
+    team.refresh_from_db()
+    review_token = packet_resend_token(packet, team, team.school_info)
     with CaptureQueriesContext(connection) as queries:
-        PacketDistributionService().resend_to_team(packet, team, "new@example.edu")
-
-    _assert_locks_before_reading_the_open_event(queries)
-    sql = [query["sql"] for query in queries.captured_queries]
-    lock = next(i for i, q in enumerate(sql) if "pg_advisory_xact_lock" in q)
-    contact_write = next(i for i, q in enumerate(sql) if q.startswith('UPDATE "team_schoolinfo"'))
-    assert lock < contact_write
-
-
-@patch.object(PacketDistributionService, "send_packet_email")
-def test_resending_failed_emails_takes_the_lock(_send, team):
-    packet = _sent_packet(team)
-
-    with CaptureQueriesContext(connection) as queries:
-        list(PacketDistributionService().stream_resend_failed(packet))
-
-    _assert_locks_before_reading_the_open_event(queries)
-
-
-@patch.object(PacketDistributionService, "send_packet_email")
-def test_the_admin_retry_takes_the_lock(_send, team, django_capture_on_commit_callbacks):
-    packet = _sent_packet(team)
-    admin = User.objects.create(username="admin")
-    UserGroups.objects.update_or_create(user=admin, defaults={"groups": ["WCComps_Discord_Admin"], "authentik_id": "x"})
-    client = Client()
-    client.force_login(admin)
-
-    with CaptureQueriesContext(connection) as queries, django_capture_on_commit_callbacks(execute=True):
-        client.post(
-            reverse("admin:packets_packetdistribution_changelist"),
-            {"action": "retry_failed_emails", "_selected_action": [packet.distributions.get().pk]},
+        PacketDistributionService().resend_to_team(
+            packet,
+            team,
+            "new@example.edu",
+            review_token=review_token,
         )
 
-    _assert_locks_before_reading_the_open_event(queries)
-    assert _send.called
+    sql = [query["sql"] for query in queries.captured_queries]
+    lock = next(i for i, q in enumerate(sql) if "pg_advisory_lock_shared" in q)
+    check = next(i for i, q in enumerate(sql) if '"registration_event"."is_active"' in q)
+    contact_write = next(i for i, q in enumerate(sql) if q.startswith('UPDATE "team_schoolinfo"'))
+    assert lock < check < contact_write
 
 
 def test_adding_schools_takes_the_lock(team):
     event = _event()
 
     with CaptureQueriesContext(connection) as queries:
-        add_to_school_list(event, [SchoolListRow(1, "Example University", "c@example.edu")], "gold")
+        add_to_school_list(
+            event.pk,
+            [SchoolListRow(1, "Example University", "c@example.edu")],
+            "gold",
+            reviewed_event=event_revision(event),
+        )
 
     _assert_locks_before_reading_the_open_event(queries)
 
 
-@patch.object(PacketDistributionService, "send_packet_email")
-def test_sending_to_new_teams_creates_their_distributions_under_the_lock(_send, team):
+def test_completing_distribution_creates_missing_rows_under_the_lock(team):
     packet = _sent_packet(team)
+    packet.send_via_email = False
+    packet.save(update_fields=["send_via_email"])
     set_team_school(
         Team.objects.create(team_number=2, team_name="Team 02"), "School Two", contact_email="c@example.edu"
     )
 
     with CaptureQueriesContext(connection) as queries:
-        list(PacketDistributionService().stream_send_to_new_teams(packet))
+        list(PacketDistributionService().stream_complete_distribution(packet))
 
     _assert_locks_before_reading_the_open_event(queries)
     sql = [query["sql"] for query in queries.captured_queries]
     lock = next(i for i, q in enumerate(sql) if "pg_advisory_xact_lock" in q)
-    status_read = 'SELECT "packets_packet"."id", "packets_packet"."status"'
-    status = next(i for i, q in enumerate(sql) if q.startswith(status_read))
+    status = next(i for i, q in enumerate(sql) if q.startswith("SELECT") and '"packets_packet"."status"' in q)
     create = next(i for i, q in enumerate(sql) if q.startswith('INSERT INTO "packets_packetdistribution"'))
     assert lock < status < create
 

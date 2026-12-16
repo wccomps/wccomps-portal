@@ -162,8 +162,6 @@ class TestScorecardPermissions:
 
 
 class TestRedTeamFindingsPermissions:
-    """Test permissions for Red Team findings page (/scoring/red-team/)."""
-
     def test_unauthenticated_redirects_to_login(self, unauthenticated_client):
         """Unauthenticated users should be redirected to login."""
         response = unauthenticated_client.get(reverse("scoring:red_team_findings"))
@@ -178,17 +176,9 @@ class TestRedTeamFindingsPermissions:
         assert response.status_code == 403
 
     def test_red_team_allowed(self, red_team_user):
-        """Red Team should access Red Team findings page for review."""
         client = Client()
         client.force_login(red_team_user)
         response = client.get(reverse("scoring:red_team_findings"))
-        assert response.status_code == 200
-
-    def test_red_team_uses_findings_view(self, red_team_user):
-        """Red Team should access their own findings view."""
-        client = Client()
-        client.force_login(red_team_user)
-        response = client.get(reverse("scoring:red_team_scores"))
         assert response.status_code == 200
 
     def test_gold_team_allowed(self, gold_team_user):
