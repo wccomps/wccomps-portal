@@ -163,7 +163,7 @@ class TestNoServerSideAlertVariant:
 # Components that don't write {{ attrs }}, and why nothing needs to pass them attributes
 FRAGMENT_COMPONENTS = {
     "cotton/detail_row.html": "a row of c-detail_grid, which carries the grid's attributes",
-    "cotton/messages.html": "the chrome's message list, rendered once by admin/base_site.html",
+    "cotton/messages.html": "emits sibling alerts with no wrapper element to carry attributes",
     "cotton/pagination.html": "a paragraph of page links built from page_obj alone",
 }
 

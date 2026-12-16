@@ -21,7 +21,7 @@ from registration.models import (
     School,
     Season,
 )
-from registration.services import current_snapshots
+from registration.services import close_out_capture
 from registration.tests.shown import legacy_bulk_receipt
 from scoring.models import (
     InjectScore,
@@ -106,12 +106,12 @@ def _save_cards(event):
             EventResult(
                 event=event,
                 school_id=school,
-                team_number=card.standing.team.team_number,
-                rank=card.standing.rank,
-                total_score=card.standing.total_score,
-                scorecard=card.scorecard,
+                team_number=score.team_number,
+                rank=score.rank,
+                total_score=score.total,
+                scorecard=card,
             )
-            for school, card in current_snapshots(event).items()
+            for school, (score, card) in close_out_capture(event).cards.items()
         ]
     )
 
@@ -174,10 +174,7 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
         originals = []
         legacy = None
     expected = (
-        {
-            school: (card.standing.rank, card.standing.total_score, card.scorecard)
-            for school, card in current_snapshots(event).items()
-        }
+        {school: (score.rank, score.total, card) for school, (score, card) in close_out_capture(event).cards.items()}
         if not saved
         else {r.school_id: (r.rank, r.total_score, r.scorecard) for r in originals}
     )
@@ -199,9 +196,9 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
         expect(page.get_by_text("School 41 (Team 41): No official card")).to_be_visible()
         if saved:
             expect(page.get_by_text("School 1 (Team 1): Rank", exact=False)).to_be_visible()
-            mail_notice = "1 scorecard email failed in the last recorded bulk send."
-            expect(page.get_by_text(mail_notice)).to_be_visible()
-            expect(page.get_by_role("link", name=mail_notice)).to_have_count(0)
+            mail_notice = page.get_by_role("link", name="No per-address scorecard history")
+            expect(mail_notice).to_have_attribute("href", reverse("scoring:email_scorecards"))
+            expect(page.get_by_text("last recorded bulk send", exact=False)).to_have_count(0)
             notice = page.get_by_role("link", name="1 approved inject grade has feedback awaiting approval.")
             expect(notice).to_have_attribute("href", reverse("scoring:review_inject_feedback"))
             expect(page.get_by_text("Synthetic unpublished feedback", exact=False)).to_have_count(0)

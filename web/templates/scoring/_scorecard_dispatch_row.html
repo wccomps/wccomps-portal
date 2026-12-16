@@ -43,13 +43,9 @@
                                       variant="secondary"
                                       data-scorecard-add="{{ address_limit }}">Add Email</c-button>
                         {% endif %}
-                        {% if row.other_recipients %}
-                            <div class="mt-10">
-                                {% for recipient in row.other_recipients %}
-                                    {% include "scoring/_scorecard_address_editor.html" with spaced=True %}
-                                {% endfor %}
-                            </div>
-                        {% endif %}
+                        {% for recipient in row.other_recipients %}
+                            {% include "scoring/_scorecard_address_editor.html" with spaced=True %}
+                        {% endfor %}
                     </td>
                     <td>
                         {% if overview.live and row.can_edit %}
@@ -62,7 +58,11 @@
                                 {% csrf_token %}
                                 {% include "scoring/_scorecard_action_fields.html" with recipient=None %}
                                 <input type="hidden" name="address_count" value="{{ email_slots|length }}">
-                                <c-button id="{{ team_form_id }}-save" type="submit" name="action" value="save_team">Save Addresses</c-button>
+                                <c-button id="{{ team_form_id }}-save"
+                                          type="submit"
+                                          name="action"
+                                          value="save_team"
+                                          variant="secondary">Save Addresses</c-button>
                                 {% if row.can_send_team %}
                                     <c-button type="submit"
                                               id="{{ team_form_id }}-send"

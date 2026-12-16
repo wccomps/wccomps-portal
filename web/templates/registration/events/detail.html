@@ -1,18 +1,17 @@
 {% extends "registration/admin_base.html" %}
 {% load cotton status_variants %}
 {% block title %}
-    {{ event.name }} - WCComps Portal
+    {{ event.name }} - {{ SITE_NAME }}
 {% endblock title %}
 {% block registration_content %}
     <div id="content-main">
         <c-page_header title="{{ event.name }}"
-                       subtitle="{{ event.season.name }}"
                        parent_url="{% url 'registration_event_list' season_id=event.season_id %}"
                        parent_label="{{ event.season.name }} Events" />
         <c-module>
             <c-slot name="toolbar">
                 <c-link href="{% url 'registration_event_edit' event_id=event.id %}"
-                        variant="change">Edit Event</c-link>
+                        variant="secondary">Edit Event</c-link>
                 {% if has_archive %}
                     <c-link href="{% url 'registration_event_archive' event_id=event.id %}">Download Close Out Archive (ZIP)</c-link>
                 {% endif %}
@@ -46,11 +45,16 @@
                     <p class="help-text">{{ open_problem }}</p>
                 {% else %}
                     <p>Open this event to set its roster. This does not start the competition or change public registration.</p>
-                    <c-alert variant="warning">{{ opening_cleanup_warning }}</c-alert>
-                    <c-form action="{% url 'registration_event_open' event_id=event.id %}" class="mb-20">
+                    <c-alert variant="warning">
+                        {{ opening_cleanup_warning }}
+                    </c-alert>
+                    <c-form action="{% url 'registration_event_open' event_id=event.id %}"
+                            class="mb-20">
                         {% csrf_token %}
                         <input type="hidden" name="revision" value="{{ event_revision }}">
-                        <c-button type="submit" variant="primary">Open Event for Roster Setup</c-button>
+                        <c-button type="submit" variant="primary">
+                            Open Event for Roster Setup
+                        </c-button>
                     </c-form>
                 {% endif %}
             {% endif %}
@@ -72,7 +76,7 @@
             {% if event.is_active and event.roster_is_locked %}
                 <p>Team numbers are locked for this event. Stopping the competition does not unlock them.</p>
             {% elif packets_sent %}
-                <p class="text-success">Packets sent for this event, so its teams can no longer be unassigned here.</p>
+                <p>Packets were sent. Teams can no longer be unassigned here.</p>
             {% endif %}
             {% if assignable_count > 0 %}
                 <c-form action="{% url 'registration_assign_teams' event_id=event.id %}"

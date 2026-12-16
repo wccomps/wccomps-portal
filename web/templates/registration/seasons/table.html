@@ -23,7 +23,7 @@
         {% for season in seasons %}
             <tr>
                 <td>
-                    <a href="{% url 'registration_event_list' season_id=season.id %}">{{ season.name }}</a>
+                    <c-link href="{% url 'registration_event_list' season_id=season.id %}">{{ season.name }}</c-link>
                 </td>
                 <td>{{ season.year }}</td>
                 <td>
@@ -39,8 +39,6 @@
                 </td>
                 <td>{{ season.event_count }}</td>
                 <td class="field-actions">
-                    <c-link href="{% url 'registration_event_list' season_id=season.id %}"
-                            variant="secondary">Events</c-link>
                     <c-link href="{% url 'registration_season_edit' season_id=season.id %}"
                             variant="secondary">Edit</c-link>
                     <c-link href="{% url 'registration_season_delete' season_id=season.id %}"
@@ -53,10 +51,7 @@
                     {% if filtered %}
                         <c-no_matches items="seasons" href="{% url 'registration_season_list' %}" />
                     {% else %}
-                        <c-empty_state title="No seasons yet">
-                            <c-link href="{% url 'registration_season_create' %}"
-                                    variant="add">Create Season</c-link>
-                        </c-empty_state>
+                        <c-empty_state title="No seasons yet" />
                     {% endif %}
                 </td>
             </tr>

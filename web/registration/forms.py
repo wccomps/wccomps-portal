@@ -5,6 +5,7 @@ from django import forms
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import QuerySet
+from django.utils.formats import date_format
 from django.utils.html import format_html
 
 from .locks import school_list_lock
@@ -18,6 +19,9 @@ EMAIL = "name@school.edu"
 
 class OpenEventsField(forms.ModelMultipleChoiceField[Event]):
     """Names a ticked event that isn't open, where Django's invalid choice error gives only the posted id."""
+
+    def label_from_instance(self, obj: Event) -> str:
+        return f"{obj.name} ({date_format(obj.date, 'F j, Y')}, {obj.get_event_type_display()})"
 
     def clean(self, value: object) -> QuerySet[Event]:
         try:
@@ -64,7 +68,7 @@ class RegistrationForm(forms.ModelForm[TeamRegistration]):
         queryset=Event.objects.open_for_registration().order_by("date"),
         widget=forms.CheckboxSelectMultiple,
         required=True,
-        label="Select all events your team plans to participate in",
+        label="Select all events your team plans to participate in (select at least one)",
         error_messages={"required": "Select at least one event."},
     )
 
@@ -234,7 +238,11 @@ class OpenEventForm(forms.Form):
 
 
 class RejectRegistrationForm(forms.Form):
-    reason = forms.CharField()
+    reason = forms.CharField(
+        label="Rejection Reason",
+        widget=forms.Textarea(attrs={"rows": 4}),
+        error_messages={"required": "Please provide a reason for rejection."},
+    )
 
 
 class ShownSchoolForm(forms.Form):

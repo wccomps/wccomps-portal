@@ -10,7 +10,7 @@
                     Status
                 </c-table_header>
                 <c-table_header sortable="false">
-                    Stats
+                    Delivery
                 </c-table_header>
                 <c-table_header sort_field="created_at" current_sort="{{ sort_by }}">
                     Created
@@ -44,8 +44,7 @@
                     {% if filtered %}
                         <c-no_matches items="packets" href="{% url 'packets_list' %}" />
                     {% else %}
-                        <c-empty_state title="No past packets"
-                                       description="Completed or cancelled packets will appear here." />
+                        <c-empty_state title="No past packets" />
                     {% endif %}
                 </td>
             </tr>

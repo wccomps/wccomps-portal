@@ -52,10 +52,7 @@
                 {% endif %}
                 {% if preview_data.token %}
                     <h2>Preview Changes</h2>
-                    <p>For event: <strong>{{ preview_data.event_label }}</strong></p>
-                    <p>
-                        Mode: <strong>{{ preview_data.mode_label }}</strong>
-                    </p>
+                    <p>Event: <strong>{{ preview_data.event_label }}</strong> · Mode: <strong>{{ preview_data.mode_label }}</strong></p>
                     {% if preview_data.summary %}<p>{{ preview_data.summary }}</p>{% endif %}
                     {% if preview_data.teams_to_create %}
                         <h3 class="mt-20">New School Information ({{ preview_data.teams_to_create|length }})</h3>
@@ -112,33 +109,18 @@
                     </c-button_row>
                 {% endif %}
             {% else %}
-                <h2>Upload a CSV</h2>
                 <div class="max-w-800">
                     <p>
                         Choose the existing event this list is for and upload a CSV with one row per school.
                         <a href="{% url 'registration_season_list' %}">Set up seasons and events</a> before importing.
                     </p>
-                    <h3 class="mt-20">CSV Format Requirements</h3>
-                    <p>Your CSV file must include the following columns:</p>
-                    <ul class="ml-20">
-                        <li>
-                            <strong>school_name</strong> (required): Name of the school or organization
-                        </li>
-                        <li>
-                            <strong>contact_email</strong> (required): Primary contact email address
-                        </li>
-                        <li>
-                            <strong>secondary_email</strong> (optional): Secondary contact email address
-                        </li>
-                        <li>
-                            <strong>notes</strong> (optional): Additional notes about the team
-                        </li>
-                    </ul>
-                    <h3 class="mt-20">Example CSV File</h3>
-                    <pre class="code-block">school_name,contact_email,secondary_email,notes
+                    <details>
+                        <summary>CSV columns and example</summary>
+                        <p>Required: <code>school_name</code>, <code>contact_email</code>. Optional: <code>secondary_email</code>, <code>notes</code>.</p>
+                        <pre class="code-block">school_name,contact_email,secondary_email,notes
 University of Example,coach@example.edu,assistant@example.edu,Main campus team
-Community College,contact@college.edu,,Remote team
-Tech Institute,admin@techinst.edu,,</pre>
+College of Example,coach@other.example.edu,,</pre>
+                    </details>
                     <c-form enctype="multipart/form-data" class="mt-20">
                         {% csrf_token %}
                         <c-form_errors :form="form" />

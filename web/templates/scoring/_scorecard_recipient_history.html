@@ -2,8 +2,8 @@
     {% with recipient_key=recipient.id|default:recipient.address_key|urlencode:"" %}
         {% with history_id=row_id|add:"-history-"|add:recipient_key %}
             <details id="{{ history_id }}" class="text-sm">
-                <summary id="{{ history_id }}-summary" aria-label="Submission history for {{ recipient.address }}" title="Submission history">
-                    <time datetime="{{ recipient.latest.requested_at|date:'c' }}">{{ recipient.latest.requested_at|date:"Y-m-d H:i T" }}</time>
+                <summary id="{{ history_id }}-summary" aria-label="Submission history for {{ recipient.address }}">
+                    History: <time datetime="{{ recipient.latest.requested_at|date:'c' }}">{{ recipient.latest.requested_at|date:"Y-m-d H:i T" }}</time>
                 </summary>
                 <ul>
                     {% if recipient.legacy_delivered %}<li>Previously delivered</li>{% endif %}

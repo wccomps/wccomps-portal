@@ -79,14 +79,15 @@
                 </td>
                 <td>
                     {% if "approve" in assignment.actions %}
-                        <div class="d-flex gap-10">
-                            <c-form action="{% url 'orange_team:assignment_approve' assignment.pk %}"
-                                    data-confirm="Approve this assignment?">
-                                {% csrf_token %}
-                                <c-button type="submit" variant="primary">
-                                    Approve
-                                </c-button>
-                            </c-form>
+                        <c-form action="{% url 'orange_team:assignment_approve' assignment.pk %}"
+                                data-confirm="Approve this assignment?">
+                            {% csrf_token %}
+                            <c-button type="submit" variant="primary">
+                                Approve
+                            </c-button>
+                        </c-form>
+                        <details class="mt-5">
+                            <summary>Return to Volunteer</summary>
                             <c-form action="{% url 'orange_team:assignment_reject' assignment.pk %}"
                                     data-confirm="Reject this assignment?">
                                 {% csrf_token %}
@@ -98,7 +99,7 @@
                                     Reject
                                 </c-button>
                             </c-form>
-                        </div>
+                        </details>
                     {% endif %}
                 </td>
             </tr>
@@ -108,8 +109,7 @@
                     {% if filtered %}
                         <c-no_matches items="assignments" href="{% url 'orange_team:review_queue' %}" />
                     {% else %}
-                        <c-empty_state title="No assignments for review"
-                                       description="No submitted assignments awaiting review." />
+                        <c-empty_state title="No assignments for review" />
                     {% endif %}
                 </td>
             </tr>

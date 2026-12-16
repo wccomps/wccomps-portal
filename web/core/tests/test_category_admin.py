@@ -67,13 +67,18 @@ class TestAdminCategoriesList:
         response = client.get(reverse("admin_categories"))
         assert response.status_code == 200
 
-    def test_shows_categories(self, gold_team_user, category):
-        """List page shows existing categories."""
+    @pytest.mark.parametrize(("user_creatable", "label"), [(True, b"Teams and staff"), (False, b"Staff only")])
+    def test_shows_who_can_create_tickets_in_each_category(self, gold_team_user, category, user_creatable, label):
+        category.user_creatable = user_creatable
+        category.save(update_fields=["user_creatable"])
         client = Client()
         client.force_login(gold_team_user)
-        response = client.get(reverse("admin_categories"))
+
+        response = client.get(reverse("admin_categories"), headers={"HX-Request": "true"})
+
         assert response.status_code == 200
-        assert b"Test Category" in response.content
+        _, _, row = response.content.partition(b">Test Category</a>")
+        assert label in row.split(b"</tr>", 1)[0]
 
     def test_shows_ticket_count(self, gold_team_user, category, team_for_tickets):
         """List page shows correct ticket count per category."""
@@ -328,7 +333,8 @@ class TestAdminCategoryDelete:
         client.force_login(gold_team_user)
         response = client.get(reverse("admin_category_delete", kwargs={"category_id": category.pk}))
         assert response.status_code == 200
-        assert b"1 ticket(s)" in response.content
+        assert b"1 ticket" in response.content
+        assert b"The tickets stay." in response.content
 
     def test_nonexistent_category_returns_404(self, gold_team_user):
         """Deleting nonexistent category returns 404."""

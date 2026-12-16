@@ -1,7 +1,12 @@
-{# Inject grading content - swappable content for htmx #}
 {% load cotton %}
 <div id="inject-grading-content">
-    {% if selected_inject %}
+    {% if not quotient_available %}
+        <c-empty_state title="Quotient Unavailable"
+                       description="Unable to connect to the scoring engine. Check the API URL and credentials." />
+    {% elif not inject_choices %}
+        <c-empty_state title="No injects"
+                       description="No injects are configured in Quotient yet." />
+    {% elif selected_inject %}
         <c-fieldset heading="{{ selected_inject.title }}">
             {% if selected_inject.description %}<p class="text-muted mb-15">{{ selected_inject.description }}</p>{% endif %}
             <c-form x-data="clearableForm">
@@ -67,7 +72,7 @@
                     {% endfor %}
                 </c-table>
                 <c-button_row class="mt-20 justify-end">
-                    <c-button type="button" variant="default" @click="clearForm">
+                    <c-button type="button" variant="secondary" @click="clearForm">
                         Clear Form
                     </c-button>
                     <c-button type="submit" variant="primary">
@@ -76,11 +81,8 @@
                 </c-button_row>
             </c-form>
         </c-fieldset>
-    {% elif inject_choices %}
-        <c-empty_state title="No inject selected"
-                       description="Select an inject above to grade teams." />
-    {% else %}
-        <c-empty_state title="No published injects"
-                       description="No injects are currently published in Quotient. Injects must be published before grading." />
+    {% elif selected_inject_id %}
+        <c-empty_state title="Inject no longer available"
+                       description="Select another inject to enter grades." />
     {% endif %}
 </div>

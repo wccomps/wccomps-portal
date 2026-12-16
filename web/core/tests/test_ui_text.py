@@ -63,8 +63,6 @@ JS_ESCAPES = {"n": "\n", "t": "\t"}
 # "template:line:problem" or "file.py:function:line:problem" (fnmatch) -> why that string reads right, or isn't UI
 # text
 UI_TEXT_EXCEPTIONS = {
-    "cotton/fieldset.html:*:▶": "the collapsible fieldset's expand arrow",
-    "registration/register.html:*:©": "the copyright line",
     "scoring/_scorecard_body.html:*:×": "multiplication in the score formula",
     "scoring/scorecard_print.html:*:×": "multiplication in the score formula",
     # Hyphens in code, not text

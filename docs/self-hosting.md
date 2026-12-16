@@ -568,8 +568,21 @@ Do not resend an entire event to recover one uncertain address.
 Finish and Close Out count earlier delivery receipts for the same event, school, slot and current address.
 An unsuccessful or canceled resend doesn't erase earlier delivery. A receipt doesn't identify the version
 sent or resolve an uncertain or unfinished submission.
-Earlier bulk totals are not per-address records. An explicit authentication refusal pauses new submissions for
-that event; work already submitted may still finish. Fix the worker or relay configuration before resuming.
+Earlier bulk totals remain in the audit log but no longer count toward Finish or the Close Out preview.
+If an open event has only bulk totals, pause bulk sends and reconcile against the relay before upgrading.
+Gold can settle existing attempts, not import earlier mail. For a verified delivery, a trusted deployment
+operator can use a reviewed data migration. Reuse or create the event's `ScorecardDispatch` (mark a new one
+`legacy=True`), the original school's `ScorecardDelivery` for that team and number, and the `ScorecardRecipient`
+for that exact SMTP destination (`scorecard_address_key`). Preserve existing contacts and recipient flags.
+Create a missing recipient only for a current roster default, with `enabled=True` and `bulk_eligible=True`.
+If no recipient matches, keep the evidence separately until the address returns and reconcile it before
+sending. Don't create a disabled row: it would suppress even a returning roster default.
+Don't create attempts or queue mail. Only for a matching recipient, record `legacy_scorecard_delivered`
+in the audit log with its ID as the `scorecard_recipient` target and the numeric event ID in `details.event`. Keep the
+source and message digests for audit. Verify the result in Scorecard Delivery. Leave uncertain addresses unknown.
+
+An explicit authentication refusal pauses new submissions for that event; work already submitted may still
+finish. Fix the worker or relay configuration before resuming.
 If a paused destination is no longer correct, cancel that paused attempt before resuming eligible deliveries.
 
 ### Error alerts

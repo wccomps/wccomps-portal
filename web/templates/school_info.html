@@ -1,5 +1,5 @@
 {% extends "admin/ops_base.html" %}
-{% load static cotton %}
+{% load cotton %}
 {% block title %}
     School Information - {{ SITE_NAME }}
 {% endblock title %}
@@ -9,8 +9,8 @@
         <c-module id="changelist" filtered="true">
             <c-slot name="toolbar">
                 {% if not roster_locked %}
-                    {% if event_open %}<c-link href="{% url 'school_info_add' %}" variant="add">Add school</c-link>{% endif %}
-                    <c-link href="{% url 'school_info_import' %}" variant="add">Import from CSV</c-link>
+                    <c-link href="{% url 'school_info_import' %}" variant="primary">Import from CSV</c-link>
+                    {% if event_open %}<c-link href="{% url 'school_info_add' %}">Add school</c-link>{% endif %}
                 {% endif %}
                 <c-link href="{% url 'school_info_export' %}" class="ml-auto">Export CSV</c-link>
             </c-slot>

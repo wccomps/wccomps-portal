@@ -127,7 +127,7 @@ def test_gold_opens_an_event_and_builds_a_roster_without_csv(live_server, pw_bro
             event_url = page.url
             page.get_by_role("link", name="Review School Information").click()
             assert page.get_by_text("Prior School", exact=True).is_visible()
-            page.get_by_role("button", name="Clear All", exact=True).click()
+            page.get_by_role("link", name="Clear All", exact=True).click()
             page.get_by_role("button", name="Clear All", exact=True).click()
             page.get_by_text("Cleared 1 school info record(s).").wait_for()
             page.goto(event_url)
@@ -137,8 +137,8 @@ def test_gold_opens_an_event_and_builds_a_roster_without_csv(live_server, pw_bro
         assert event.team_assignments.get(registration=registration).school.name == "Example University"
 
         page.get_by_role("link", name="Add a school manually").click()
-        page.locator('[name="school_name"]').fill("Example College")
-        page.locator('[name="contact_email"]').fill("coach@example.edu")
+        page.get_by_role("textbox", name="School Name:", exact=True).fill("Example College")
+        page.get_by_role("textbox", name="Contact Email:", exact=True).fill("coach@example.edu")
         page.get_by_role("button", name="Add School").click()
         page.get_by_text("Added Example College as Team", exact=False).wait_for()
         assert set(event.team_assignments.values_list("school__name", flat=True)) == {

@@ -462,7 +462,7 @@ def test_with_no_active_season_an_upload_points_at_seasons(client):
     assert field_error(page, "id_event") == (
         "No season is active. Set up the season and event on the Seasons page before importing."
     )
-    assert reverse("registration_season_list") in page
+    assert f'href="{reverse("registration_season_list")}">Set up seasons and events</a>' in page
     assert not SchoolInfo.objects.exists()
 
 

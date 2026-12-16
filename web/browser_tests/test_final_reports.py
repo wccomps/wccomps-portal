@@ -14,7 +14,7 @@ from django.urls import reverse
 from playwright.sync_api import expect
 from registration import final_reports
 from registration.models import Event, EventArchive, EventResult, EventTeamAssignment, FinalReport, School, Season
-from registration.services import current_snapshots
+from registration.services import close_out_capture
 from scoring.models import (
     InjectScore,
     ScoringTemplate,
@@ -78,23 +78,23 @@ def results():
         is_approved=True,
         feedback_approved=True,
     )
-    snapshots = current_snapshots(event)
+    snapshots = close_out_capture(event).cards
     event.is_finalized = True
     event.save(update_fields=["is_finalized"])
     event.close()
     Team.objects.update(is_active=False)
     results = []
     for school in schools:
-        snapshot = snapshots[school.pk]
-        snapshot.scorecard["stats"]["insights"] = ["Do not expose peer insight"]
+        score, card = snapshots[school.pk]
+        card["stats"]["insights"] = ["Do not expose peer insight"]
         results.append(
             EventResult.objects.create(
                 event=event,
                 school=school,
-                team_number=snapshot.standing.team.team_number,
-                rank=snapshot.standing.rank,
-                total_score=snapshot.standing.total_score,
-                scorecard=snapshot.scorecard,
+                team_number=score.team_number,
+                rank=score.rank,
+                total_score=score.total,
+                scorecard=card,
             )
         )
     return results
