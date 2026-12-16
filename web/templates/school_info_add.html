@@ -10,6 +10,11 @@
                        parent_label="Schools" />
         <c-form>
             {% csrf_token %}
+            {% if event %}
+                <p>{{ event }}, {{ event.date }}</p>
+                <input type="hidden" name="revision" value="{{ revision }}">
+            {% endif %}
+            {% if page_error %}<c-alert variant="error">{{ page_error }}</c-alert>{% endif %}
             <c-form_errors :form="form" />
             <c-fieldset aligned="true">
                 {{ form.school_name.as_field_group }}
@@ -19,7 +24,9 @@
             </c-fieldset>
             <c-button_row class="justify-end">
                 <c-link href="{% url 'school_info' %}" variant="cancel">Cancel</c-link>
-                <c-button type="submit" variant="primary">Add School</c-button>
+                <c-button type="submit" variant="primary">
+                    Add School
+                </c-button>
             </c-button_row>
         </c-form>
     </div>

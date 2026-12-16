@@ -95,7 +95,9 @@
         {% if section_partial %}
             {% include section_partial %}
         {% endif %}
-        <c-module id="{{ anchors.CONTROLS }}" class="mt-20" title="Competition Controls">
+        <c-module id="{{ anchors.CONTROLS }}"
+                  class="mt-20"
+                  title="Competition Controls">
             <p class="help">
                 {% if panel.facts.timer_retrying %}
                     The schedule's last {% if panel.facts.timer_retrying.enable %}start{% else %}stop{% endif %} didn't finish:
@@ -114,13 +116,13 @@
                 {% endif %}
                 {% if panel.stage.running and panel.facts.ends_at %}
                     The schedule stops it at <span x-data="formatTime"
-                                                  data-iso="{{ panel.facts.ends_at|date:'c' }}"
-                                                  x-text="formatted"></span>, or you can stop it below.
+                                                   data-iso="{{ panel.facts.ends_at|date:'c' }}"
+                                                   x-text="formatted"></span>, or you can stop it below.
                 {% endif %}
                 {% if not panel.stage.running and panel.facts.starts_at %}
                     The schedule starts it at <span x-data="formatTime"
-                                                   data-iso="{{ panel.facts.starts_at|date:'c' }}"
-                                                   x-text="formatted"></span>, or you can start it below.
+                                                    data-iso="{{ panel.facts.starts_at|date:'c' }}"
+                                                    x-text="formatted"></span>, or you can start it below.
                 {% endif %}
             </p>
             <c-button_row>
@@ -254,11 +256,10 @@ document.addEventListener('alpine:init', () => {
     Alpine.data('competitionAdmin', () => compose(streamMixin(actionUrl), readinessMixin(actionUrl), {
         teamNumbers: '',
         csvContent: '',
-        closeOutName: '',
-        closeOutDate: '',
-        closeOutType: 'invitational',
-        closeOutSeenSeason: '{{ active_season.pk|default_if_none:"" }}',
         openEvent: '{{ panel.stage.event.pk|default_if_none:"" }}',
+        closeOutTarget: '{{ panel.stage.event.pk|default_if_none:"" }}',
+        closeOutRevision: '{{ close_out_event_revision }}',
+        closeOutRecoveryEvent: '',
         closeOutOffered: {{ can_close_out|yesno:"true,false" }},
         closeOutChecking: false,
         closeOutCheckFailed: false,
@@ -279,7 +280,8 @@ document.addEventListener('alpine:init', () => {
         get notCloseOutStreaming() { return !this.closeOutStreaming; },
         get hasCloseOutWarnings() { return this.closeOutWarnings.length > 0; },
         get closeOutBlocked() { return this.loading || !this.closeOutPreview; },
-        get closeOutCanRefresh() { return !this.loading && !this.closeOutChecking && !this.closeOutPreview; },
+        get closeOutTargetLocked() { return this.loading || this.closeOutChecking; },
+        get closeOutCanRefresh() { return this.closeOutTarget && !this.closeOutTargetLocked && !this.closeOutPreview; },
 
         get stopQuestion() {
             return 'Stop the competition?\n\n'
@@ -295,16 +297,29 @@ document.addEventListener('alpine:init', () => {
             if (typed) this.doStreamAction('start_competition', { confirm: typed });
         },
 
+        selectCloseOutEvent(e) {
+            this.closeOutTarget = e.target.value;
+            this.closeOutRevision = e.target.selectedOptions[0]?.dataset.revision || '';
+            this.checkCloseOut();
+        },
+
         async checkCloseOut() {
-            this.closeOutChecking = true;
+            this.closeOutPreview = '';
+            this.closeOutProblem = '';
+            this.closeOutWarnings = [];
             this.closeOutCheckFailed = false;
+            if (!this.closeOutTarget) return;
+            this.closeOutChecking = true;
             try {
-                const result = await wcPost(actionUrl, { action: 'close_out_check' });
+                const result = await wcPost(actionUrl, {
+                    action: 'close_out_check', event: this.closeOutTarget, revision: this.closeOutRevision,
+                });
                 if (result.success && result.event === this.openEvent) {
                     this.closeOutProblem = result.problem;
                     this.closeOutFixes = result.fixes;
                     this.closeOutWarnings = result.warnings;
                     this.closeOutPreview = result.preview;
+                    this.closeOutRecoveryEvent = result.recovery_event;
                     this.closeOutSelected = result.selected;
                     this.closeOutRosterConfirmation = result.roster_confirmation;
                     this.closeOutHeading = result.heading;
@@ -342,11 +357,7 @@ document.addEventListener('alpine:init', () => {
                 const done = await this.doStreamAction('close_out_event', {
                     confirm: typed,
                     preview,
-                    open_event: this.openEvent,
-                    new_name: this.closeOutName,
-                    new_date: this.closeOutDate,
-                    new_type: this.closeOutType,
-                    current_season: this.closeOutSeenSeason,
+                    event: this.closeOutTarget,
                 });
                 this.closeOutRefusal = done && !done.success ? done.message : '';
             }

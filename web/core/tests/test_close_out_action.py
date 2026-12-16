@@ -1,6 +1,7 @@
 """The competition page's Close Out Event: typed confirmation, streamed progress, and the module it shows."""
 
 import json
+import re
 from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
@@ -8,11 +9,10 @@ from unittest.mock import patch
 import pytest
 from django.test import Client
 from django.urls import reverse
-from django.utils.html import strip_tags
 from registration.models import Event, EventResult, EventRosterLockedError, Season
 from registration.services import SchoolChange, set_team_school
 from registration.tests.shown import close_reviewed_event
-from scoring.models import InjectScore, ServiceScore
+from scoring.models import InjectScore, ScorecardDispatch, ServiceScore
 
 from core.admin_views.competition import CLOSE_OUT_CHECK_FAILED
 from core.models import CompetitionConfig, QueuedTask
@@ -35,7 +35,7 @@ def client(gold_team_user):
 
 def _close_out(client, **data):
     if "preview" not in data:
-        data["preview"] = _check(client).json().get("preview", "")
+        data["preview"] = _check(client, data.get("event")).json().get("preview", "")
     response = client.post(reverse("admin_competition_action"), {"action": "close_out_event", **data})
     lines = [json.loads(line) for line in b"".join(response.streaming_content).decode().splitlines()]
     join_detached_runs()
@@ -74,7 +74,7 @@ def test_close_out_streams_each_step_and_closes_the_open_event(client):
     _team_with_school()
     Event.objects.filter(pk=event.pk).update(roster_state=Event.RosterState.FROZEN)
 
-    lines = _close_out(client, open_event=event.pk, confirm="yolo")
+    lines = _close_out(client, event=event.pk, confirm="yolo")
 
     assert [line.get("step") for line in lines[:-1]] == [
         "Closing out: freezing the results, then clearing the live data"
@@ -83,7 +83,7 @@ def test_close_out_streams_each_step_and_closes_the_open_event(client):
         "done": True,
         "success": True,
         "message": "Closed out Inv: archived 1 school result(s), deleted 1 ServiceScore. "
-        "Next: Import the next school list to open an event.",
+        "Next: Open the next event from Seasons to set up its roster.",
     }
     event.refresh_from_db()
     assert not event.is_active and event.is_finalized
@@ -95,7 +95,7 @@ def test_close_out_needs_the_typed_confirmation(client, typed):
     event = _open_event()
     _team_with_school()
 
-    lines = _close_out(client, open_event=event.pk, **({} if typed is None else {"confirm": typed}))
+    lines = _close_out(client, event=event.pk, **({} if typed is None else {"confirm": typed}))
 
     assert lines == [{"done": True, "success": False, "message": 'Type "yolo" to confirm.'}]
     _assert_nothing_happened(event)
@@ -104,9 +104,10 @@ def test_close_out_needs_the_typed_confirmation(client, typed):
 def test_refused_while_the_competition_runs(client):
     event = _open_event()
     _team_with_school()
+    preview = _check(client, event.pk).json()["preview"]
     CompetitionConfig.objects.update_or_create(pk=1, defaults={"applications_enabled": True})
 
-    assert _close_out(client, open_event=event.pk, confirm="yolo")[-1] == {
+    assert _close_out(client, event=event.pk, confirm="yolo", preview=preview)[-1] == {
         "done": True,
         "success": False,
         "message": (
@@ -125,7 +126,7 @@ def test_close_out_needs_admin_or_gold_access(create_user_with_groups, user):
     client.force_login(create_user_with_groups(user, ["WCComps_RedTeam"] if user == "red" else []))
 
     response = client.post(
-        reverse("admin_competition_action"), {"action": "close_out_event", "open_event": event.pk, "confirm": "yolo"}
+        reverse("admin_competition_action"), {"action": "close_out_event", "event": event.pk, "confirm": "yolo"}
     )
 
     assert response.status_code == 403
@@ -138,7 +139,7 @@ def test_admin_can_close_out(admin_user):
     client = Client()
     client.force_login(admin_user)
 
-    assert _close_out(client, open_event=event.pk, confirm="schools verified")[-1]["success"]
+    assert _close_out(client, event=event.pk, confirm="schools verified")[-1]["success"]
 
 
 def test_setup_refuses_a_scored_slot_handover_then_requires_review_of_the_new_scores(client):
@@ -168,15 +169,15 @@ def test_setup_refuses_a_scored_slot_handover_then_requires_review_of_the_new_sc
 
     for confirm, preview, error in (
         ("yolo", page["preview"], "use the roster confirmation"),
-        ("schools verified", "", "preview changed"),
+        ("schools verified", "", "Review the Close Out preview"),
     ):
-        done = _close_out(client, open_event=event.pk, confirm=confirm, preview=preview)[-1]
+        done = _close_out(client, event=event.pk, confirm=confirm, preview=preview)[-1]
         assert not done["success"] and error in done["message"]
         _assert_nothing_happened(event)
         assert InjectScore.objects.filter(pk=new_inject.pk).exists()
 
     assert page["roster_confirmation"] == "schools verified"
-    done = _close_out(client, open_event=event.pk, confirm="schools verified", preview=page["preview"])[-1]
+    done = _close_out(client, event=event.pk, confirm="schools verified", preview=page["preview"])[-1]
     assert done["success"]
     result = event.results.get()
     assert (result.school.name, result.team_number) == ("Replacement School", 1)
@@ -199,93 +200,102 @@ def test_roster_confirmation_only_applies_to_the_exact_preview(client, changed):
         current = _check(client).json()
         assert current["selected"] == old["selected"] and current["roster_confirmation"] == ""
 
-    done = _close_out(client, open_event=event.pk, confirm="schools verified", preview=old["preview"])[-1]
+    done = _close_out(client, event=event.pk, confirm="schools verified", preview=old["preview"])[-1]
     assert not done["success"] and "preview changed" in done["message"]
     _assert_nothing_happened(event)
 
 
-def test_no_open_event_needs_a_name(client):
-    _season()
-    _team_with_school()
-
-    assert _close_out(client, confirm="yolo") == [
-        {
-            "done": True,
-            "success": False,
-            "message": "Give the new event a name, a date and a type.",
-        }
-    ]
-    assert not Event.objects.exists()
+def _recovery_event(season, name="Invitational 1", **kwargs):
+    return Event.objects.create(season=season, name=name, date=date(2026, 10, 3), event_type="invitational", **kwargs)
 
 
-def test_an_event_name_over_255_characters_is_refused(client):
-    _season()
-    _team_with_school()
-
-    lines = _close_out(client, confirm="yolo", new_name="x" * 256, new_date="2026-10-03", new_type="invitational")
-
-    assert lines[-1]["message"] == "The event name must be at most 255 characters."
-    assert not Event.objects.exists()
-
-
-def test_unknown_event_type_is_refused(client):
-    _season()
-    _team_with_school()
-
-    lines = _close_out(client, confirm="yolo", new_name="Inv 1", new_date="2026-10-03", new_type="bogus")
-
-    assert lines[-1]["message"] == "Choose a valid event type."
-    assert not Event.objects.exists()
-
-
-def test_no_open_event_creates_and_closes_it_for_the_current_list(client):
+def test_an_event_draft_cannot_close_out_eventless_scores(client):
     season = _season()
     _team_with_school()
 
-    page = _check(client).json()
-    assert page["preview"] and page["roster_confirmation"] == "schools verified"
-    [card] = page["selected"]
-    assert card.startswith("School 1 (Team 1): Rank 1,")
-    data = {
-        "preview": page["preview"],
-        "new_name": "Invitational 1",
-        "new_date": "2026-10-03",
-        "new_type": "invitational",
-        "current_season": season.pk,
-    }
-    done = _close_out(client, confirm="yolo", **data)[-1]
-    assert not done["success"] and "use the roster confirmation" in done["message"]
+    assert _close_out(
+        client,
+        confirm="schools verified",
+        new_name="Inv",
+        new_date="2026-10-03",
+        new_type="invitational",
+        new_season_name="Crafted",
+        new_season_year="2030",
+        preview="a" * 64,
+    ) == [{"done": True, "success": False, "message": "Choose the event these results belong to."}]
     _assert_nothing_happened()
+    assert list(Season.objects.all()) == [season]
     assert not Event.objects.exists()
 
-    lines = _close_out(client, confirm="schools verified", **data)
+
+def test_eventless_recovery_requires_review_of_the_roster_at_the_chosen_event(client):
+    season = _season()
+    target = _recovery_event(season)
+    placeholder = ScorecardDispatch.objects.create(event=target, legacy=True)
+    other = _recovery_event(season, "Invitational 2")
+    _team_with_school()
+
+    assert not _check(client).json()["preview"]
+    assert not _check(client, target.pk).json()["preview"]
+    page = _check(client, target.pk, revision=_shown_revision(client, target)).json()
+    assert page["preview"] and page["roster_confirmation"] == "schools verified"
+    assert page["recovery_event"] == "Invitational 1 (2026), Oct. 3, 2026"
+    [card] = page["selected"]
+    assert card.startswith("School 1 (Team 1): Rank 1,")
+    for event, confirm, reason in (
+        (target, "yolo", "use the roster confirmation"),
+        (other, "schools verified", "preview changed"),
+    ):
+        done = _close_out(client, event=event.pk, confirm=confirm, preview=page["preview"])[-1]
+        assert not done["success"] and reason in done["message"]
+        _assert_nothing_happened()
+        assert not event.team_assignments.exists()
+
+    lines = _close_out(client, event=target.pk, confirm="schools verified", preview=page["preview"])
 
     assert lines[-1]["success"] and lines[-1]["message"].startswith("Closed out Invitational 1:")
     result = EventResult.objects.get()
-    assert result.event.name == "Invitational 1"
-    assert not result.event.is_active
+    assert result.event == target
+    assert not result.event.is_active and result.event.is_finalized
+    assert not other.team_assignments.exists()
     assert not ServiceScore.objects.exists()
+    assert ScorecardDispatch.objects.get(event=target) == placeholder
 
 
-def test_a_new_event_is_refused_when_an_event_opened_since_the_page_loaded(client):
+@pytest.mark.parametrize("opened_target", [True, False])
+def test_a_recovery_preview_cannot_close_an_event_opened_since_the_preview(client, opened_target):
+    target = _recovery_event(_season())
     _team_with_school()
-    event = _open_event()
+    revision = _shown_revision(client, target)
+    preview = _check(client, target.pk, revision=revision).json()["preview"]
+    assert preview
+    event = target if opened_target else _recovery_event(target.season, "Unexpected")
+    event.open()
 
-    lines = _close_out(
-        client,
-        confirm="yolo",
-        new_name="Invitational 1",
-        new_date="2026-10-03",
-        new_type="invitational",
-        current_season=event.season.pk,
-    )
+    assert not _check(client, target.pk, revision=revision).json()["preview"]
+    lines = _close_out(client, event=target.pk, confirm="schools verified", preview=preview)
 
-    assert lines[-1] == {
-        "done": True,
-        "success": False,
-        "message": "Inv (2026) was opened since the page loaded. Reload the page.",
-    }
+    assert not lines[-1]["success"]
     _assert_nothing_happened(event)
+
+
+@pytest.mark.parametrize(("field", "value"), [("name", "Renamed invitational"), ("date", date(2026, 11, 9))])
+def test_recovery_refuses_an_event_edited_before_preview_or_confirm(client, field, value):
+    target = _recovery_event(_season())
+    _team_with_school()
+    revision = _shown_revision(client, target)
+    preview = _check(client, target.pk, revision=revision).json()["preview"]
+    assert preview
+
+    setattr(target, field, value)
+    target.save(update_fields=[field, "updated_at"])
+
+    stale = _check(client, target.pk, revision=revision).json()
+    assert not stale["preview"] and "event changed" in stale["problem"]
+    done = _close_out(client, event=target.pk, confirm="schools verified", preview=preview)[-1]
+    assert not done["success"] and "preview changed" in done["message"]
+    _assert_nothing_happened()
+    assert not target.team_assignments.exists()
 
 
 def _page(client):
@@ -300,7 +310,7 @@ def test_the_page_offers_close_out_for_the_open_event_once_stopped(client):
 
     assert BUTTON in page
     assert "Before you close out" in page
-    assert 'id="close_out_name"' not in page
+    assert 'id="close_out_event"' not in page
 
 
 def test_the_page_hides_close_out_while_the_competition_runs(client):
@@ -314,25 +324,31 @@ def test_the_page_hides_close_out_while_the_competition_runs(client):
     assert "When the competition ends, stop it with Stop Competition on the Competition page." in page
 
 
-def test_with_no_event_open_the_page_asks_for_the_event_and_names_the_season(client):
+def test_recovery_offers_only_unused_events_in_the_active_season(client):
     season = _season()
+    suitable = _recovery_event(season)
+    _recovery_event(season, "Frozen historic event", roster_state=Event.RosterState.FROZEN)
+    _recovery_event(Season.objects.create(name="2025", year=2025), "Earlier season event")
     _team_with_school()
 
     page = _page(client)
 
     assert BUTTON in page
-    assert 'id="close_out_name"' in page
-    assert f"new event in {season.name}" in strip_tags(page)
+    assert 'id="close_out_event"' in page
+    assert "Choose the event actually played" in page
+    assert f'href="{reverse("registration_season_list")}">Manage seasons and events</a>' in page
+    assert re.search(rf'<option value="{suitable.pk}"\s+data-revision="[0-9a-f]+">Invitational 1 \(2026\)', page)
+    assert "Frozen historic event" not in page and "Earlier season event" not in page
 
 
-def test_after_closing_out_the_page_points_at_the_next_import(client):
+def test_after_closing_out_the_page_points_at_seasons(client):
     event = _open_event()
     _team_with_school()
     close_reviewed_event(event, "gold")
 
     page = _page(client)
 
-    assert "Import the next school list to open an event." in page
+    assert "Open the next event from Seasons to set up its roster." in page
     assert BUTTON not in page
 
 
@@ -346,8 +362,38 @@ def test_the_pages_no_longer_offer_finalize_clear_or_cleanup(client):
         assert gone not in page
 
 
-def _check(client):
-    return client.post(reverse("admin_competition_action"), {"action": "close_out_check"})
+def _shown_revision(client, event):
+    return re.search(rf'<option value="{event.pk}"\s+data-revision="([^"]+)"', _page(client))[1]
+
+
+def _check(client, event=None, *, revision=None):
+    data = {"action": "close_out_check"}
+    if revision is None:
+        page = client.get(reverse("admin_competition"))
+        revision = page.context["close_out_event_revision"] if page.status_code == 200 else ""
+        if event is None and revision:
+            event = page.context["panel"].stage.event.pk
+    if event is not None:
+        data["event"] = event
+    if revision:
+        data["revision"] = revision
+    return client.post(reverse("admin_competition_action"), data)
+
+
+def test_close_out_refuses_an_open_event_renamed_through_its_season(client):
+    event = _open_event()
+    _team_with_school()
+    old_revision = client.get(reverse("admin_competition")).context["close_out_event_revision"]
+    preview = _check(client, event.pk, revision=old_revision).json()["preview"]
+    assert preview
+
+    Season.objects.filter(pk=event.season_id).update(name="Renamed season")
+
+    stale = _check(client, event.pk, revision=old_revision).json()
+    assert not stale["preview"] and "event changed" in stale["problem"]
+    done = _close_out(client, event=event.pk, confirm="schools verified", preview=preview)[-1]
+    assert not done["success"] and "preview changed" in done["message"]
+    _assert_nothing_happened(event)
 
 
 def test_the_check_lists_unfinished_work_with_links_and_no_problem(client):
@@ -440,35 +486,14 @@ def test_right_after_an_import_the_page_offers_no_close_out(client, gold_team_us
 
 
 def test_with_no_season_active_close_out_points_at_the_seasons_page(client):
-    Season.objects.create(name="2025", year=2025)
+    target = _recovery_event(Season.objects.create(name="2025", year=2025))
     _team_with_school()
 
     page = _page(client)
-    lines = _close_out(
-        client, confirm="yolo", new_name="Invitational 1", new_date="2026-10-03", new_type="invitational"
-    )
+    lines = _close_out(client, event=target.pk, confirm="schools verified", preview="a" * 64)
 
     assert BUTTON not in page
     assert "No season is active" in page and "Seasons page" in page
     assert not lines[-1]["success"]
     assert "No season is active" in lines[-1]["message"]
-    assert not EventResult.objects.exists()
-
-
-def test_a_crafted_close_out_cannot_start_a_new_season(client):
-    old = _season()
-    _team_with_school()
-
-    _close_out(
-        client,
-        confirm="schools verified",
-        new_name="Invitational 1",
-        new_date="2026-10-03",
-        new_type="invitational",
-        current_season=old.pk,
-        new_season_name="Crafted",
-        new_season_year="2030",
-    )
-
-    assert list(Season.objects.all()) == [old]
-    assert EventResult.objects.get().event.season == old
+    _assert_nothing_happened()

@@ -10,12 +10,12 @@ from django.db import transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, JsonResponse, StreamingHttpResponse
 from django.shortcuts import render
 from django.urls import reverse
+from django.utils.formats import date_format
 from django.views.decorators.http import require_POST
 from registration.close_out_checks import close_out_warnings
-from registration.models import Event, Season
+from registration.models import Event
 from registration.services import (
     CloseOutError,
-    NewEvent,
     TeamFix,
     cancel_event,
     cancel_event_problem,
@@ -24,6 +24,9 @@ from registration.services import (
     close_out_capture,
     close_out_event,
     close_out_problem,
+    close_out_target_problem,
+    event_revision,
+    recovery_events,
 )
 from registration.stage import EventStage, event_stage
 from scoring.models import QuotientMetadataCache
@@ -47,6 +50,7 @@ from core.forms import (
     AppSlugForm,
     CancelEventForm,
     CloseOutForm,
+    CloseOutPreviewForm,
     ResetPasswordsForm,
     SetMaxMembersForm,
     StartMessageForm,
@@ -258,9 +262,7 @@ def _action_reset_passwords(request: HttpRequest, authentik_username: str) -> Js
     return JsonResponse({"success": result.complete, "message": result.summary(), "csv": csv_content})
 
 
-def _stream_close_out(
-    target: Event | NewEvent, authentik_username: str, preview: str, roster_reviewed: bool
-) -> Iterator[str]:
+def _stream_close_out(target: Event, authentik_username: str, preview: str, roster_reviewed: bool) -> Iterator[str]:
     yield _progress("Closing out: freezing the results, then clearing the live data", 1, 1)
     try:
         outcome = close_out_event(target, authentik_username, preview=preview, roster_reviewed=roster_reviewed)
@@ -280,6 +282,19 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
         problem = close_out_problem(stage)
         fixes = []
         capture = None
+        recovery_target = None
+        if not problem:
+            form = CloseOutPreviewForm(request.POST)
+            if not form.is_valid():
+                problem = str(next(iter(form.errors.values()))[0])
+            else:
+                target = cast(Event, form.cleaned_data["event"])
+                if form.cleaned_data["revision"] != event_revision(target):
+                    problem = "This event changed since the page loaded. Reload the page to review it."
+                else:
+                    problem = close_out_target_problem(target, stage)
+                    if stage.event is None:
+                        recovery_target = target
         if not problem:
             try:
                 capture = close_out_capture(stage.event)
@@ -301,7 +316,7 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
                 for row in capture.roster
             ]
         )
-        preview = capture.preview(stage.event, notices) if capture is not None else ""
+        preview = capture.preview(stage.event, notices, recovery_target=recovery_target) if capture is not None else ""
     except Exception:
         logger.exception("Close-out check failed")
         return JsonResponse({"error": CLOSE_OUT_CHECK_FAILED}, status=500)
@@ -313,9 +328,14 @@ def _action_close_out_check(request: HttpRequest, authentik_username: str) -> Js
             "warnings": warnings,
             "event": str(stage.event.pk) if stage.event else "",
             "preview": preview,
+            "recovery_event": (
+                f"{recovery_target}, {date_format(recovery_target.date)}" if preview and recovery_target else ""
+            ),
             "selected": selected,
             "roster_confirmation": (
-                CloseOutForm.ROSTER_CONFIRMATION if capture and capture.requires_roster_review else ""
+                CloseOutForm.ROSTER_CONFIRMATION
+                if capture and (recovery_target is not None or capture.requires_roster_review)
+                else ""
             ),
             "heading": "Saved school scorecards" if capture and capture.saved else "Current official school scorecards",
         }
@@ -349,7 +369,7 @@ def _action_close_out_event(request: HttpRequest, authentik_username: str) -> St
     return StreamingHttpResponse(
         run_detached(
             _stream_close_out(
-                form.target(),
+                form.cleaned_data["event"],
                 authentik_username,
                 form.cleaned_data["preview"],
                 form.cleaned_data["confirm"] == CloseOutForm.ROSTER_CONFIRMATION,
@@ -406,16 +426,15 @@ def _live_context(stage: EventStage) -> dict[str, object]:
 
 def _close_out_context(stage: EventStage) -> dict[str, object]:
     refusal = close_out_problem(stage)
-    active_season = Season.objects.active()
+    targets = recovery_events(stage) if not refusal else []
+    if not refusal and stage.event is None and not targets:
+        refusal = "No unused event in the active season. Set up the event this competition was played for on Seasons."
     return {
         "close_out_check_failed": CLOSE_OUT_CHECK_FAILED,
-        # Close Out records scores with no event in the active season; the Seasons page makes one active
-        "needs_active_season": stage.event is None and active_season is None,
-        "active_season": active_season,
+        "recovery_events": [(event, event_revision(event)) for event in targets],
+        "close_out_event_revision": event_revision(stage.event) if stage.event and not refusal else "",
         "can_close_out": not refusal,
-        # Shown when the section offers no button
         "close_out_refusal": refusal,
-        "event_type_choices": Event.EVENT_TYPE_CHOICES,
     }
 
 

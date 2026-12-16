@@ -314,9 +314,7 @@ def test_assign_teams_is_refused_for_an_event_that_is_not_open(gold_team_user, e
 
     response = client.post(reverse("registration_assign_teams", args=[other.pk]), follow=True)
 
-    assert [str(m) for m in response.context["messages"]] == [
-        "Teams can only be assigned for the open event: import its school list first."
-    ]
+    assert [str(m) for m in response.context["messages"]] == ["Open the event before assigning teams."]
     assert not SchoolInfo.objects.exists()
     assert not EventTeamAssignment.objects.exists()
 

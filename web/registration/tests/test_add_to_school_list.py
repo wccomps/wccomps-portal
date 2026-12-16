@@ -9,8 +9,10 @@ from registration.services import (
     ImportBlockedError,
     SchoolListRow,
     add_to_school_list,
+    event_revision,
     free_teams,
     held_schools,
+    school_list_revision,
     set_team_school,
 )
 from team.models import SchoolInfo, Team, default_team_name
@@ -56,7 +58,7 @@ def test_new_schools_get_their_teams_and_existing_schools_keep_theirs(event, tea
         SchoolListRow(4, "School Three", "coach@example.edu", "backup@example.edu", "Contact the coach first."),
     ]
 
-    counts = add_to_school_list(event, rows, "gold")
+    counts = add_to_school_list(event.pk, rows, "gold", reviewed_event=event_revision(event))
 
     assert counts == {"created": 2, "activated": 1}
     assert _holders() == {1: "School One", 3: "School Two", 4: "School Three"}
@@ -78,7 +80,7 @@ def test_adding_never_touches_existing_teams_names_or_assignments(event, teams):
     _school_on(teams[0], "School One")
     Team.objects.filter(team_number=1).update(team_name="School One Team")
 
-    add_to_school_list(event, [_row(2, "School Two")], "gold")
+    add_to_school_list(event.pk, [_row(2, "School Two")], "gold", reviewed_event=event_revision(event))
 
     assert Team.objects.get(team_number=1).team_name == "School One Team"
     assert EventTeamAssignment.objects.get(event=event, team=teams[0]).school.name == "School One"
@@ -104,7 +106,7 @@ def test_adding_is_allowed_after_a_packet_went_out_and_teams_linked_discord(even
     user = User.objects.create(username="member")
     DiscordLink.objects.create(discord_id=1, discord_username="member", user=user, team=teams[0], is_active=True)
 
-    add_to_school_list(event, [_row(2, "School Two")], "gold")
+    add_to_school_list(event.pk, [_row(2, "School Two")], "gold", reviewed_event=event_revision(event))
 
     assert _holders() == {1: "School One", 2: "School Two"}
 
@@ -112,13 +114,13 @@ def test_adding_is_allowed_after_a_packet_went_out_and_teams_linked_discord(even
 def test_adding_needs_the_open_event(season, event, teams):
     other = Event.objects.create(season=season, name="Next", event_type="invitational", date=date(2026, 11, 7))
 
-    with pytest.raises(ImportBlockedError, match="Add schools needs the open event"):
-        add_to_school_list(other, [_row(2, "School Two")], "gold")
+    with pytest.raises(ImportBlockedError, match="Open the event from Seasons before adding schools"):
+        add_to_school_list(other.pk, [_row(2, "School Two")], "gold", reviewed_event=event_revision(other))
 
     event.is_active = False
     event.save()
-    with pytest.raises(ImportBlockedError, match="Add schools needs the open event"):
-        add_to_school_list(event, [_row(2, "School Two")], "gold")
+    with pytest.raises(ImportBlockedError, match="Open the event from Seasons before adding schools"):
+        add_to_school_list(event.pk, [_row(2, "School Two")], "gold", reviewed_event=event_revision(event))
     assert not SchoolInfo.objects.exists()
 
 
@@ -126,7 +128,9 @@ def test_a_team_given_a_school_since_the_preview_refuses_the_whole_add(event, te
     _school_on(teams[1], "School One")
 
     with pytest.raises(ImportBlockedError, match="Team 2 is no longer free"):
-        add_to_school_list(event, [_row(3, "School Two"), _row(2, "School Three")], "gold")
+        add_to_school_list(
+            event.pk, [_row(3, "School Two"), _row(2, "School Three")], "gold", reviewed_event=event_revision(event)
+        )
 
     assert _holders() == {2: "School One"}
     assert not Team.objects.get(team_number=3).is_active
@@ -136,7 +140,7 @@ def test_a_team_held_at_the_open_event_alone_is_not_free(event, teams):
     EventTeamAssignment.objects.create(event=event, team=teams[1], school=School.for_name("School One"))
 
     with pytest.raises(ImportBlockedError, match="Team 2 is no longer free"):
-        add_to_school_list(event, [_row(2, "School Two")], "gold")
+        add_to_school_list(event.pk, [_row(2, "School Two")], "gold", reviewed_event=event_revision(event))
 
     assert EventTeamAssignment.objects.get(event=event, team=teams[1]).school.name == "School One"
     assert 2 not in set(free_teams(event).values_list("team_number", flat=True))
@@ -146,14 +150,16 @@ def test_a_school_put_on_the_list_since_the_preview_refuses_the_whole_add(event,
     _school_on(teams[0], "School One")
 
     with pytest.raises(ImportBlockedError, match="school one is already on the list"):
-        add_to_school_list(event, [_row(2, "School Two"), _row(3, "school one")], "gold")
+        add_to_school_list(
+            event.pk, [_row(2, "School Two"), _row(3, "school one")], "gold", reviewed_event=event_revision(event)
+        )
 
     assert _holders() == {1: "School One"}
 
 
 def test_a_row_for_a_team_that_no_longer_exists_refuses_the_add(event, teams):
     with pytest.raises(ImportBlockedError, match="These teams no longer exist: 9"):
-        add_to_school_list(event, [_row(9, "School Two")], "gold")
+        add_to_school_list(event.pk, [_row(9, "School Two")], "gold", reviewed_event=event_revision(event))
 
 
 def test_free_teams_are_those_no_school_holds(event, teams):
@@ -183,7 +189,7 @@ def test_a_team_still_carrying_per_team_data_is_not_free(event, teams, leftover)
 
     assert 2 not in set(free_teams(event).values_list("team_number", flat=True))
     with pytest.raises(ImportBlockedError, match="Team 2 is no longer free"):
-        add_to_school_list(event, [_row(2, "School Two")], "gold")
+        add_to_school_list(event.pk, [_row(2, "School Two")], "gold", reviewed_event=event_revision(event))
 
 
 @pytest.mark.parametrize("change", ["replace-school", "remove", "clear", "replace-list"])
@@ -212,7 +218,9 @@ def test_started_orange_grading_cannot_pass_to_another_school(event, teams, djan
             case "clear":
                 clear_school_list()
             case "replace-list":
-                import_school_list(event, [_row(1, "Next School")], "gold")
+                import_school_list(
+                    event.pk, [_row(1, "Next School")], "gold", reviewed_roster=school_list_revision(event)
+                )
 
     assert event.team_assignments.get().school.name == "Original School"
     assert _holders() == {1: "Original School"}
@@ -260,11 +268,11 @@ def test_only_started_orange_grading_reserves_an_unassigned_slot(event, teams, d
     )
 
     if status == "pending":
-        add_to_school_list(event, [_row(1, "Late School")], "gold")
+        add_to_school_list(event.pk, [_row(1, "Late School")], "gold", reviewed_event=event_revision(event))
         assert event.team_assignments.get().school.name == "Late School"
     else:
         with pytest.raises(ImportBlockedError, match="Team 1 is no longer free"):
-            add_to_school_list(event, [_row(1, "Late School")], "gold")
+            add_to_school_list(event.pk, [_row(1, "Late School")], "gold", reviewed_event=event_revision(event))
         assert not event.team_assignments.exists()
 
 
@@ -284,7 +292,7 @@ def test_handing_over_a_team_with_old_channels_queues_their_removal_ahead_of_a_l
     Team.objects.filter(pk=teams[1].pk).update(discord_role_id=5, discord_category_id=6)
     assert 2 in set(free_teams(event).values_list("team_number", flat=True))
 
-    add_to_school_list(event, [_row(2, "School Two")], "gold")
+    add_to_school_list(event.pk, [_row(2, "School Two")], "gold", reviewed_event=event_revision(event))
     QueuedTask.enqueue(SetupTeamInfrastructure(team_number=2))
 
     queued = QueuedTask.objects.order_by("created_at", "pk").values_list("task_type", "backend", "payload__team_number")
@@ -446,7 +454,7 @@ def test_a_member_unlinked_before_does_not_hold_back_removing_or_clearing_the_sc
 
     # An external sign-in while the slot is vacant must not authorize a session for the next school.
     account.force_login(User.objects.get(username="team01"))
-    add_to_school_list(event, [_row(1, "New School")], "gold")
+    add_to_school_list(event.pk, [_row(1, "New School")], "gold", reviewed_event=event_revision(event))
     assert not account.get(reverse("home")).wsgi_request.user.is_authenticated
 
 
@@ -472,7 +480,7 @@ def test_add_does_not_wait_for_a_new_accounts_lock_after_locking_teams(event, te
 
     def add():
         try:
-            return add_to_school_list(event, [_row(1, "New School")], "gold")
+            return add_to_school_list(event.pk, [_row(1, "New School")], "gold", reviewed_event=event_revision(event))
         finally:
             connection.close()
 
@@ -512,15 +520,15 @@ def test_vacating_a_slot_does_not_let_a_successor_inherit_its_tickets(event, tea
     with pytest.raises(SchoolHasPrivateRecordsError, match="Team 1 has tickets or incident reports"):
         _school_on(team, "Next School")
     with pytest.raises(ImportBlockedError, match="Team 1 is no longer free"):
-        add_to_school_list(event, [_row(1, "Next School")], "gold")
+        add_to_school_list(event.pk, [_row(1, "Next School")], "gold", reviewed_event=event_revision(event))
     with pytest.raises(ImportBlockedError, match="Teams have already started using their team numbers"):
-        import_school_list(event, [_row(1, "Next School")], "gold")
+        import_school_list(event.pk, [_row(1, "Next School")], "gold", reviewed_roster=school_list_revision(event))
 
     assert not _holders()
     assert not event.team_assignments.exists()
     assert Ticket.objects.filter(pk=ticket.pk, team=team).exists()
     ticket.delete()
-    add_to_school_list(event, [_row(1, "Next School")], "gold")
+    add_to_school_list(event.pk, [_row(1, "Next School")], "gold", reviewed_event=event_revision(event))
     assert _holders() == {1: "Next School"}
 
 
@@ -555,6 +563,6 @@ def test_add_refuses_a_slot_linked_after_selection(event, teams, monkeypatch):
 
     monkeypatch.setattr(services, "lock_team_accounts", lock_after_link)
     with pytest.raises(ImportBlockedError, match="Team 1 is no longer free"):
-        add_to_school_list(event, [row], "gold")
+        add_to_school_list(event.pk, [row], "gold", reviewed_event=event_revision(event))
     assert DiscordLink.objects.filter(team=team, user=user, is_active=True).exists()
     assert not event.team_assignments.exists()

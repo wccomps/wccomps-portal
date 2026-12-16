@@ -3,13 +3,16 @@
 import re
 
 import pytest
+from django.contrib.admin import site
 from django.contrib.auth.models import User
 from django.db import connection
-from django.test import Client
+from django.test import Client, RequestFactory
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
 from core.models import UserGroups
+from registration.admin import SeasonAdmin
+from registration.forms import SeasonForm
 from registration.models import Season
 
 pytestmark = pytest.mark.django_db
@@ -99,10 +102,67 @@ def test_the_admin_shows_is_active_read_only_and_activates_through_its_action():
     assert Season.objects.active() == new
 
 
+def test_activating_through_the_form_locks_the_school_list_before_updating_the_season():
+    current = Season.objects.create(name="2025", year=2025, is_active=True)
+    other = Season.objects.create(name="2026", year=2026)
+    form = SeasonForm({"name": "Renamed", "year": 2026, "is_active": "on"}, instance=other)
+    assert form.is_valid()
+
+    with CaptureQueriesContext(connection) as queries:
+        form.save()
+
+    sql = [q["sql"] for q in queries.captured_queries]
+    lock = next(i for i, q in enumerate(sql) if "pg_advisory_xact_lock" in q)
+    write = next(i for i, q in enumerate(sql) if q.startswith('UPDATE "registration_season"'))
+    assert lock < write
+    current.refresh_from_db()
+    other.refresh_from_db()
+    assert (current.is_active, other.is_active, other.name) == (False, True, "Renamed")
+
+
+@pytest.mark.parametrize("initially_active", [True, False])
+@pytest.mark.parametrize("django_admin", [False, True], ids=["portal", "django-admin"])
+def test_a_stale_season_form_does_not_undo_an_activation(initially_active, django_admin, admin_user):
+    season = Season.objects.create(name="2026", year=2026, is_active=initially_active)
+    other = Season.objects.create(name="2025", year=2025, is_active=not initially_active)
+    data = {"name": "Renamed", "year": 2026}
+    if django_admin:
+        request = RequestFactory().post("/")
+        request.user = admin_user
+        model_admin = SeasonAdmin(Season, site)
+        form = model_admin.get_form(request, season)(data, instance=season)
+    else:
+        form = SeasonForm(data, instance=season)
+    assert form.is_valid()
+    winner = other if initially_active else Season.objects.get(pk=season.pk)
+    winner.activate()
+
+    if django_admin:
+        model_admin.save_model(request, form.save(commit=False), form, change=True)
+    else:
+        form.save()
+
+    season.refresh_from_db()
+    assert season.name == "Renamed"
+    assert list(Season.objects.filter(is_active=True)) == [winner]
+
+
+def test_season_deleted_during_edit_is_not_recreated(gold_client, monkeypatch):
+    season = Season.objects.create(name="2026", year=2026)
+    save = SeasonForm.save
+
+    def delete_then_save(form):
+        Season.objects.filter(pk=season.pk).delete()
+        return save(form)
+
+    monkeypatch.setattr(SeasonForm, "save", delete_then_save)
+    response = gold_client.post(reverse("registration_season_edit", args=[season.pk]), {"name": "Edited", "year": 2026})
+    assert response.status_code == 404
+    assert not Season.objects.filter(pk=season.pk).exists()
+
+
 def test_the_season_form_saves_and_activates_in_one_transaction():
     from unittest.mock import patch
-
-    from registration.forms import SeasonForm
 
     form = SeasonForm({"name": "2026", "year": 2026, "is_active": "on"})
     assert form.is_valid()

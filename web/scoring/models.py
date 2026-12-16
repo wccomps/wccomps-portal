@@ -770,6 +770,11 @@ class ScorecardDispatch(models.Model):
     paused_at = models.DateTimeField(null=True, blank=True)
     revision = models.PositiveIntegerField(default=0)
 
+    @classmethod
+    def with_history(cls) -> models.QuerySet[ScorecardDispatch]:
+        """Dispatches other than the empty legacy markers seeded for every existing event."""
+        return cls.objects.exclude(legacy=True, paused_at__isnull=True, revision=0, deliveries__isnull=True)
+
 
 class ScorecardDelivery(models.Model):
     """The history for a school in a team slot at one event, even if the slot is later reassigned."""

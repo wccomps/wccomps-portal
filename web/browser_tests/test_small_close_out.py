@@ -124,6 +124,40 @@ def _legacy_zip(event):
 
 
 @pytest.mark.browser
+def test_recovery_shows_the_reviewed_event_and_requires_reload_after_its_date_changes(
+    gold_team_user, live_server, pw_browser
+):
+    from registration.services import set_team_school
+
+    season = Season.objects.create(name="Synthetic season", year=2030, is_active=True)
+    event = Event.objects.create(season=season, name="Synthetic event", date=date(2030, 1, 1))
+    team = Team.objects.create(team_name="Example blue team", team_number=1, is_active=True)
+    set_team_school(team, "Example University", contact_email="coach@example.test")
+    ServiceScore.objects.create(team=team, service_points=100)
+
+    with create_session_context(pw_browser, live_server, gold_team_user) as context:
+        context.route(
+            "**/*",
+            lambda route: route.continue_() if route.request.url.startswith(live_server.url + "/") else route.abort(),
+        )
+        page = context.new_page()
+        page.goto(live_server.url + reverse("admin_competition"))
+        event.date = date(2030, 1, 2)
+        event.save(update_fields=["date", "updated_at"])
+
+        page.get_by_label("Event played").select_option(str(event.pk))
+        expect(page.get_by_text("This event changed since the page loaded.", exact=False)).to_be_visible()
+        close = page.get_by_role("button", name="Close Out Event", exact=True)
+        expect(close).to_be_disabled()
+        page.reload()
+        page.get_by_label("Event played").select_option(str(event.pk))
+        reviewed = page.get_by_role("strong").filter(has_text="Synthetic event (Synthetic season), Jan. 2, 2030")
+        expect(reviewed).to_be_visible()
+        expect(page.get_by_text("Example University (Team 1): Rank 1,", exact=False)).to_be_visible()
+        expect(close).to_be_enabled()
+
+
+@pytest.mark.browser
 @pytest.mark.parametrize("saved", [False, True], ids=["current", "saved-and-retained-zip"])
 def test_gold_closes_stopped_event_with_inactive_assigned_scores(
     stopped, saved, gold_team_user, live_server, pw_browser, mailoutbox
@@ -271,6 +305,12 @@ def test_gold_closes_stopped_event_with_inactive_assigned_scores(
     assert viewer.get(archive_url).status_code == viewer.get(archive_url + "?version=retained").status_code == 403
 
 
+def _check(client, url, event):
+    from registration.services import event_revision
+
+    return client.post(url, {"action": "close_out_check", "event": event.pk, "revision": event_revision(event)}).json()
+
+
 @pytest.mark.parametrize(
     "failure",
     [
@@ -295,7 +335,7 @@ def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailout
     client = Client()
     client.force_login(gold_team_user)
     action_url = reverse("admin_competition_action")
-    preview = client.post(action_url, {"action": "close_out_check"}).json()["preview"]
+    preview = _check(client, action_url, event)["preview"]
     assert preview
     archive = None
     if failure == "stale":
@@ -402,16 +442,17 @@ def test_refusals_do_not_close_or_wipe(stopped, gold_team_user, failure, mailout
             reply.status_code == 400 and (b"retained archive" if archive else b"cannot be cancelled") in reply.content
         )
     else:
-        data = {"action": "close_out_event", "open_event": event.pk, "confirm": "yolo"}
+        data = {"action": "close_out_event", "event": event.pk, "confirm": "yolo"}
         if failure != "missing-preview":
             data["preview"] = preview
         if failure in saved_failures:
-            check = client.post(action_url, {"action": "close_out_check"}).json()
+            check = _check(client, action_url, event)
             assert not check["preview"] and saved_failures[failure] in check["problem"]
         reply = client.post(action_url, data)
         done = json.loads(b"".join(reply.streaming_content).splitlines()[-1])
         assert not done["success"]
-        assert saved_failures.get(failure, "preview changed") in done["message"]
+        expected = "Review the Close Out preview" if failure == "missing-preview" else "preview changed"
+        assert saved_failures.get(failure, expected) in done["message"]
     assert before == [
         list(model.objects.order_by("pk").values())
         for model in (
@@ -472,10 +513,8 @@ def test_valid_saved_subset_keeps_ranks_unranked_card_and_writer_rounding(stoppe
     client = Client()
     client.force_login(gold_team_user)
     url = reverse("admin_competition_action")
-    check = client.post(url, {"action": "close_out_check"}).json()
+    check = _check(client, url, event)
     assert (preview := check["preview"]), check["problem"]
-    reply = client.post(
-        url, {"action": "close_out_event", "open_event": event.pk, "confirm": "yolo", "preview": preview}
-    )
+    reply = client.post(url, {"action": "close_out_event", "event": event.pk, "confirm": "yolo", "preview": preview})
     assert json.loads(b"".join(reply.streaming_content).splitlines()[-1])["success"]
     assert {card.pk: (card.rank, card.total_score, card.scorecard) for card in event.results.all()} == expected

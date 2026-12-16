@@ -3,7 +3,6 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date
 from enum import StrEnum
 from typing import Literal, TypedDict
 
@@ -15,7 +14,15 @@ from packets.models import Packet, packets_sent
 from scoring.calculator import compute_standings
 from scoring.dispatch import legacy_delivered_recipients
 from scoring.export import CloseOutExport, export_all_zip_bytes
-from scoring.models import IncidentReport, QuotientMetadataCache, ScorecardAttempt, ServiceDetail, ServiceScore
+from scoring.models import (
+    IncidentReport,
+    QuotientMetadataCache,
+    ScorecardAttempt,
+    ScorecardDispatch,
+    ServiceCorrectionBatch,
+    ServiceDetail,
+    ServiceScore,
+)
 from scoring.scorecard import build_peer_context, build_scorecard_context
 from scoring.service_corrections import correction_problem
 from scoring.snapshot import (
@@ -39,7 +46,14 @@ from core.queued_tasks import (
 from core.services.competition import run_lock
 from core.services.linking import COMPETITION_CLEANUP, SCHOOL_CHANGED, unlink_teams
 from core.team_accounts import is_team_account, team_folder
-from team.models import DiscordLink, SchoolInfo, Team, default_team_name, single_account, team_username
+from team.models import (
+    DiscordLink,
+    SchoolInfo,
+    Team,
+    default_team_name,
+    single_account,
+    team_username,
+)
 from ticketing.models import Ticket
 
 from .close_out_checks import CloseOutWarning, close_out_warnings
@@ -535,80 +549,95 @@ class ImportBlockedError(Exception):
     """Why a school list can't be imported into or added to the event now."""
 
 
-@dataclass(frozen=True)
-class NewSeason:
-    """A season to create, as the only active one, with the event it holds."""
-
-    name: str
-    year: int
-
-    def __str__(self) -> str:
-        return self.name
-
-
-@dataclass(frozen=True)
-class NewEvent:
-    """An event to create for a school list: the import's new event, or the event Close Out records for scores
-    that ran without an import. seen_season: the id of the season that was active when the page showed it (None when
-    none was); the event is refused if another is active now. season: a new season for it, from the import only:
-    needed when none is active, or started at a new school year."""
-
-    name: str
-    date: date
-    event_type: str
-    seen_season: int | None
-    season: NewSeason | None = None
-
-    def __str__(self) -> str:
-        return f"New: {self.name}" + (f", in new season {self.season}" if self.season else "")
-
-
 SEASON_CHANGED = "The active season changed since this page loaded. Reopen the page and review the current season."
 
 
-def new_event_problem(new_event: NewEvent) -> str:
-    """Why the new event (and its new season) can't be created now, or ''."""
-    active = Season.objects.active()
-    if (active.pk if active else None) != new_event.seen_season:
+def _unused_event_problem(event: Event) -> str:
+    if not event.season.is_active:
         return SEASON_CHANGED
-    if new_event.season is None:
-        if active is None:
-            return "No season is active: give the new season a name and a year."
-        if Event.objects.filter(season=active, name=new_event.name).exists():
-            return f"The {active} season already has an event named {new_event.name}. Choose another name."
-        return ""
-    if taken := Season.objects.filter(year=new_event.season.year).first():
-        if taken.is_active:
-            return (
-                f"{taken.year} is the year of the active season, {taken}: leave the new season empty to put the "
-                "event in it."
-            )
-        return (
-            f"The {taken} season already has the year {new_event.season.year}. Pick another year, or activate "
-            "that season."
-        )
+    if problem := event.reopen_problem():
+        return problem
+    if (
+        Event.objects.filter(pk=event.pk)
+        .filter(_event_records() | Exists(EventTeamAssignment.objects.filter(event_id=OuterRef("pk"))))
+        .exists()
+    ):
+        return f"{event} already has a roster or event records. Choose an unused event."
     return ""
 
 
-def _create_event(new_event: NewEvent) -> Event:
-    """Save the new event, not yet open, in the active season or in its new season, which becomes the only active
-    one. Call under the school list lock once new_event_problem has nothing to say."""
-    if new_event.season is None:
-        season = Season.objects.get(is_active=True)
-    else:
-        season = Season.objects.create(name=new_event.season.name, year=new_event.season.year)
-        season.activate()
-    return Event.objects.create(
-        season=season,
-        name=new_event.name,
-        date=new_event.date,
-        event_type=new_event.event_type,
-        # Schools come from the list, not the public registration form
-        registration_open=False,
+def _event_records() -> Q:
+    event = OuterRef("pk")
+    dispatches = ScorecardDispatch.with_history().filter(event_id=event)
+    return Q(
+        Exists(EventResult.objects.filter(event_id=event)),
+        Exists(EventArchive.objects.filter(event_id=event)),
+        Exists(EventScoringEvidence.objects.filter(event_id=event)),
+        Exists(Packet.objects.sent().filter(event_id=event)),
+        Exists(dispatches),
+        Exists(ServiceCorrectionBatch.objects.filter(event_id=event)),
+        _connector=Q.OR,
     )
 
 
-def import_problem(event: Event | NewEvent) -> str:
+def open_for_roster_problem(event: Event, stage: EventStage) -> str:
+    if stage.running:
+        return _running_refusal(stage)
+    if stage.event is not None:
+        return f"{stage.event} is already open. Close or cancel it before opening another event."
+    if problem := _unused_event_problem(event):
+        return problem
+    if stage.live_data:
+        return f"{stage.status} {stage.steps_left}"
+    if SchoolInfo.objects.exists():
+        return "A school list already exists. Review and clear it on School Info, or explicitly replace it by CSV."
+    return ""
+
+
+OPENING_CLEANUP_WARNING = (
+    "Opening queues Discord channel and role cleanup by team slot, if Discord is configured. "
+    "If Nextcloud is configured when cleanup runs, it can delete team accounts and files. "
+    "Preserve any needed files before opening. Wait for cleanup to finish before canceling, closing out, "
+    "switching events, provisioning resources or starting the competition. "
+    "Earlier queued announcements are discarded."
+)
+
+
+def _open_for_roster(event: Event, actor: str) -> None:
+    event.open()
+    queue_team_reconcile(actor, event.pk)
+    # Announcements queued under earlier team numbers must not reach new schools.
+    QueuedAnnouncement.objects.all().delete()
+
+
+def event_revision(event: Event) -> str:
+    identity = json.dumps([event.pk, event.updated_at.isoformat(), str(event), event.date.isoformat()])
+    return salted_hmac("event-revision", identity, algorithm="sha256").hexdigest()
+
+
+def open_event_for_roster(event_id: int, shown_revision: str, actor: str) -> None:
+    """Open an empty event for roster setup, without taking over any live competition."""
+    with run_lock() as no_run:
+        if not no_run:
+            raise ImportBlockedError("A competition start or stop is running. Open the event when it finishes.")
+        with transaction.atomic():
+            school_list_lock()
+            CompetitionConfig.locked()
+            event = Event.objects.select_related("season").select_for_update().filter(pk=event_id).first()
+            if event is None or event_revision(event) != shown_revision:
+                raise ImportBlockedError("This event changed since the page loaded. Review it before opening.")
+            try:
+                _lock_live_scores()
+            except EventRosterLockedError as refused:
+                raise ImportBlockedError(str(refused)) from refused
+            Team.objects.all().lock()
+            if problem := open_for_roster_problem(event, event_stage()):
+                raise ImportBlockedError(problem)
+            _open_for_roster(event, actor)
+            AuditLog.objects.create(action="event_opened", admin_user=actor, target_entity="event", target_id=event.pk)
+
+
+def import_problem(event: Event) -> str:
     """Why this event can't be imported into now, or ''."""
     stage = event_stage()
     open_now = stage.event
@@ -617,14 +646,13 @@ def import_problem(event: Event | NewEvent) -> str:
         return f"{open_now} is still open. {stage.instruction(instead)} Then import the list for another event."
     if stage.running:
         return _running_refusal(stage)
-    if isinstance(event, Event):
-        target = open_now or Event.objects.select_related("season").filter(pk=event.pk).first()
-        if target is None:
-            return "This event no longer exists."
-        if not target.season.is_active:
-            return SEASON_CHANGED
-        if problem := roster_edit_problem(target) if open_now else target.reopen_problem():
-            return problem
+    target = open_now or event
+    if not target.season.is_active:
+        return SEASON_CHANGED
+    if problem := roster_edit_problem(target) if open_now else target.reopen_problem():
+        return problem
+    if not open_now and Event.objects.filter(pk=target.pk).filter(_event_records()).exists():
+        return f"{target} already has event records. Choose another event."
     if packets_sent(open_now):
         return (
             f"Packets have already been sent for {open_now}. Re-importing reassigns team numbers, so sent credentials "
@@ -656,54 +684,73 @@ class SchoolListRow:
     notes: str = ""
 
 
-def import_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updated_by: str) -> dict[str, int]:
+def school_list_revision(event: Event) -> str:
+    """Bind Replace to the slots, school list and event assignments it will overwrite, never to passwords."""
+    slots = Team.objects.order_by("pk").values_list("pk", "team_number", "is_active", "team_name", "school_revision")
+    schools = SchoolInfo.objects.order_by("pk").values_list(
+        "pk", "team_id", "school_id", "school__name", "contact_email", "secondary_email", "notes"
+    )
+    assignments = (
+        EventTeamAssignment.objects.filter(event_id=event.pk)
+        .order_by("pk")
+        .values_list("pk", "team_id", "school_id", "school__name", "registration_id")
+    )
+    payload = json.dumps([event_revision(event), list(slots), list(schools), list(assignments)])
+    return salted_hmac("replace-school-list-preview", payload, algorithm="sha256").hexdigest()
+
+
+def import_school_list(
+    event_id: int, rows: list[SchoolListRow], updated_by: str, *, reviewed_roster: str
+) -> dict[str, int]:
     """Replace the school list and open the event, unless a start or stop is in flight."""
     with run_lock() as no_run:
         if not no_run:
             raise ImportBlockedError("A competition start or stop is running. Import when it finishes.")
-        return _import_school_list(event, rows, updated_by)
+        return _import_school_list(event_id, rows, updated_by, reviewed_roster)
 
 
 @transaction.atomic
-def _import_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updated_by: str) -> dict[str, int]:
-    """Replace the school list with the rows and open the event (creating it first when new, and its new season as
-    the only active one), replacing its assignments: each row's school holds the row's team. Resets every team name
-    and activates the rows' teams. Opening the event queues the removal of the team channels and roles earlier events
-    left in Discord.
-
-    Under the school list lock; the event is re-checked under it, and ImportBlockedError says why the import can't
-    go ahead.
-    """
+def _import_school_list(
+    event_id: int, rows: list[SchoolListRow], updated_by: str, reviewed_roster: str
+) -> dict[str, int]:
+    """Replace the roster under the school list lock; opening also queues cleanup by team slot."""
     school_list_lock()
     try:
         _lock_live_scores()
     except EventRosterLockedError as refused:
         raise ImportBlockedError(str(refused)) from refused
+    event = _lock_import_target(event_id)
     if problem := import_problem(event):
         raise ImportBlockedError(problem)
+    if not constant_time_compare(reviewed_roster, school_list_revision(event)):
+        raise ImportBlockedError(
+            "The event, school list or team slots changed since the preview. Upload the file again."
+        )
     teams = _import_teams(rows)
-    if isinstance(event, NewEvent):
-        if problem := new_event_problem(event):
-            raise ImportBlockedError(problem)
-        event = _create_event(event)
-
-    # Opened before the clear, so the clear also replaces assignments the event had while it wasn't open
-    opening = Event.objects.open() is None
-    event.open()
+    opening = not event.is_active
     if opening:
-        queue_team_reconcile(updated_by, event.pk)
-        # Queued for team numbers whose channels the teardown removed; a new school would get them on linking
-        QueuedAnnouncement.objects.all().delete()
+        _open_for_roster(event, updated_by)
     # Recreate even unchanged school rows to discard their stored packet passwords.
     incoming = {teams[row.team_number].pk: normalize_school_name(row.school_name) for row in rows}
     try:
         _clear_school_list(event, incoming=incoming, opening=opening)
     except TeamLinkedError as linked:
         raise ImportBlockedError(str(linked)) from linked
-    _reset_team_names(list(Team.objects.all()))
-    activated = activate_teams(list(teams.values()))
+    all_teams = list(Team.objects.all())
+    unused = [team.pk for team in all_teams if team.is_active and team.pk not in incoming]
+    _reset_team_names(all_teams)
     _write_school_rows(event, rows, teams, updated_by)
-    return {"created": len(rows), "activated": activated}
+    activated = activate_teams(list(teams.values()))
+    if unused:
+        Team.objects.filter(pk__in=unused).set_active(False)
+    return {"created": len(rows), "activated": activated, "deactivated": len(unused)}
+
+
+def _lock_import_target(event_id: int) -> Event:
+    target = Event.objects.select_related("season").select_for_update().filter(pk=event_id).first()
+    if target is None:
+        raise ImportBlockedError("This event changed since the preview. Upload the file again.")
+    return target
 
 
 def _import_teams(rows: list[SchoolListRow]) -> dict[int, Team]:
@@ -734,7 +781,7 @@ def _write_school_rows(event: Event, rows: list[SchoolListRow], teams: dict[int,
         )
 
 
-ADD_NEEDS_OPEN_EVENT = "Add schools needs the open event. Use Replace for an event's first school list."
+ADD_NEEDS_OPEN_EVENT = "Open the event from Seasons before adding schools, or use Replace to import its whole list."
 ORPHANED_SCORE_ADVICE = (
     "For a scored slot without a school, first verify the original roster. Only while the roster is editable "
     "and the slot has no tickets or incident reports, activate it if needed and use School Info to assign only "
@@ -742,12 +789,11 @@ ORPHANED_SCORE_ADVICE = (
 )
 
 
-def add_problem(event: Event | NewEvent) -> str:
+def add_problem(event: Event) -> str:
     """Why schools can't be added to this event now, or ''. Only the open event's list can grow."""
-    open_now = Event.objects.open()
-    if open_now is None or open_now != event:
+    if not event.is_active:
         return ADD_NEEDS_OPEN_EVENT
-    return roster_edit_problem(open_now) if open_now.season.is_active else SEASON_CHANGED
+    return roster_edit_problem(event) if event.season.is_active else SEASON_CHANGED
 
 
 def free_teams(event: Event) -> QuerySet[Team]:
@@ -769,7 +815,9 @@ def held_schools(name_keys: Iterable[str], event: Event) -> set[str]:
 
 
 @transaction.atomic
-def add_to_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updated_by: str) -> dict[str, int]:
+def add_to_school_list(
+    event_id: int, rows: list[SchoolListRow], updated_by: str, *, reviewed_event: str
+) -> dict[str, int]:
     """Add the rows' schools to the open event's school list, each holding the row's team, which must be free.
 
     Moves nobody: existing schools keep their teams, assignments and team names, so it is allowed after packets
@@ -778,8 +826,11 @@ def add_to_school_list(event: Event | NewEvent, rows: list[SchoolListRow], updat
     the roster is locked, scoring is being saved, or the teams or schools are no longer free.
     """
     school_list_lock()
-    if (problem := add_problem(event)) or not isinstance(event, Event):
+    event = _lock_import_target(event_id)
+    if problem := add_problem(event):
         raise ImportBlockedError(problem)
+    if event_revision(event) != reviewed_event:
+        raise ImportBlockedError("This event changed since the preview. Upload the file again.")
     teams = _import_teams(rows)
     new_teams = list(teams.values())
     try:
@@ -884,16 +935,31 @@ def close_out_problem(stage: EventStage) -> str:
         return problem
     if stage.event is None and not Season.objects.filter(is_active=True).exists():
         return (
-            "No season is active, and Close Out records these scores at a new event in the active season. Make a "
-            "season active on the Seasons page, then close out."
+            "No season is active. Make the season this competition belongs to active on the Seasons page "
+            "before choosing its event for Close Out."
         )
     return ""
 
 
-def _stale_target(target: Event | NewEvent, stage: EventStage) -> str:
-    """Why the open event is no longer what the page showed, or ''."""
-    if isinstance(target, NewEvent):
-        return f"{stage.event} was opened since the page loaded. Reload the page." if stage.event is not None else ""
+def recovery_events(stage: EventStage) -> list[Event]:
+    """Unused events that can be offered for deliberate association with the live roster."""
+    if stage.event is not None:
+        return []
+    return list(
+        Event.objects.filter(season__is_active=True, is_finalized=False, roster_state=Event.RosterState.SETUP)
+        .exclude(_event_records() | Exists(EventTeamAssignment.objects.filter(event_id=OuterRef("pk"))))
+        .select_related("season")
+        .order_by("date", "pk")
+    )
+
+
+def close_out_target_problem(target: Event, stage: EventStage) -> str:
+    if stage.event is not None:
+        return _stale_target(target, stage)
+    return _unused_event_problem(target)
+
+
+def _stale_target(target: Event, stage: EventStage) -> str:
     return f"{target} is no longer open. Reload the page." if stage.event != target else ""
 
 
@@ -907,23 +973,6 @@ def _locked_transition(problem: Callable[[EventStage], str]) -> Iterator[tuple[C
     if why := problem(stage):
         raise CloseOutError(why)
     yield config, stage
-
-
-def _locked_target(target: Event | NewEvent, stage: EventStage) -> Event:
-    """The open event, its row locked; or the new event target, created and opened for the current school list.
-    Call under the school list lock once the target and the stage passed their checks."""
-    if not isinstance(target, NewEvent):
-        return Event.objects.select_for_update().get(pk=target.pk)
-    if target.season is not None:
-        raise CloseOutError("Close Out records the scores in the active season; it doesn't start a new season.")
-    if problem := new_event_problem(target):
-        raise CloseOutError(problem)
-    event = _create_event(target)
-    event.open()
-    _assign_school_list(event)
-    # Sending needs an open event (begin_distribution), so only packets sent before events existed can match
-    Packet.objects.sent().filter(event=None).update(event=event)
-    return event
 
 
 @dataclass(frozen=True)
@@ -953,7 +1002,7 @@ def _refusing_conflicts() -> Iterator[None]:
         raise
 
 
-def close_out_event(target: Event | NewEvent, actor: str, *, preview: str, roster_reviewed: bool) -> CloseOutOutcome:
+def close_out_event(target: Event, actor: str, *, preview: str, roster_reviewed: bool) -> CloseOutOutcome:
     """As the outermost transaction this runs at REPEATABLE READ, so the results
     it freezes, the archive and the rows it deletes are one snapshot: a score changed meanwhile makes it refuse with
     CHANGED_WHILE_CLOSING_OUT, writing nothing, and rows created after its snapshot stay as live data. It must be the
@@ -965,20 +1014,25 @@ def close_out_event(target: Event | NewEvent, actor: str, *, preview: str, roste
             raise CloseOutError(CLOSE_OUT_DURING_RUN)
         with (
             scorecard_snapshot(),
-            _locked_transition(lambda stage: _stale_target(target, stage) or close_out_problem(stage)) as (
-                config,
-                stage,
-            ),
+            _locked_transition(close_out_problem) as (config, stage),
         ):
+            event = Event.objects.select_related("season").select_for_update().filter(pk=target.pk).first()
+            if event is None:
+                raise CloseOutError("That event no longer exists. Reload the page.")
+            if problem := close_out_target_problem(event, stage):
+                raise CloseOutError(problem)
+            recovery = stage.event is None
             capture = close_out_capture(stage.event)
-            if not constant_time_compare(preview, capture.preview(stage.event)):
+            current_preview = capture.preview(stage.event, recovery_target=event if recovery else None)
+            if not constant_time_compare(preview, current_preview):
                 raise CloseOutError("The Close Out preview changed. Refresh and review it before confirming.")
-            if capture.requires_roster_review and not roster_reviewed:
+            if (recovery or capture.requires_roster_review) and not roster_reviewed:
                 raise CloseOutError(
                     "Verify that live scores belong to each listed school and team, then use the roster confirmation."
                 )
-            event = _locked_target(target, stage)
-            if stage.event is None:
+            if recovery:
+                _assign_school_list(event)
+                Packet.objects.sent().filter(event=None).update(event=event)
                 assignment_ids = dict(event.team_assignments.values_list("team_id", "pk"))
                 for row in capture.roster:
                     row["assignment_id"] = assignment_ids[row["team_id"]]
@@ -1005,7 +1059,6 @@ def close_out_event(target: Event | NewEvent, actor: str, *, preview: str, roste
 
 
 def _assign_school_list(event: Event) -> None:
-    """Record each school on the list as holding its team at the new event; the list itself stays as it is."""
     EventTeamAssignment.objects.bulk_create(
         EventTeamAssignment(event=event, school_id=school_id, team_id=team_id)
         for school_id, team_id in SchoolInfo.objects.values_list("school_id", "team_id")
@@ -1093,11 +1146,18 @@ class CloseOutCapture:
     def requires_roster_review(self) -> bool:
         return self.roster_unlocked and not self.saved and bool(self.cards)
 
-    def preview(self, event: Event | None, warnings: list[CloseOutWarning] | None = None) -> str:
+    def preview(
+        self,
+        event: Event | None,
+        warnings: list[CloseOutWarning] | None = None,
+        *,
+        recovery_target: Event | None = None,
+    ) -> str:
         if warnings is None:
             warnings = close_out_warnings(event, self)
         payload = [
-            event.pk if event else None,
+            event_revision(event) if event else None,
+            event_revision(recovery_target) if recovery_target else None,
             self.saved,
             self.roster_unlocked,
             self.roster,

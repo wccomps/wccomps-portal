@@ -5,6 +5,7 @@ from enum import StrEnum
 from typing import cast
 
 from django.contrib import messages
+from django.contrib.auth.models import User
 from django.db import transaction
 from django.db.models import Count, Q
 from django.http import Http404, HttpRequest, HttpResponse
@@ -17,7 +18,7 @@ from packets.models import packets_sent
 from core.auth_utils import require_permission
 from core.utils import client_ip, list_filters, optional_int, requested_sort, stable_order
 
-from .forms import EventForm, RegistrationForm, RejectRegistrationForm, SeasonForm, ShownSchoolForm
+from .forms import EventForm, OpenEventForm, RegistrationForm, RejectRegistrationForm, SeasonForm, ShownSchoolForm
 from .locks import school_list_lock
 from .models import (
     Event,
@@ -33,8 +34,10 @@ from .models import (
     normalize_school_name,
 )
 from .services import (
+    OPENING_CLEANUP_WARNING,
     ORPHANED_SCORE_ADVICE,
     EventKeptError,
+    ImportBlockedError,
     PacketsSentError,
     SchoolChangedError,
     TeamLinkedError,
@@ -42,13 +45,17 @@ from .services import (
     delete_event,
     delete_season,
     event_delete_problem,
+    event_revision,
     free_teams,
     held_schools,
+    open_event_for_roster,
+    open_for_roster_problem,
     remove_team_school,
     roster_edit_problem,
     school_clashes,
     season_delete_problem,
 )
+from .stage import event_stage
 
 
 class RegistrationPageStatus(StrEnum):
@@ -227,7 +234,10 @@ def season_edit(request: HttpRequest, season_id: int) -> HttpResponse:
     if request.method == "POST":
         form = SeasonForm(request.POST, instance=season)
         if form.is_valid():
-            form.save()
+            try:
+                form.save()
+            except Season.NotUpdated as missing:
+                raise Http404 from missing
             messages.success(request, f"Season '{season.name}' updated successfully.")
             return redirect("registration_season_list")
     else:
@@ -385,7 +395,7 @@ class EventPageRow:
 @require_permission("gold_team")
 @require_GET
 def event_detail(request: HttpRequest, event_id: int) -> HttpResponse:
-    event = get_object_or_404(Event.objects.with_registration_open(), id=event_id)
+    event = get_object_or_404(Event.objects.with_registration_open().select_related("season"), id=event_id)
     enrollments = (
         RegistrationEventEnrollment.objects.filter(event=event)
         .select_related("registration")
@@ -419,6 +429,7 @@ def event_detail(request: HttpRequest, event_id: int) -> HttpResponse:
     )
 
     sent = packets_sent(event)
+    can_open = not event.is_active and not event.is_finalized
     status_word, status_badge = EVENT_DETAIL_STATUS_SHOWN[registration_page_status(event)]
     context = {
         "event": event,
@@ -430,11 +441,31 @@ def event_detail(request: HttpRequest, event_id: int) -> HttpResponse:
         "assignable_count": sum(1 for row in rows if row.can_assign),
         "packets_sent": sent,
         "can_unassign": roster_editable and not sent,
+        "can_open": can_open,
+        "open_problem": open_for_roster_problem(event, event_stage()) if can_open else "",
+        "event_revision": event_revision(event),
+        "opening_cleanup_warning": OPENING_CLEANUP_WARNING,
         "has_archive": EventArchive.objects.filter(event=event, close_out_data__isnull=False).exists(),
         "has_retained_archive": EventArchive.objects.filter(event=event, data__isnull=False).exists(),
     }
 
     return render(request, "registration/events/detail.html", context)
+
+
+@require_permission("gold_team")
+@require_POST
+def event_open(request: HttpRequest, event_id: int) -> HttpResponse:
+    form = OpenEventForm(request.POST)
+    if form.is_valid():
+        try:
+            open_event_for_roster(event_id, form.cleaned_data["revision"], cast(User, request.user).username)
+        except ImportBlockedError as exc:
+            messages.error(request, str(exc))
+        else:
+            messages.success(request, "Event opened. Assign approved registrations or add schools on School Info.")
+    else:
+        messages.error(request, "Reload the event page before opening the roster.")
+    return redirect("registration_event_detail", event_id=event_id)
 
 
 @require_GET
@@ -485,7 +516,7 @@ def assign_teams(request: HttpRequest, event_id: int) -> HttpResponse:
         school_list_lock()
         event = get_object_or_404(Event, id=event_id)
         if event != Event.objects.open():
-            messages.error(request, "Teams can only be assigned for the open event: import its school list first.")
+            messages.error(request, "Open the event before assigning teams.")
             return redirect("registration_event_detail", event_id=event_id)
         if problem := roster_edit_problem(event):
             messages.error(request, problem)

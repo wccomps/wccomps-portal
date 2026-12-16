@@ -108,6 +108,55 @@ def test_close_out_requires_typed_roster_review_then_streams_to_done(live_server
         context.close()
 
 
+def test_gold_recovers_eventless_results_into_the_existing_event(live_server, pw_browser):
+    from registration.models import Event, Season
+    from registration.services import set_team_school
+    from scoring.models import ServiceScore
+
+    from team.models import Team
+
+    season = Season.objects.create(name="2026", year=2026, is_active=True)
+    target = Event.objects.create(season=season, name="Invitational", event_type="invitational", date=date(2026, 10, 3))
+    Event.objects.create(
+        season=season,
+        name="Frozen",
+        event_type="qualifier",
+        date=date(2026, 9, 3),
+        roster_state=Event.RosterState.FROZEN,
+    )
+    team = Team.objects.create(team_number=1, team_name="Team 01", is_active=True)
+    set_team_school(team, "Example University", contact_email="coach@example.edu")
+    score = ServiceScore.objects.create(team=team, service_points=Decimal(100))
+    context = create_session_context(pw_browser, live_server, role_user("gold_team"))
+    page = context.new_page()
+    page.on("dialog", lambda dialog: dialog.accept("schools verified"))
+    try:
+        page.goto(f"{live_server.url}/ops/admin/competition/")
+        event_played = page.get_by_label("Event played")
+        close_out = page.get_by_role("button", name="Close Out Event")
+        assert close_out.is_disabled() and event_played.input_value() == ""
+        assert "Frozen" not in event_played.inner_text()
+
+        with page.expect_response(lambda r: r.url.endswith("/ops/admin/competition/action/"), timeout=5000) as check:
+            event_played.select_option(str(target.pk))
+        assert check.value.json()["preview"]
+        page.get_by_text("Example University (Team 1): Rank 1", exact=False).wait_for()
+        score.service_points = Decimal(110)
+        score.save(update_fields=["service_points"])
+        close_out.click()
+        page.get_by_text("The Close Out preview changed.", exact=False).wait_for()
+        assert ServiceScore.objects.filter(pk=score.pk).exists() and not target.results.exists()
+
+        page.get_by_role("button", name="Refresh Close Out Preview").click()
+        page.get_by_text("Example University (Team 1): Rank 1", exact=False).wait_for()
+        close_out.click()
+        page.get_by_text("Closed out Invitational:", exact=False).wait_for()
+        assert target.results.get().school.name == "Example University"
+        assert not ServiceScore.objects.filter(pk=score.pk).exists()
+    finally:
+        context.close()
+
+
 def test_a_failed_preview_blocks_close_out_without_breaking_the_page(live_server, pw_browser):
     _open_event_with_a_score()
     user = role_user("admin")

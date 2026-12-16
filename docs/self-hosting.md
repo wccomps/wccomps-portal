@@ -376,12 +376,27 @@ Quotient's `event.conf` as `QUOTIENT_USERNAME` and `QUOTIENT_PASSWORD`.
   match leaves history empty; request and parse errors show it as unavailable. Quotient builds that cannot
   serialize a summary before uptime is populated can temporarily show history as unavailable on case misses.
 
+Set up the season and event under **Seasons** first. On the event page choose **Open Event for Roster Setup** to
+assign approved registrations or add schools manually without a CSV. This opens the roster, not the competition;
+it does not turn public registration on or off. Opening queues Discord and Nextcloud cleanup where configured,
+which can delete team channels, roles, accounts and files by team number. Preserve needed files before opening.
+Wait for queued cleanup to finish before canceling, closing out, switching events, setting up new Discord
+or Nextcloud resources, or starting the competition.
+If the previous school list remains, use **Export CSV** on **School Information** to review the full list,
+including inactive slots, before using **Clear All**. Or choose **Import schools from CSV** and **Replace**
+for the next existing event.
+Use **Add** to give late schools free slots in the open event without moving schools already assigned.
+
 For a stopped event, open **Competition → Before you close out**. Review the listed saved cards (or the current
 official cards when none were saved), including any assigned schools with no card. Leave valid saved cards as
 they are; don't activate an inactive slot or resend scorecards to make it closable. Resolve missing original
 assignments or unreadable cards with the event roster/results owner. If Close Out refuses because the cards, roster
 or advisory notices changed, use **Refresh Close Out Preview** and review again before confirming.
 An open event with only an older archive and no saved cards needs reconciliation; don't Cancel it.
+If the competition was played without an open event, set up its actual event under the active season, but don't
+open it for roster setup. Choose it as **Event played** in the Close Out panel. Verify that each score belongs to
+the original school and team listed, and confirm with `schools verified`. Don't use another event as a placeholder:
+Close Out only accepts an unused event for recovery, and changing the target or preview requires another review.
 
 The new **Close Out Archive** contains the previewed result set and the close-time roster.
 Match the school holding a slot at Close Out (`event_roster.json`) to its `Team Number` in `inject_grades.csv`
@@ -505,8 +520,12 @@ Before mixing compatible sender versions or rolling back a compatible worker:
 Scorecards require SMTP; non-loopback relays require certificate-verified TLS. The worker uses its configured
 `DEFAULT_FROM_EMAIL`. `SCORECARD_SEND_CONCURRENCY` limits parallel team jobs (default 3).
 
-Before Start, assign each active team number to a school or deactivate the unused number. Start locks the event's
-assignments; Stop does not unlock them. For the first roster-lock upgrade, drain the old web, worker and chat
+A school CSV **Replace** activates the imported team numbers and deactivates the unused ones. Review the numbers
+listed in the preview before confirming. **Add schools** leaves other teams alone.
+
+Before the first Start of an open event, assign a school to at least one active team slot. Assign schools to any
+remaining active slots or deactivate them. Start locks the event's assignments; Stop does not unlock them.
+For the first roster-lock upgrade, drain the old web, worker and chat
 processes before migrating. The migration locks any already-open event, even in setup. Finish roster edits first;
 reconcile scored slots with no assigned school on the previous release. Resume writes and scheduled Starts only
 with roster-aware processes.

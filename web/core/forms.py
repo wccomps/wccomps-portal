@@ -1,9 +1,7 @@
 import re
 
 from django import forms
-from registration.forms import NewEventFields
 from registration.models import SCHOOL_NAME_MAX_LENGTH, Event
-from registration.services import NewEvent
 
 from core.authentik_utils import parse_team_range
 from core.broadcast import parse_broadcast_target
@@ -101,35 +99,35 @@ class CancelEventForm(TypedConfirmForm):
     )
 
 
-class CloseOutForm(TypedConfirmForm, NewEventFields):
-    """What the page showed: the open event (its id), or with none open the event Close Out records the scores at
-    in the active season the page showed; and the typed confirmation."""
+class CloseOutTargetForm(forms.Form):
+    event = forms.ModelChoiceField(
+        queryset=Event.objects.select_related("season"),
+        error_messages={
+            "required": "Choose the event these results belong to.",
+            "invalid_choice": "That event no longer exists. Reload the page.",
+        },
+    )
 
+
+class CloseOutPreviewForm(CloseOutTargetForm):
+    revision = forms.CharField(
+        max_length=64,
+        error_messages={"required": "Reload the page before reviewing Close Out."},
+    )
+
+
+class CloseOutForm(TypedConfirmForm, CloseOutTargetForm):
     ROSTER_CONFIRMATION = "schools verified"
 
-    open_event = forms.ModelChoiceField(
-        queryset=Event.objects.all(),
-        required=False,
-        error_messages={"invalid_choice": "That event no longer exists. Reload the page."},
+    preview = forms.RegexField(
+        r"\A[0-9a-f]{64}\Z", error_messages={"required": "Review the Close Out preview before confirming."}
     )
-    preview = forms.RegexField(r"\A[0-9a-f]{64}\Z", required=False)
 
     def clean_confirm(self) -> str:
         typed: str = self.cleaned_data["confirm"]
         if typed.lower() == self.ROSTER_CONFIRMATION:
             return self.ROSTER_CONFIRMATION
         return super().clean_confirm()
-
-    def clean(self) -> dict[str, object]:
-        data = super().clean() or {}
-        if not self.errors and not data.get("open_event"):
-            self.new_event_to_create = self.new_event()
-        return data
-
-    def target(self) -> Event | NewEvent:
-        """The page's open event, or the new event to create. Call once is_valid() is True."""
-        event: Event | None = self.cleaned_data.get("open_event")
-        return event if event is not None else self.new_event_to_create
 
 
 class StartMessageForm(forms.Form):

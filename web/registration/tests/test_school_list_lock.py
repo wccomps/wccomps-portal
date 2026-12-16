@@ -25,11 +25,12 @@ from registration.services import (
     clear_school_list,
     close_out_capture,
     close_out_event,
+    event_revision,
     import_school_list,
     remove_team_school,
+    school_list_revision,
     set_team_school,
 )
-from registration.tests.shown import new_event
 from team.models import Team
 
 pytestmark = pytest.mark.django_db
@@ -97,7 +98,12 @@ def test_scoring_write_already_in_flight_refuses_handover(team, replace_list):
     def replace_school():
         try:
             if replace_list:
-                import_school_list(event, [SchoolListRow(team.team_number, "Other College", "o@example.edu")], "gold")
+                import_school_list(
+                    event.pk,
+                    [SchoolListRow(team.team_number, "Other College", "o@example.edu")],
+                    "gold",
+                    reviewed_roster=school_list_revision(event),
+                )
             else:
                 set_team_school(team, "Other College", contact_email="o@example.edu")
         finally:
@@ -135,7 +141,11 @@ def test_adding_schools_refuses_an_in_flight_score_write(team, random_assignment
         url, data = reverse("registration_assign_teams", args=[event.pk]), {}
     else:
         url = reverse("school_info_add")
-        data = {"school_name": "Example University", "contact_email": "coach@example.edu"}
+        data = {
+            "school_name": "Example University",
+            "contact_email": "coach@example.edu",
+            "revision": event_revision(event),
+        }
 
     check = OrangeCheck.objects.create(title="Example check")
 
@@ -167,10 +177,14 @@ def test_clearing_the_list_takes_the_lock_with_no_event_or_season(team):
 
 def test_the_import_takes_the_lock_before_checking_the_event(team):
     event = _event(open_=False)
+    reviewed = school_list_revision(event)
 
     with CaptureQueriesContext(connection) as queries:
         import_school_list(
-            event, [SchoolListRow(team_number=1, school_name="Example University", contact_email="c@e.edu")], "gold"
+            event.pk,
+            [SchoolListRow(team_number=1, school_name="Example University", contact_email="c@e.edu")],
+            "gold",
+            reviewed_roster=reviewed,
         )
 
     _assert_locks_before_reading_the_open_event(queries)
@@ -245,17 +259,15 @@ def test_closing_out_takes_the_lock_before_reading_the_open_event(team):
 
 
 @pytest.mark.django_db(transaction=True)  # close_out_event must be the outermost transaction
-def test_opening_an_event_for_the_current_schools_takes_the_lock(team):
-    Season.objects.create(name="2026", year=2026, is_active=True)
+def test_recovering_current_schools_into_an_existing_event_takes_the_lock(team):
+    event = _event(open_=False)
     set_team_school(team, "Example University", contact_email="c@example.edu")
 
     ServiceScore.objects.create(team=team, service_points=1)
-    preview = close_out_capture(None).preview(None)
+    preview = close_out_capture(None).preview(None, recovery_target=event)
 
     with CaptureQueriesContext(connection) as queries:
-        close_out_event(
-            new_event("Invitational", date(2026, 10, 3), "invitational"), "gold", preview=preview, roster_reviewed=True
-        )
+        close_out_event(event, "gold", preview=preview, roster_reviewed=True)
 
     _assert_locks_before_reading_the_open_event(queries)
 
@@ -305,7 +317,12 @@ def test_adding_schools_takes_the_lock(team):
     event = _event()
 
     with CaptureQueriesContext(connection) as queries:
-        add_to_school_list(event, [SchoolListRow(1, "Example University", "c@example.edu")], "gold")
+        add_to_school_list(
+            event.pk,
+            [SchoolListRow(1, "Example University", "c@example.edu")],
+            "gold",
+            reviewed_event=event_revision(event),
+        )
 
     _assert_locks_before_reading_the_open_event(queries)
 

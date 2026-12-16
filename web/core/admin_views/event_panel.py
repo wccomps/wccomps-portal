@@ -83,7 +83,7 @@ def _import_detail(facts: EventFacts) -> str:
     if not facts.schools or facts.stage.event is not None:
         return ""
     schools = _plural(facts.schools, "school is", "schools are")
-    return f"{schools} on the list from the last import; the next import replaces it."
+    return f"{schools} still on the school list. Review and clear the list, or replace it by CSV for the next event."
 
 
 def _packets_detail(facts: EventFacts) -> str:

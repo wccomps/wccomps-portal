@@ -335,6 +335,9 @@ def _run(
             return result
         if enable:
             numbers = active_team_numbers()
+            if event is not None and not event.roster_is_locked and not numbers:
+                result.error = "No active team slots. Assign a school to an active team before Start."
+                return result
             if event is not None and (missing := event.unassigned_slots_text(numbers)):
                 remedy = (
                     "Deactivate those slots before restarting this event."

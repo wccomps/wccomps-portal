@@ -16,27 +16,27 @@ from registration.services import (
     close_out_problem,
     set_team_school,
 )
-from registration.stage import event_stage
+from registration.stage import ACTIONS, Action, event_stage
 from team.models import Team
 
 pytestmark = pytest.mark.django_db
 
 
 def test_packet_refusals_about_the_open_event_say_what_to_do():
-    assert NO_OPEN_EVENT == "No event is open. Import the next school list to open an event. Then send the packet."
+    assert NO_OPEN_EVENT.startswith(f"No event is open. {ACTIONS[Action.IMPORT].instruction} ")
     assert "Upload the packet again" in NO_EVENT_OPEN
     assert EARLIER_EVENT_PACKET.endswith("upload it again as a new packet for the open event.")
     assert UNRECORDED_EVENT_PACKET.endswith("upload it again as a new packet for the open event.")
 
 
-def test_with_no_event_cancel_and_clear_point_at_the_import():
+def test_with_no_event_cancel_and_clear_point_at_seasons():
     stage = event_stage()
 
     assert cancel_event_problem(stage) == (
-        "No event is open, so there is nothing to cancel. Import the next school list to open an event."
+        "No event is open, so there is nothing to cancel. Open the next event from Seasons to set up its roster."
     )
     assert clear_leftovers_problem(stage) == (
-        "There is no leftover data to clear. Import the next school list to open an event."
+        "There is no leftover data to clear. Open the next event from Seasons to set up its roster."
     )
 
 
@@ -128,8 +128,8 @@ def test_with_no_event_open_and_no_active_season_close_out_points_at_the_seasons
     _scored(1)
 
     assert close_out_problem(event_stage()) == (
-        "No season is active, and Close Out records these scores at a new event in the active season. Make a season "
-        "active on the Seasons page, then close out."
+        "No season is active. Make the season this competition belongs to active on the Seasons page "
+        "before choosing its event for Close Out."
     )
 
 

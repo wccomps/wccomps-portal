@@ -61,7 +61,7 @@ class ActionText:
 
 
 ACTIONS: dict[Action, ActionText] = {
-    Action.IMPORT: ActionText("Import the next school list to open an event.", "Import the school list"),
+    Action.IMPORT: ActionText("Open the next event from Seasons to set up its roster.", "Open an event"),
     Action.SEND_PACKETS: ActionText(
         "Send the packets for {event}: upload one on the Packets page and press Distribute.", "Send packets"
     ),
@@ -75,15 +75,14 @@ ACTIONS: dict[Action, ActionText] = {
         "Finish grading and review scorecard email for ranked teams with recipients.", "Email scorecards"
     ),
     Action.CLOSE_OUT: ActionText(
-        "Close out the event with Close Out Event on the Competition page; with no event open, it asks for the "
-        "event's name, date and type.",
+        "Use Close Out Event on the Competition page. If none was open, choose the existing event that was played.",
         "Close out the event",
     ),
     Action.CANCEL: ActionText(
         "To call the event off, use Cancel event under Advanced on the Competition page.", "Cancel the event"
     ),
     Action.CLEAR: ActionText(
-        "Remove it with Clear leftover data under Advanced on the Competition page, then import the next school list.",
+        "Remove it with Clear leftover data under Advanced on the Competition page, then open the next event.",
         "Clear leftover data",
     ),
 }

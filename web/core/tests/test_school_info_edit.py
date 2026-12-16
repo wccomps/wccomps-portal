@@ -210,7 +210,7 @@ def test_two_teams_cannot_share_a_school_with_no_open_event(client):
 
 
 def test_an_edit_with_no_open_event_then_an_import_leaves_the_list_and_the_event_in_step(client):
-    from registration.services import SchoolListRow, import_school_list
+    from registration.services import SchoolListRow, import_school_list, school_list_revision
 
     team = Team.objects.create(team_number=4, team_name="Team 04")
     other = Team.objects.create(team_number=5, team_name="Team 05")
@@ -219,7 +219,10 @@ def test_an_edit_with_no_open_event_then_an_import_leaves_the_list_and_the_event
     event = Event.objects.create(season=season, name="Inv", event_type="invitational", date=date(2026, 10, 3))
 
     import_school_list(
-        event, [SchoolListRow(team_number=5, school_name="Other College", contact_email="o@example.edu")], "gold"
+        event.pk,
+        [SchoolListRow(team_number=5, school_name="Other College", contact_email="o@example.edu")],
+        "gold",
+        reviewed_roster=school_list_revision(event),
     )
 
     live = set(SchoolInfo.objects.values_list("team", "school"))
@@ -524,16 +527,22 @@ def test_a_different_school_whose_sessions_stay_is_a_warning(client, linked_team
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_different_school_and_an_import_at_once_both_finish(client, event):
-    """The edit takes the school list lock before the team row's, as the import does, so the two can't deadlock."""
+def test_a_replace_waits_for_an_inflight_edit_and_refuses_the_stale_roster(client, event):
     import threading
 
     from django.db import connection
     from registration import services
-    from registration.services import SchoolListRow, import_school_list, set_team_school
+    from registration.services import (
+        ImportBlockedError,
+        SchoolListRow,
+        import_school_list,
+        school_list_revision,
+        set_team_school,
+    )
 
     team = Team.objects.create(team_number=4, team_name="Team 04")
     set_team_school(team, "Example University", contact_email="coach@example.edu")
+    reviewed = school_list_revision(event)
     real_unlink = services.unlink_teams
     real_lock = services.school_list_lock
     unlinked = threading.Event()
@@ -563,7 +572,7 @@ def test_a_different_school_and_an_import_at_once_both_finish(client, event):
         try:
             assert unlinked.wait(10)
             row = SchoolListRow(team_number=4, school_name="Third College", contact_email="c@example.edu")
-            import_school_list(event, [row], "gold")
+            import_school_list(event.pk, [row], "gold", reviewed_roster=reviewed)
         except Exception as e:  # noqa: BLE001
             errors.append(e)
         finally:
@@ -581,8 +590,10 @@ def test_a_different_school_and_an_import_at_once_both_finish(client, event):
             thread.join(30)
 
     assert not any(thread.is_alive() for thread in threads)
-    assert errors == []
-    assert SchoolInfo.objects.get(team=team).school_name == "Third College"
+    (error,) = errors
+    assert isinstance(error, ImportBlockedError)
+    assert "changed since the preview" in str(error)
+    assert SchoolInfo.objects.get(team=team).school_name == "Other College"
 
 
 def test_an_edit_from_a_page_shown_before_a_rename_is_refused(client, linked_team):

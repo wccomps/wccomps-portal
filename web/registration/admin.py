@@ -1,7 +1,7 @@
 from django.contrib import admin, messages
 from django.db.models import QuerySet
 from django.forms import ModelForm
-from django.http import HttpRequest
+from django.http import Http404, HttpRequest
 
 from core.admin import InspectionOnly, PortalModelAdmin, PortalTabularInline
 
@@ -80,6 +80,15 @@ class SeasonAdmin(PortalModelAdmin[Season]):
         )
     ]
 
+    def save_model(self, request: HttpRequest, obj: Season, form: ModelForm[Season], change: bool) -> None:
+        if change:
+            try:
+                obj.save(update_fields=form.changed_data)
+            except Season.NotUpdated as missing:
+                raise Http404 from missing
+        else:
+            super().save_model(request, obj, form, change)
+
     @admin.action(description="Make the selected season the active one")
     def activate_season(self, request: HttpRequest, queryset: QuerySet[Season]) -> None:
         if queryset.count() != 1:
@@ -117,8 +126,7 @@ class EventAdmin(PortalModelAdmin[Event]):
     list_filter = ["season", "event_type", "registration_open", "is_active", "is_finalized"]
     ordering = ["season", "date"]
     inlines = [EventTeamAssignmentInline]
-    # Opening an event here would skip recording the school list at it; the school list import and Close Out open
-    # events. Only Close Out writes is_finalized, under the school list lock, after freezing the results.
+    # Roster setup and Close Out change lifecycle state under the school list lock.
     readonly_fields = ["is_active", "is_finalized", "roster_state"]
 
     def has_delete_permission(self, request: HttpRequest, obj: Event | None = None) -> bool:

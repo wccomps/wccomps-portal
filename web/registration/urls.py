@@ -17,6 +17,7 @@ urlpatterns = [
     path("seasons/<int:season_id>/events/", views.event_list, name="registration_event_list"),
     path("seasons/<int:season_id>/events/create/", views.event_create, name="registration_event_create"),
     path("events/<int:event_id>/", views.event_detail, name="registration_event_detail"),
+    path("events/<int:event_id>/open/", views.event_open, name="registration_event_open"),
     path("events/<int:event_id>/archive/", views.event_archive, name="registration_event_archive"),
     path("events/<int:event_id>/reports/", final_reports.event_reports, name="registration_final_reports"),
     path(

@@ -15,7 +15,7 @@ from team.models import SchoolInfo, Team
 
 pytestmark = pytest.mark.django_db
 
-ADD_NEEDS_OPEN = "Add schools needs the open event. Use Replace for an event&#x27;s first school list."
+ADD_NEEDS_OPEN = "Open the event from Seasons before adding schools, or use Replace to import its whole list."
 
 
 @pytest.fixture
@@ -76,7 +76,7 @@ def test_add_keeps_the_list_and_gives_new_schools_free_teams(client, event, team
         preview
     )
     assert "Add schools to Invitational (2026)" in preview
-    assert "Added 1 school(s) to Invitational (2026)." in response.content.decode()
+    assert "Added 1 school(s)." in response.content.decode()
     holders = _holders()
     assert {holders[1], holders[3]} == {"School One", "School Three"}
     new_team = next(number for number, name in holders.items() if name == "School Two")
@@ -151,20 +151,6 @@ def test_add_needs_the_open_event(client, event, teams):
     event.is_active = False
     event.save()
     assert ADD_NEEDS_OPEN in _upload(client, event.pk, "School Two").content.decode()
-    new = client.post(
-        reverse("school_info_import"),
-        {
-            "upload": "true",
-            "csv_file": _csv("School Two"),
-            "event": "new",
-            "new_name": "Qualifier",
-            "new_date": "2026-11-07",
-            "new_type": "qualifier",
-            "current_season": str(event.season.pk),
-            "mode": "add",
-        },
-    )
-    assert ADD_NEEDS_OPEN in new.content.decode()
     assert not SchoolInfo.objects.exists()
 
 
@@ -229,7 +215,7 @@ def test_confirm_runs_the_preview_on_its_page_not_the_latest_one(client, event, 
 
     response = _confirm(client, add_page)
 
-    assert "Added 1 school(s) to Invitational (2026)." in response.content.decode()
+    assert "Added 1 school(s)." in response.content.decode()
     holders = _holders()
     assert holders[1] == "School One"
     assert sorted(holders.values()) == ["School One", "School Two"]

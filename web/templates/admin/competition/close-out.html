@@ -4,32 +4,19 @@
     {% if can_close_out %}
         {% if not panel.stage.event %}
             <p>
-                Record scores for the current school list at a new event in <strong>{{ active_season.name }}</strong>.
+                No event is open for these live scores. Choose the event actually played, then verify
+                the schools and team numbers before closing out. Don't use another event as a placeholder.
+                <a href="{% url 'registration_season_list' %}">Manage seasons and events</a>.
             </p>
-            <c-form_field label="Event name" id="close_out_name">
-                <input type="text"
-                       id="close_out_name"
-                       :value="closeOutName"
-                       @input="setField"
-                       data-field="closeOutName"
-                       class="vTextField">
-            </c-form_field>
-            <c-form_field label="Event date" id="close_out_date">
-                <input type="date"
-                       id="close_out_date"
-                       :value="closeOutDate"
-                       @input="setField"
-                       data-field="closeOutDate"
-                       class="vTextField">
-            </c-form_field>
-            <c-form_field label="Event type" id="close_out_type">
-                <select id="close_out_type"
-                        :value="closeOutType"
-                        @change="setField"
-                        data-field="closeOutType"
-                        class="vTextField">
-                    {% for value, label in event_type_choices %}
-                        <option value="{{ value }}">{{ label }}</option>
+            <c-form_field label="Event played" id="close_out_event">
+                <select id="close_out_event"
+                        :value="closeOutTarget"
+                        @change="selectCloseOutEvent"
+                        :disabled="closeOutTargetLocked">
+                    <option value="">Choose the event played</option>
+                    {% for event, revision in recovery_events %}
+                        <option value="{{ event.pk }}"
+                                data-revision="{{ revision }}">{{ event }}, {{ event.date }}</option>
                     {% endfor %}
                 </select>
             </c-form_field>
@@ -69,6 +56,9 @@
         <template x-if="closeOutPreview">
             <div>
                 <h3 x-text="closeOutHeading"></h3>
+                <template x-if="closeOutRecoveryEvent">
+                    <p>Event played: <strong x-text="closeOutRecoveryEvent"></strong></p>
+                </template>
                 <template x-if="closeOutRosterConfirmation">
                     <p>
                         The roster was not locked. Before closing out, verify that the live scores belong to the school
@@ -84,7 +74,9 @@
         </template>
         <c-button_row>
             <template x-if="closeOutCanRefresh">
-                <c-button variant="secondary" @click="checkCloseOut">Refresh Close Out Preview</c-button>
+                <c-button variant="secondary" @click="checkCloseOut">
+                    Refresh Close Out Preview
+                </c-button>
             </template>
             <c-button variant="danger" @click="closeOutEvent" ::disabled="closeOutBlocked">
                 Close Out Event
@@ -95,7 +87,7 @@
         </template>
     {% elif close_out_refusal %}
         <p class="help-text">{{ close_out_refusal }}</p>
-        {% if needs_active_season %}
+        {% if not panel.stage.event %}
             <p>
                 <a href="{% url 'registration_season_list' %}">Open the Seasons page</a>
             </p>

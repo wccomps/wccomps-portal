@@ -44,14 +44,14 @@ from packets.models import Packet, PacketDistribution
 from registration.final_reports import FinalReportActionForm, FinalReportGrantForm
 from registration.forms import (
     EventForm,
-    NewEventFields,
+    OpenEventForm,
     RegistrationForm,
     RejectRegistrationForm,
     SeasonForm,
     ShownSchoolForm,
 )
 from registration.models import Event, School, Season, TeamRegistration, collapse_whitespace, normalize_school_name
-from registration.services import NewEvent, SchoolChange, SchoolTakenError, set_team_school
+from registration.services import SchoolChange, SchoolTakenError, event_revision, set_team_school
 from scoring.forms import (
     ApproveInjectFeedbackForm,
     IncidentMatchForm,
@@ -84,6 +84,8 @@ from core.forms import (
     BroadcastForm,
     CancelEventForm,
     CloseOutForm,
+    CloseOutPreviewForm,
+    CloseOutTargetForm,
     LinkConfirmForm,
     ResetPasswordsForm,
     SchoolInfoEditForm,
@@ -297,15 +299,6 @@ TEAM_RANGES = st.one_of(
 )
 
 
-def NEW_EVENT_HINTS(w: World) -> dict[str, st.SearchStrategy[Any]]:  # noqa: N802
-    return {
-        "new_name": st.text(min_size=1, max_size=255),
-        "new_date": st.dates().map(date.isoformat),
-        "new_type": st.sampled_from([t for t, _ in Event.EVENT_TYPE_CHOICES]),
-        "current_season": st.just(str(w.season.pk)),
-    }
-
-
 def _school_info_use(w: World, form: Any) -> None:
     cd = form.cleaned_data
     with contextlib.suppress(SchoolTakenError):  # the view shows that error
@@ -356,42 +349,6 @@ def _category_use(w: World, form: Any) -> None:
     # The playbook is shown as steps: each one non-empty, stripped, and taken from the playbook's text
     for step in category.steps:
         assert step and step == step.strip() and step in category.playbook
-
-
-def _new_event_use(w: World, form: Any) -> None:
-    if isinstance(form, CloseOutForm):
-        target = form.target()
-        cleaned = form.cleaned_data
-        if cleaned["open_event"] is not None:
-            assert target == cleaned["open_event"]
-            return
-        assert target == NewEvent(
-            name=cleaned["new_name"],
-            date=cleaned["new_date"],
-            event_type=cleaned["new_type"],
-            seen_season=w.season.pk,
-        )
-    else:
-        target = form.event_to_import
-    if isinstance(target, NewEvent):
-        store(
-            (column(Event, "name"), target.name),
-            (column(Event, "date"), target.date),
-            (column(Event, "event_type"), target.event_type),
-        )
-        if target.season is not None:
-            store((column(Season, "name"), target.season.name), (column(Season, "year"), target.season.year))
-
-
-def _close_out_without_open_event(w: World) -> Post:
-    Event.objects.get(pk=w.open_event.pk).close()
-    return {
-        "confirm": "yolo",
-        "current_season": str(w.season.pk),
-        "new_name": "Regional",
-        "new_date": "2026-12-05",
-        "new_type": "qualifier",
-    }
 
 
 def _team_numbers_check(w: World, form: Any) -> None:
@@ -467,14 +424,6 @@ def _save_pool(w: World, form: Any) -> None:
     pool.save()
 
 
-def _new_event_fields_use(w: World, form: Any) -> None:
-    try:
-        new_event = form.new_event()
-    except forms.ValidationError:
-        return
-    store((column(Event, "name"), new_event.name), (column(Event, "date"), new_event.date))
-
-
 def _import_event_make(w: World, draw: st.DataObject) -> Factory:
     season = draw.draw(st.sampled_from([w.season, None]), label="season") if draw else w.season
     return lambda data, files: ImportEventForm(data, files, season=season)
@@ -531,19 +480,21 @@ CASES = [
         CancelEventForm,
         hints=lambda w: {"confirm": YOLO, "open_event": st.just(str(w.open_event.pk))},
     ),
+    FormCase(CloseOutTargetForm, hints=lambda w: {"event": st.just(str(w.open_event.pk))}),
+    FormCase(
+        CloseOutPreviewForm,
+        use=competition_action("close_out_check"),
+        hints=lambda w: {"event": st.just(str(w.open_event.pk)), "revision": st.just(event_revision(w.open_event))},
+        valid_examples=(lambda w: {"event": str(w.open_event.pk), "revision": event_revision(w.open_event)},),
+    ),
     FormCase(
         CloseOutForm,
         hints=lambda w: {
             "confirm": st.one_of(YOLO, st.sampled_from(("schools verified", " SCHOOLS VERIFIED "))),
-            "open_event": st.sampled_from(("", str(w.open_event.pk))),
+            "event": st.sampled_from(("", str(w.open_event.pk))),
             "preview": st.one_of(st.just(""), st.text(alphabet="0123456789abcdef", min_size=64, max_size=64)),
-            **NEW_EVENT_HINTS(w),
         },
-        use=_new_event_use,
-        valid_examples=(
-            lambda w: {"confirm": "yolo", "open_event": str(w.open_event.pk), "preview": "a" * 64},
-            _close_out_without_open_event,
-        ),
+        valid_examples=(lambda w: {"confirm": "yolo", "event": str(w.open_event.pk), "preview": "a" * 64},),
     ),
     FormCase(
         FinalReportActionForm,
@@ -672,11 +623,7 @@ CASES = [
     ),
     FormCase(RejectRegistrationForm, use=lambda w, f: w.registration.reject(f.cleaned_data["reason"])),
     FormCase(ShownSchoolForm, use=lambda w, f: School.objects.filter(pk=f.expected_school_id()).exists()),
-    FormCase(
-        NewEventFields,
-        hints=NEW_EVENT_HINTS,
-        use=lambda w, f: _new_event_fields_use(w, f),
-    ),
+    FormCase(OpenEventForm, hints=lambda w: {"revision": st.just(event_revision(w.open_event))}),
     FormCase(
         RedTeamIPPoolForm,
         make=lambda w, draw: lambda data, files: RedTeamIPPoolForm(data, user=w.user),
@@ -773,17 +720,10 @@ CASES = [
         ImportEventForm,
         make=_import_event_make,
         hints=lambda w: {
-            "event": st.sampled_from(("new", str(w.open_event.pk), str(w.open_event.pk), "")),
+            "event": st.sampled_from((str(w.open_event.pk), "new", "")),
             "mode": st.sampled_from(("replace", "add", "")),
-            "new_season_name": st.one_of(st.just(""), st.just(""), st.text(min_size=1, max_size=100)),
-            "new_season_year": st.one_of(st.just(""), st.just(""), st.integers(1990, 2110).map(str)),
-            **NEW_EVENT_HINTS(w),
         },
-        use=_new_event_use,
-        not_idempotent="the season the page showed is not posted; the view passes it",
-        # One valid post, so the valid branch is reached whatever the generated examples are: Hypothesis draws text
-        # from string constants in the loaded code, so a change anywhere can change them
-        examples=(lambda w: {"event": str(w.open_event.pk), "current_season": str(w.season.pk)},),
+        valid_examples=(lambda w: {"event": str(w.open_event.pk)},),
     ),
     FormCase(ImportConfirmForm),
     FormCase(
